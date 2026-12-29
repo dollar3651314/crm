@@ -9,6 +9,7 @@ import { UNAUTHORIZED_EVENT, api } from './api';
 import { setLanguage } from './i18n';
 import { ServerTimeTag } from './ServerTimeTag';
 import { SessionProvider, useSession } from './session';
+import { UnreadProvider, useUnread } from './notices';
 import { RegisterDone, RegisterPage } from './pages/RegisterPage';
 import { PromoLanding } from './pages/PromoLanding';
 import { LoginPage } from './pages/LoginPage';
@@ -26,6 +27,7 @@ import { IbClientsPage } from './pages/IbClientsPage';
 import { IbRatesPage } from './pages/IbRatesPage';
 import { MoneyPage } from './pages/MoneyPage';
 import { RecordsPage } from './pages/RecordsPage';
+import { MessagesPage } from './pages/MessagesPage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -41,6 +43,12 @@ const TAB_ICONS: Record<string, ReactNode> = {
     <>
       <path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z" />
       <path d="m8.5 12 2.5 2.5 4.5-5" />
+    </>
+  ),
+  messages: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m3 7 9 6 9-6" />
     </>
   ),
   accounts: (
@@ -95,7 +103,8 @@ const MONEY_PATHS = ['/money', '/deposit', '/transfer', '/withdraw', '/records']
  * 在这几页时"资金"高亮；宽屏顶栏照旧列入金、划转、出金，并加"资金记录"。（原来给"后续批次"占位的 soon 项已经没有了，占位写法一并删掉） */
 const NAV_ITEMS: { to: string; key: string; end?: boolean; wideOnly?: boolean; topOnly?: boolean; tabOnly?: boolean; ibOnly?: boolean }[] = [
   { to: '/', key: 'home', end: true },
-  { to: '/kyc', key: 'kyc' },
+  // crm-proto-gap#1 第 2 项：手机底部第 2 项从"认证"换成"消息"（原型标签栏 总览 / 资金 / 账户 / 消息 / 我的）；认证在宽屏顶栏照旧，手机从首页、我的进
+  { to: '/kyc', key: 'kyc', topOnly: true },
   { to: '/deposit', key: 'deposit', topOnly: true },
   { to: '/money', key: 'money', tabOnly: true },
   { to: '/accounts', key: 'accounts' },
@@ -109,8 +118,25 @@ const NAV_ITEMS: { to: string; key: string; end?: boolean; wideOnly?: boolean; t
   // 第 5 批 B5-10：IB 门户·名下客户、我每手拿多少，只给 IB 显示
   { to: '/ib/clients', key: 'ibClients', wideOnly: true, ibOnly: true },
   { to: '/ib/rates', key: 'ibRates', wideOnly: true, ibOnly: true },
+  { to: '/messages', key: 'messages', tabOnly: true },
   { to: '/me', key: 'me' },
 ];
+
+/** 顶栏铃铛（原型 ptop 的 bell）：去消息页，未读有红点数字（crm-proto-gap#1 第 2 项） */
+function Bell() {
+  const { t } = useTranslation();
+  const { count } = useUnread();
+  const label = count > 0 ? t('msg.bellUnread', { n: count }) : t('msg.title');
+  return (
+    <Link to="/messages" className="bell" aria-label={label} title={label} data-testid="bell">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+        <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+      </svg>
+      {count > 0 && <span className="bell-badge" data-testid="bell-unread">{count > 99 ? '99+' : count}</span>}
+    </Link>
+  );
+}
 
 function Shell({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
@@ -121,6 +147,7 @@ function Shell({ children }: { children: ReactNode }) {
   const signedIn = state.kind === 'in';
   const isIb = state.kind === 'in' && state.me.isIb === true;
   const navItems = NAV_ITEMS.filter((n) => !n.ibOnly || isIb);
+  const unread = useUnread().count;
   const switchLang = () => {
     const next = zh ? 'en' : 'zh-CN';
     setLanguage(next);
@@ -155,6 +182,7 @@ function Shell({ children }: { children: ReactNode }) {
           )}
         </nav>
         )}
+        {signedIn && <Bell />}
         <ServerTimeTag />
         <Button size="small" aria-label={t('shell.switchToLabel')} onClick={switchLang}>
           {t('shell.switchTo')}
@@ -170,6 +198,7 @@ function Shell({ children }: { children: ReactNode }) {
                 {TAB_ICONS[n.key]}
               </svg>
               <span>{t(`nav.${n.key}`)}</span>
+              {n.key === 'messages' && unread > 0 && <span className="tab-badge" data-testid="tab-unread">{unread > 99 ? '99+' : unread}</span>}
             </NavLink>
           ))}
         </nav>
@@ -187,6 +216,8 @@ function Guard({ children }: { children: ReactNode }) {
   if (state.kind === 'anon') {
     // 主动退出回登录页不带原页；会话过期带原页并提示"登录已过期"；本来就没登录只带原页
     if (state.why === 'logout') return <Navigate to="/login" replace />;
+    // 改了登录密码：所有会话（包括这个）都已撤销，去登录页提示用新密码登录，不带原页
+    if (state.why === 'passwordChanged') return <Navigate to="/login?changed=1" replace />;
     const next = `next=${encodeURIComponent(loc.pathname + loc.search)}`;
     return <Navigate to={state.why === 'expired' ? `/login?expired=1&${next}` : `/login?${next}`} replace />;
   }
@@ -216,6 +247,7 @@ export function AppRoutes() {
   return (
     <SessionProvider>
       <ExpiredWatcher />
+      <UnreadProvider>
       <Shell>
         <Routes>
           <Route path="/r/:code" element={<PromoLanding />} />
@@ -356,9 +388,18 @@ export function AppRoutes() {
               </Guard>
             }
           />
+          <Route
+            path="/messages"
+            element={
+              <Guard>
+                <MessagesPage />
+              </Guard>
+            }
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Shell>
+      </UnreadProvider>
     </SessionProvider>
   );
 }

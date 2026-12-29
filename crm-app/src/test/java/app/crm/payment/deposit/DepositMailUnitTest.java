@@ -1,0 +1,88 @@
+package app.crm.payment.deposit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import app.crm.common.docno.DocNoAllocator;
+import app.crm.common.monitor.MonitorCounts;
+import app.crm.customer.api.Customers;
+import app.crm.funds.api.FundTx;
+import app.crm.funds.api.FundTxService;
+import app.crm.funds.api.ReversalSuspendOps;
+import app.crm.funds.api.WalletOps;
+import app.crm.funds.api.Wallets;
+import app.crm.funds.api.WithdrawalPayoutApply;
+import app.crm.mtsync.api.MtAlerts;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.Notices;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
+import app.crm.recon.api.ReconDiffs;
+import app.crm.sales.api.PerfEvents;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * crm-proto-gap#1 第 2 项：E-11 入金到账给客户发邮件（说明书 32 的 E-11"客户：邮件 + 站内信（写实付金额）"）的分支：
+ * 不是首次入金也发；客户已禁用（站内信没写进去，{@link Customers#addNotice} 回 false，TZ-7）不发；金额两位小数。
+ * 真库上的首次入金邮件、重复投递只发一封在 {@link TopUpCallbackDbTest}（入金写只增的业绩事件删不掉，这两种情况不在那里多造客户和入金单）。
+ */
+class DepositMailUnitTest {
+  final Customers customers = mock(Customers.class);
+  final FundTxService funds = mock(FundTxService.class);
+  final TemplateMailer mailer = mock(TemplateMailer.class);
+  final JdbcTemplate jdbc = mock(JdbcTemplate.class);
+  final TopUpCallbackService service = new TopUpCallbackService(jdbc, funds, mock(WalletOps.class), mock(Wallets.class), customers, mock(PerfEvents.class),
+      mock(Notices.class), mock(ReconDiffs.class), mock(DocNoAllocator.class), mock(TransactionTemplate.class), Clock.fixed(Instant.parse("2027-01-05T08:00:00Z"), ZoneOffset.UTC),
+      mock(WithdrawalPayoutApply.class), mock(ReversalSuspendOps.class), mock(MonitorCounts.class), mock(MtAlerts.class), mailer, "s");
+
+  private TopUpCallbackService.CustomerRow row(String status) {
+    return new TopUpCallbackService.CustomerRow(7L, "C8M3QZ7KD2X6", "c7@example.test", "客户", status, null, null, 1L);
+  }
+
+  private void booked(String paid) {
+    FundTx fund = mock(FundTx.class);
+    when(fund.id()).thenReturn(99L);
+    when(fund.txNo()).thenReturn("DEP-1");
+    when(fund.paidAmount()).thenReturn(new BigDecimal(paid));
+    when(funds.createInTx(any())).thenReturn(fund);
+    when(jdbc.update(anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+  }
+
+  @Test
+  @DisplayName("不是首次入金：站内信写进去了就发 E-11 邮件，金额两位小数（5.5 → 5.50）")
+  void 非首次也发邮件() {
+    booked("5.5");
+    when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(false);
+    when(customers.addNotice(eq(7L), eq("E-11"), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
+    service.book(row("ACTIVE"), null, new BigDecimal("5.5"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    ArgumentCaptor<MailVars> vars = ArgumentCaptor.forClass(MailVars.class);
+    verify(mailer).send(eq(TemplateKey.CUST_DEPOSIT_RECEIVED), eq("c7@example.test"), vars.capture());
+    assertThat(vars.getValue().get("amount", "zh")).isEqualTo("5.50");
+  }
+
+  @Test
+  @DisplayName("客户已禁用：站内信没写（addNotice 回 false）→ 也不发邮件（TZ-7）；入账照常")
+  void 禁用客户不发() {
+    booked("7.00");
+    when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(true);
+    when(customers.addNotice(anyLong(), anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(false);
+    service.book(row("DISABLED"), null, new BigDecimal("7.00"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    verify(funds).createInTx(any());
+    verify(mailer, never()).send(any(), any(), any());
+  }
+}

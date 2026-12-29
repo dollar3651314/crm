@@ -107,6 +107,7 @@
     "记录 MT5 变更": { "zh": "记录 MT5 变更", "en": "Record MT5 change" },
     "改 MT5 主密码": { "zh": "客户改 MT5 主密码", "en": "Customer changed MT5 master password" },
     "改 MT5 只读密码": { "zh": "客户改 MT5 只读密码", "en": "Customer changed MT5 investor password" },
+    "改登录密码": { "zh": "客户改门户登录密码", "en": "Customer changed portal password" },
     "创建资金单": { "zh": "创建资金单", "en": "Create funding order" },
     "出金退回钱包": { "zh": "出金退回钱包（★）", "en": "★ Refund withdrawal to wallet" },
     "出金挂起": { "zh": "出金挂起", "en": "Suspend withdrawal payout" },

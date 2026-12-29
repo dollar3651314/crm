@@ -17,7 +17,10 @@ import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutApply;
 import app.crm.funds.api.ReversalSuspendOps;
 import app.crm.mtsync.api.MtAlerts;
+import app.crm.notify.api.MailVars;
 import app.crm.notify.api.Notices;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import app.crm.recon.api.ReconDiffs;
 import app.crm.recon.api.ReconDiffs.NewDiff;
 import app.crm.sales.api.PerfEvents;
@@ -69,10 +72,11 @@ public class TopUpCallbackService {
   private final ReversalSuspendOps suspends;
   private final MonitorCounts counts;
   private final MtAlerts alerts;
+  private final TemplateMailer mailer;
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
-      WithdrawalPayoutApply withdrawals, ReversalSuspendOps suspends, MonitorCounts counts, MtAlerts alerts,
+      WithdrawalPayoutApply withdrawals, ReversalSuspendOps suspends, MonitorCounts counts, MtAlerts alerts, TemplateMailer mailer,
       @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret) {
     this.counts = counts;
     this.jdbc = jdbc;
@@ -90,6 +94,7 @@ public class TopUpCallbackService {
     this.withdrawals = withdrawals;
     this.suspends = suspends;
     this.alerts = alerts;
+    this.mailer = mailer;
   }
 
   public Map<String, Object> handle(String raw, Map<String, String> headers) {
@@ -462,8 +467,13 @@ public class TopUpCallbackService {
 
   private void notifyDeposit(CustomerRow customer, FundTx fund, BigDecimal amount, boolean first) {
     String amountText = amount.toPlainString();
-    customers.addNotice(customer.id(), first ? "E-11_FTD" : "E-11", "入金到账", "Deposit received",
+    boolean sent = customers.addNotice(customer.id(), first ? "E-11_FTD" : "E-11", "入金到账", "Deposit received",
         "你的入金 " + amountText + " USDT 已到账。", "Your deposit of " + amountText + " USDT has been credited.");
+    // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"，以前只有站内信。客户已禁用时 addNotice 不写（TZ-7），邮件也不发；
+    // 发信只是进 mail_outbox（同一事务，回调回滚就不发），金额照模板写 USD 两位小数（TZ-4）
+    if (sent && customer.email() != null) {
+      mailer.send(TemplateKey.CUST_DEPOSIT_RECEIVED, customer.email(), MailVars.of().put("amount", amount.setScale(2, RoundingMode.HALF_UP).toPlainString()));
+    }
     if (first && customer.salesId() != null) {
       notices.add(customer.salesId(), "FUNDS", "E-11", Map.of("customerNo", customer.no(), "amount", amountText, "fundTxNo", fund.txNo()),
           "fund_tx", String.valueOf(fund.id()), "E-11_FTD:sales:" + customer.salesId() + ":" + fund.txNo());

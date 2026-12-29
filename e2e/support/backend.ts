@@ -106,6 +106,23 @@ export function containerState(service: string): { oomKilled: boolean; restarts:
   return { oomKilled: oom === 'true', restarts: Number(restarts), running: running === 'true' };
 }
 
+/** 重启整套里的一个容器（crm-demo-env#5：测试服换版本时 mt5-sim 会重启，验证它的状态落盘）；同一个容器，日志接着记 */
+export function restartService(service: string): void {
+  execFileSync('docker', ['restart', container(service, true)], { encoding: 'utf8' });
+}
+
+/**
+ * 模拟 mt5-sim 的数据卷丢了（crm-demo-env-review#4 🔴1：测试服 2026-12-29 08:46 就是这样）：停容器（关机时它会写最后一次）→
+ * 用同一个镜像、同一个卷起一个一次性容器删掉状态文件 → 再起来，模拟器从空的开始（成交号从 1 数）。只删 /data 下的 state.json（和半截的 .tmp）
+ */
+export function wipeSimState(): void {
+  const id = container('mt5-sim', true);
+  const image = execFileSync('docker', ['inspect', '--format', '{{.Image}}', id], { encoding: 'utf8' }).trim();
+  execFileSync('docker', ['stop', id], { encoding: 'utf8' });
+  execFileSync('docker', ['run', '--rm', '--volumes-from', id, '--entrypoint', 'rm', image, '-f', '/data/state.json', '/data/state.json.tmp'], { encoding: 'utf8' });
+  execFileSync('docker', ['start', id], { encoding: 'utf8' });
+}
+
 /**
  * web 的 Nginx 有没有把请求体写进临时文件（PR #29 第 2 轮 🟡1）：Nginx 建完临时文件马上删掉文件名、只留打开的句柄，
  * 所以看各进程打开的文件里有没有指向 /var/cache/nginx/client_temp 的（再加上目录里现有的文件）。返回找到的，空 = 没有。
