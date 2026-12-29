@@ -6,6 +6,7 @@ import app.crm.common.error.BizException;
 import app.crm.common.guard.ExcludedCountries;
 import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
 import app.crm.common.web.ClientIp;
 import app.crm.customer.api.CustomerNo;
 import app.crm.customer.api.Customers;
@@ -22,6 +23,8 @@ import app.crm.sales.api.SalesRules;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -422,14 +425,30 @@ public class PortalAuthService implements PortalAuth {
     tx.executeWithoutResult(s2 -> {
       Customers.Customer c = customers.byEmailLc(emailLc);
       if (c == null) throw EmailCodes.invalid(EmailCodes.WRONG);
-      jdbc.update("UPDATE customer SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", passwordHash,
-          ClockConfig.utc(clock), c.id());
+      LocalDateTime now = ClockConfig.utc(clock);
+      jdbc.update("UPDATE customer SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", passwordHash, now, c.id());
       sessions.revokeAll(c.id());
       codes.consumeAll(emailLc, EmailCodes.RESET);
       // AC-36-04：客户改密码记一条审计，密码只写"已改"（Audit.SENSITIVE）；找回密码和"我的 › 安全"改密码走的都是这里（crm-proto-gap#1）
       audit.write(new Audit.Entry(new Audit.Actor(Audit.ActorType.CUSTOMER, c.id(), c.auditName()), "客户资料", "customer", c.no(), "改登录密码",
           Map.of(), Map.of("password", Audit.CHANGED), Map.of(), ip, null, false));
+      // crm-pwd-notify#1：同一事务写进发信队列（改密码回滚就不发）；只写时间和 IP 大致范围，不带任何链接
+      String area = ipArea(ip);
+      MailVars vars = MailVars.of().put("time", ServerTime.toWall(now.toInstant(ZoneOffset.UTC)).format(MINUTE));
+      mailer.send(TemplateKey.CUST_PASSWORD_CHANGED, c.email(), area == null ? vars.put("ipArea", "未知", "unknown") : vars.put("ipArea", area));
     });
+  }
+
+  private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+  /**
+   * 安全通知里的"IP 大致范围"（crm-pwd-notify#1）：IPv4 写到 /24、IPv6 写到 /48（和登录汇总限流同一口径 {@link ClientIp#wideKey}），
+   * 不写完整 IP；不是合法 IP 字面量（取不到）的回 null，信里写"未知"。没有 GeoIP 库，所以不写城市。
+   */
+  static String ipArea(String ip) {
+    if (ip == null) return null;
+    String w = ClientIp.wideKey(ip);
+    return w.equals(ip) ? null : w; // wideKey 认不出的原样返回
   }
 
   /** 同一 IP 每分钟最多试 20 次登录，汇总层每分钟 60 次；被拦下的不验密码、不计账号错误次数（AC-01-66） */
