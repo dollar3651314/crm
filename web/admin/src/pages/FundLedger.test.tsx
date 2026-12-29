@@ -113,7 +113,7 @@ test('crm-funds-list#1 C 资金管理 › 入金：实付 / 入账 / 差额 / To
   expect(tr).toHaveTextContent('tp-evt-51');
   expect(within(tr).getByTestId('ledger-pending-diff')).toHaveTextContent('Different amount pending 1');
   const head = screen.getByTestId('deposit-ledger').querySelector('thead')!;
-  for (const h of ['Paid', 'Credited', 'Difference', 'TopUP ref']) expect(head).toHaveTextContent(h);
+  for (const h of ['Paid (USDT)', 'Credited (USDT)', 'Difference', 'TopUP ref']) expect(head).toHaveTextContent(h);
   expect(screen.getByTestId('kpi-dep-count')).toHaveTextContent('1');
   expect(screen.getByTestId('kpi-dep-sum')).toHaveTextContent('1,100.00');
   // 入金 tab 没有类型下拉（固定 type=DEPOSIT）；状态只有两种

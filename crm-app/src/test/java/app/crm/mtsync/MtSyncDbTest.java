@@ -263,7 +263,8 @@ class MtSyncDbTest {
     };
     app.crm.mtsync.internal.MtSyncService svc = new app.crm.mtsync.internal.MtSyncService(flaky, dir, ctx.getBean(app.crm.common.audit.Audit.class),
         java.time.Clock.systemUTC(), txm, ctx.getBean(app.crm.mtsync.internal.GroupSegments.class), ctx.getBean(app.crm.mtsync.api.MtAlerts.class),
-        ctx.getBean(app.crm.mtsync.api.GroupCoverage.class), ctx.getBean(app.crm.recon.api.ReconDiffs.class));
+        ctx.getBean(app.crm.mtsync.api.GroupCoverage.class), ctx.getBean(app.crm.recon.api.ReconDiffs.class),
+        ctx.getBean(app.crm.mtsync.internal.MtBaselineService.class));
     org.assertj.core.api.Assertions.assertThatThrownBy(svc::syncAsync).isInstanceOf(org.springframework.dao.TransientDataAccessResourceException.class);
     // 没复位的话这里是 409 SYNC_RUNNING
     org.assertj.core.api.Assertions.assertThatThrownBy(svc::syncAsync).isInstanceOf(org.springframework.dao.TransientDataAccessResourceException.class);
@@ -319,7 +320,8 @@ class MtSyncDbTest {
   app.crm.mtsync.internal.MtSyncService syncAt(app.crm.testsupport.MutableClock clock) {
     return new app.crm.mtsync.internal.MtSyncService(jdbc, dir, ctx.getBean(app.crm.common.audit.Audit.class), clock,
         ctx.getBean(org.springframework.transaction.PlatformTransactionManager.class), ctx.getBean(app.crm.mtsync.internal.GroupSegments.class),
-        ctx.getBean(app.crm.mtsync.api.MtAlerts.class), ctx.getBean(app.crm.mtsync.api.GroupCoverage.class), ctx.getBean(app.crm.recon.api.ReconDiffs.class));
+        ctx.getBean(app.crm.mtsync.api.MtAlerts.class), ctx.getBean(app.crm.mtsync.api.GroupCoverage.class), ctx.getBean(app.crm.recon.api.ReconDiffs.class),
+        ctx.getBean(app.crm.mtsync.internal.MtBaselineService.class));
   }
 
   void clearUnknownDiffs() {
