@@ -1,5 +1,6 @@
 package app.crm.identity.internal;
 
+import app.crm.common.audit.Audit;
 import app.crm.common.email.EmailOwners;
 import app.crm.common.error.BizException;
 import app.crm.common.guard.ExcludedCountries;
@@ -67,14 +68,16 @@ public class PortalAuthService implements PortalAuth {
   private final app.crm.common.param.SysParams params;
   private final EmailOwners owners;
   private final IbInvites invites;
+  private final Audit audit;
   /** 登录比对密码用的；平时就是 {@link #ENCODER}，用例换成计数的（三种失败都要算一次 BCrypt，耗时一样） */
   private PasswordEncoder encoder = ENCODER;
 
   public PortalAuthService(Customers customers, Wallets wallets, PromoCodes promos, SalesRules sales, EmailCodes codes, PortalSessions sessions,
       TemplateMailer mailer, FixedWindowLimiter limiter, LoginFailures failures, JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock,
       ExcludedCountries excluded, app.crm.common.param.SysParams params, EmailOwners owners,
-      @Value("${crm.portal.public-url:}") String portalUrl, IbInvites invites) {
+      @Value("${crm.portal.public-url:}") String portalUrl, IbInvites invites, Audit audit) {
     this.invites = invites;
+    this.audit = audit;
     this.params = params;
     this.owners = owners;
     this.customers = customers;
@@ -423,6 +426,9 @@ public class PortalAuthService implements PortalAuth {
           ClockConfig.utc(clock), c.id());
       sessions.revokeAll(c.id());
       codes.consumeAll(emailLc, EmailCodes.RESET);
+      // AC-36-04：客户改密码记一条审计，密码只写"已改"（Audit.SENSITIVE）；找回密码和"我的 › 安全"改密码走的都是这里（crm-proto-gap#1）
+      audit.write(new Audit.Entry(new Audit.Actor(Audit.ActorType.CUSTOMER, c.id(), c.auditName()), "客户资料", "customer", c.no(), "改登录密码",
+          Map.of(), Map.of("password", Audit.CHANGED), Map.of(), ip, null, false));
     });
   }
 

@@ -39,6 +39,7 @@ export function LoginPage() {
     <div className="auth-card">
       <h1>{t('login.title')}</h1>
       {params.get('expired') && <Alert type="warning" showIcon message={t('login.expired')} data-testid="expired" />}
+      {params.get('changed') && <Alert type="success" showIcon message={t('login.pwdChanged')} data-testid="pwd-changed" />}
       <Form layout="vertical" className="auth-form" onFinish={submit} requiredMark={false} noValidate>
         <Form.Item label={t('login.email')}>
           <Input type="email" autoComplete="email" value={email} maxLength={EMAIL_MAX} onChange={(e) => setEmail(e.target.value)} aria-label={t('login.email')} />
