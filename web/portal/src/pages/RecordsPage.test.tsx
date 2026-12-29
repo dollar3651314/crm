@@ -112,3 +112,15 @@ test('crm-funds-list#1 F 首页钱包卡：入金 / 出金按钮分别去入金�
   await userEvent.click(await screen.findByTestId('home-deposit'));
   expect(await screen.findByRole('heading', { level: 1, name: '入金' })).toBeInTheDocument();
 });
+
+test('crm-usdt-wording#1 入金实付和入账不一样：说明栏附"实付 100.004 USDT（入账按两位小数）"，金额栏仍是入账；一样（不给 paidAmount）不附；英文', async () => {
+  backend({ 'GET /api/portal/fund-records': { body: { ...PAGE, items: [rec({ paidAmount: '100.004' }), rec({ createdAt: '2026-12-15T07:00:00' })], total: 2 } } });
+  renderAt('/records');
+  const rows = within(await screen.findByTestId('rec-table')).getAllByRole('row').slice(1);
+  expect(rows[0]).toHaveTextContent('+100.00');
+  expect(rows[0]).toHaveTextContent('TRC20 · 实付 100.004 USDT（入账按两位小数）');
+  expect(rows[1]).toHaveTextContent('TRC20');
+  expect(rows[1]).not.toHaveTextContent('实付');
+  await i18n.changeLanguage('en');
+  expect(await screen.findByText('TRC20 · Paid 100.004 USDT (credited to 2 decimals)')).toBeInTheDocument();
+});
