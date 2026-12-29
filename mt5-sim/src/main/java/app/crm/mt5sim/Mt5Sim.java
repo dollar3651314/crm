@@ -244,6 +244,18 @@ public class Mt5Sim {
     return user(login).balance;
   }
 
+  /** 这个账号有没有这个登录号（灌演示数据接着灌时用：mt5-sim 重启过，crm 里的账号在模拟器里就没有了） */
+  public synchronized boolean hasLogin(long login) {
+    return users.containsKey(login);
+  }
+
+  /** 这个账号平过几笔仓（ENTRY_OUT 的成交笔数；接着灌时判断交易做过没有） */
+  public synchronized int closedTrades(long login) {
+    int n = 0;
+    for (Model.Deal d : deals) if (d.login == login && d.entry == Model.ENTRY_OUT) n++;
+    return n;
+  }
+
   public synchronized boolean hasSymbol(String symbol) {
     return catalog.symbols.containsKey(symbol);
   }

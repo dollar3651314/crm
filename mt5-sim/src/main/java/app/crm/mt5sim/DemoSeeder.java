@@ -47,7 +47,10 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>按 crm 的限次走：发验证码每分钟最多 9 封（crm 按来源 IP 每分钟 10 封），同一个邮箱两次验证码隔 60 秒以上。</li>
  * </ul>
  * 生成的密码（演示客户共用一个、演示管理员一个）和管理员的 2FA 密钥只在结果里给一次（{@link #takeResult()} 读过就清掉），不写日志。
- * 只灌一次：演示管理员已激活时 crm-app 回 409（{@code crm demo-seed} 先拦）；要重灌就重建整套。
+ * <p>接着灌（crm-demo-env#3，{@code crm demo-seed --resume}）：灌到一半断了，crm-app 先把演示管理员重置回"已邀请"（发新邀请），这里照常激活；
+ * 已注册的客户不重注册，走门户"忘记密码"（发 reset 验证码 → 重设成这次的新密码 → 登录），再按门户、后台读到的真实状态只补没做完的步骤
+ * （认证交了没有、审批过了没有、是不是 IB、开户入金划转交易做了没有、提现交了没有）。所以结束时每个演示账号的密码都是这次新生成的，照样只给一次。
+ * <p>偶发故障（crm 回 503 LIMITER_UNAVAILABLE / BUSY：这两种都在改数据之前就拒了）退避重试几次（{@link #RETRY_PAUSES_MS}），还不行才算失败。
  */
 @Component
 @ConditionalOnProperty(prefix = "mt5-sim", name = "control-enabled", havingValue = "true")
@@ -100,6 +103,11 @@ public class DemoSeeder {
 
   public enum State { IDLE, RUNNING, DONE, FAILED }
 
+  /** 偶发故障重试前等多久（毫秒）：共试 1 + 这么多次（crm-demo-env#3）；用例改小 */
+  static long[] RETRY_PAUSES_MS = {3_000, 10_000, 30_000};
+  /** 这些错误码是 crm 在改数据之前就拒的偶发故障（限流服务 Redis 一时不可用、同时提交的人太多），重试安全 */
+  static final java.util.Set<String> TRANSIENT_CODES = java.util.Set.of("LIMITER_UNAVAILABLE", "BUSY");
+
   private final Mt5Sim sim;
   private final TopUpSim topup;
   private final SmtpMock smtp;
@@ -125,16 +133,29 @@ public class DemoSeeder {
     this.codeGapMs = codeGapMs;
   }
 
-  /** 开始灌（后台线程）。已经在灌或灌完了 → false */
+  /** 开始灌（后台线程）。已经在灌 → false；灌过或失败过、不是接着灌 → false */
   public synchronized boolean start(String inviteToken, String adminEmail) {
-    if (state != State.IDLE) return false;
+    return start(inviteToken, adminEmail, false);
+  }
+
+  /**
+   * 开始灌；resume = 接着灌（crm-demo-env#3）：上一次失败了、灌完了、或者这个模拟器重启过（状态是 IDLE 但库里已有演示数据）都能接着灌，
+   * 已有的跳过、没做完的补上。正在灌 → false。
+   */
+  public synchronized boolean start(String inviteToken, String adminEmail, boolean resume) {
+    if (state == State.RUNNING || (state != State.IDLE && !resume)) return false;
     if (inviteToken == null || inviteToken.isBlank() || adminEmail == null || adminEmail.isBlank()) throw new IllegalArgumentException("要有演示管理员的邀请令牌和邮箱");
     if (!topup.running()) throw new IllegalStateException("TopUP 模拟器没启动（.env 里没有 CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET？先 crm update）");
     state = State.RUNNING;
     startedAt = Instant.now();
+    finishedAt = null;
+    error = null;
+    summary = null;
+    result = null;
+    steps.clear();
     Thread.ofVirtual().name("demo-seed").start(() -> {
       try {
-        Map<String, Object> r = new Run(inviteToken.strip(), adminEmail.strip()).run();
+        Map<String, Object> r = new Run(inviteToken.strip(), adminEmail.strip(), resume).run();
         synchronized (this) {
           result = r;
           state = State.DONE;
@@ -180,6 +201,7 @@ public class DemoSeeder {
   private final class Run {
     final String inviteToken;
     final String adminEmail;
+    final boolean resume;
     final Session admin = new Session();
     final Map<String, Customer> customers = new LinkedHashMap<>();
     final Deque<Long> codeTimes = new ArrayDeque<>();
@@ -190,30 +212,31 @@ public class DemoSeeder {
     String group;
     final List<String> symbolGroups = new ArrayList<>();
     long planId;
-    int deposits;
-    int trades;
+    /** 接着灌时跳过了几个已有的客户（只进进度） */
+    int skipped;
 
-    Run(String inviteToken, String adminEmail) {
+    Run(String inviteToken, String adminEmail, boolean resume) {
       this.inviteToken = inviteToken;
       this.adminEmail = adminEmail;
+      this.resume = resume;
     }
 
     Map<String, Object> run() throws Exception {
       adminLogin();
       rebatePlan();
       // 一级 IB、二级 IB 先建好，客户注册时带 IB 的推广码挂到名下
-      Customer top = register(person("ib-somchai"), null);
+      Customer top = ensure(person("ib-somchai"), null);
       kyc(top);
       approveKyc(top);
       ibApply(top, null);
-      Customer sub = register(person("ib-nguyen"), top.promoCode);
+      Customer sub = ensure(person("ib-nguyen"), top.promoCode);
       kyc(sub);
       approveKyc(sub);
       ibApply(sub, top);
       for (Person p : PEOPLE) {
         if (customers.containsKey(p.key())) continue;
         String promo = UNDER_TOP.contains(p.key()) ? top.promoCode : UNDER_SUB.contains(p.key()) ? sub.promoCode : null;
-        Customer c = register(p, promo);
+        Customer c = ensure(p, promo);
         if (p.kind() == Kind.REGISTERED) continue;
         kyc(c);
         switch (p.kind()) {
@@ -229,6 +252,7 @@ public class DemoSeeder {
       for (String k : WITHDRAW_PAID) withdraw(customers.get(k), true);
       for (String k : WITHDRAW_PENDING) withdraw(customers.get(k), false);
       waitPayouts();
+      if (resume) step("接着灌：已有的客户 " + skipped + " 个没重注册（密码都重设成了这次的新密码），其余补齐");
       synchronized (DemoSeeder.this) {
         summary = summary();
       }
@@ -258,11 +282,12 @@ public class DemoSeeder {
       s.put("kycPending", customers.values().stream().filter(c -> c.person.kind() == Kind.KYC_PENDING).count());
       s.put("kycRejected", customers.values().stream().filter(c -> c.person.kind() == Kind.KYC_REJECTED).count());
       s.put("mt5Accounts", customers.values().stream().filter(c -> c.login != 0).count());
-      s.put("deposits", deposits);
-      s.put("trades", trades);
-      s.put("withdrawalsPaid", WITHDRAW_PAID.size());
-      s.put("withdrawalsPending", WITHDRAW_PENDING.size());
-      s.put("ibs", 2);
+      // 入金笔数、平仓笔数、出金按最后的真实状态数（接着灌时包括上一次做完的）
+      s.put("deposits", customers.values().stream().filter(c -> c.deposited).count());
+      s.put("trades", customers.values().stream().filter(c -> c.login != 0).mapToInt(c -> sim.closedTrades(c.login)).sum());
+      s.put("withdrawalsPaid", customers.values().stream().filter(c -> "DONE".equals(c.withdrawal)).count());
+      s.put("withdrawalsPending", customers.values().stream().filter(c -> "PENDING".equals(c.withdrawal)).count());
+      s.put("ibs", customers.values().stream().filter(c -> c.ibNo != null).count());
       return s;
     }
 
@@ -316,6 +341,35 @@ public class DemoSeeder {
         if (group == null || name.toLowerCase(Locale.ROOT).contains("standard")) group = name;
       }
       for (JsonNode s : opts.path("symbolGroups")) symbolGroups.add(s.isString() ? s.asString() : s.path("name").asString(s.path("symbolGroup").asString("")));
+      if (resume && existingPlan()) return;
+      List<Map<String, Object>> cells = cells();
+      JsonNode plan = admin.post("/api/admin/rebate/plans", Map.of("name", PLAN_NAME, "cells", cells)).ok("建返佣方案");
+      planId = plan.path("id").asLong();
+      admin.post("/api/admin/rebate/plans/" + planId + "/submit", Map.of("cells", cells, "reason", "演示数据", "chains", List.of())).ok("提交返佣方案");
+      approveFirst("RB_PLAN", null);
+    }
+
+    static final String PLAN_NAME = "演示返佣方案";
+
+    /** 接着灌：上一次建过演示返佣方案就用它（生效了直接用；还在审批就批掉；还是草稿就提交再批）。没有 → false，照常新建 */
+    boolean existingPlan() throws Exception {
+      for (JsonNode p : admin.get("/api/admin/rebate/plans?size=50").ok("读返佣方案列表").path("items")) {
+        if (!PLAN_NAME.equals(p.path("name").asString(""))) continue;
+        planId = p.path("id").asLong();
+        JsonNode open = p.path("open");
+        if (!open.isMissingNode() && !open.isNull() && "DRAFT".equals(open.path("status").asString(""))) {
+          admin.post("/api/admin/rebate/plans/" + planId + "/submit", Map.of("cells", cells(), "reason", "演示数据", "chains", List.of())).ok("提交返佣方案");
+          approveFirst("RB_PLAN", null);
+        } else if (!open.isMissingNode() && !open.isNull() && "PENDING".equals(open.path("status").asString(""))) {
+          approveFirst("RB_PLAN", null);
+        }
+        step("接着灌：演示返佣方案已有，接着用");
+        return true;
+      }
+      return false;
+    }
+
+    List<Map<String, Object>> cells() {
       List<Map<String, Object>> cells = new ArrayList<>();
       for (String sg : symbolGroups) {
         Map<String, Object> cell = new LinkedHashMap<>();
@@ -325,10 +379,7 @@ public class DemoSeeder {
         cell.put("cap", sg.toLowerCase(Locale.ROOT).startsWith("metal") ? 8 : 10);
         cells.add(cell);
       }
-      JsonNode plan = admin.post("/api/admin/rebate/plans", Map.of("name", "演示返佣方案", "cells", cells)).ok("建返佣方案");
-      planId = plan.path("id").asLong();
-      admin.post("/api/admin/rebate/plans/" + planId + "/submit", Map.of("cells", cells, "reason", "演示数据", "chains", List.of())).ok("提交返佣方案");
-      approveFirst("RB_PLAN", null);
+      return cells;
     }
 
     /** 领取并通过一张待审批单（类型 + 摘要里带的客户号，摘要不看时传 null） */
@@ -340,19 +391,33 @@ public class DemoSeeder {
 
     long pending(String type, Customer c) throws Exception {
       for (int i = 0; i < 20; i++) {
-        JsonNode rows = admin.get("/api/admin/approvals?tab=all").ok("读审批列表").path("rows");
-        for (JsonNode r : rows) {
-          if (!"PENDING".equals(r.path("status").asString("")) || !type.equals(r.path("type").asString(""))) continue;
-          // 认证单的摘要带客户号，提现单的摘要带姓名
-          if (c != null && !r.toString().contains(c.no) && !r.toString().contains(c.person.name())) continue;
-          return r.path("id").asLong();
-        }
+        long id = pendingNow(type, c);
+        if (id > 0) return id;
         Thread.sleep(500);
       }
       throw new IllegalStateException("没找到待审批的 " + type + (c == null ? "" : "（" + c.no + "）"));
     }
 
+    /** 现在有没有这张待审批单（没有回 0）。领取了还没审完的（CLAIMED，接着灌时上一次断在领取和审批之间）也算：同一个演示管理员可以再领 */
+    long pendingNow(String type, Customer c) throws Exception {
+      JsonNode rows = admin.get("/api/admin/approvals?tab=all").ok("读审批列表").path("rows");
+      for (JsonNode r : rows) {
+        String st = r.path("status").asString("");
+        if (!("PENDING".equals(st) || "CLAIMED".equals(st)) || !type.equals(r.path("type").asString(""))) continue;
+        // 认证单的摘要带客户号，提现单的摘要带姓名
+        if (c != null && !r.toString().contains(c.no) && !r.toString().contains(c.person.name())) continue;
+        return r.path("id").asLong();
+      }
+      return 0;
+    }
+
     void ibApply(Customer c, Customer parent) throws Exception {
+      if (c.isIb || (resume && pendingNow("IB_APPLY", c) > 0)) {
+        // 接着灌：已经是 IB（或申请交了还没批）→ 不重复申请，批掉、读推广码
+        if (!c.isIb) approveFirst("IB_APPLY", c);
+        readIb(c);
+        return;
+      }
       step("申请 IB：" + c.person.name() + (parent == null ? "（一级）" : "（二级，上级 " + parent.person.name() + "）"));
       long customerId = customerId(c);
       Map<String, Object> body = new LinkedHashMap<>();
@@ -373,6 +438,11 @@ public class DemoSeeder {
       body.put("requestId", UUID.randomUUID().toString());
       admin.post("/api/admin/ib/apply", body).ok("申请 IB");
       approveFirst("IB_APPLY", null);
+      readIb(c);
+    }
+
+    void readIb(Customer c) throws Exception {
+      c.isIb = true;
       c.ibNo = c.no;
       JsonNode ib = admin.get("/api/admin/ib/" + c.ibNo).ok("读 IB");
       c.promoCode = ib.path("promoCode").asString("");
@@ -392,6 +462,55 @@ public class DemoSeeder {
       return PEOPLE.stream().filter(p -> p.key().equals(key)).findFirst().orElseThrow();
     }
 
+    /** 有就接着用（接着灌：重设密码、登录、读状态），没有就注册 */
+    Customer ensure(Person p, String promo) throws Exception {
+      if (resume) {
+        Customer c = existing(p);
+        if (c != null) return c;
+      }
+      return register(p, promo);
+    }
+
+    /**
+     * 接着灌：后台按邮箱查这个演示客户；有 → 门户"忘记密码"重设成这次的新密码（原密码谁也没见过）、登录、读真实状态（认证、IB、账号、提现），
+     * 没有 → null（照常注册）。
+     */
+    Customer existing(Person p) throws Exception {
+      Customer c = new Customer(p, p.key() + "@" + DOMAIN);
+      String no = null;
+      // 后台客户列表按客户号或姓名前缀搜、邮箱打码（前 2 位 + ***）：按姓名搜，姓名相同且打码邮箱对得上的才算
+      for (JsonNode i : admin.get("/api/admin/customers?size=10&q=" + enc(p.name())).ok("按姓名查客户").path("items")) {
+        if (p.name().equals(i.path("name").asString("")) && maskedEmail(c.email).equalsIgnoreCase(i.path("email").asString(""))) {
+          no = i.path("customerNo").asString("");
+        }
+      }
+      if (no == null || no.isEmpty()) return null;
+      step("接着灌：已有客户 " + p.name() + "，重设密码、补没做完的");
+      String code = emailCode(c, "reset", null);
+      c.s.post("/api/portal/auth/reset-password", Map.of("email", c.email, "code", code, "password", customerPassword)).ok("重设客户密码");
+      c.s.post("/api/portal/auth/login", Map.of("email", c.email, "password", customerPassword)).ok("客户登录");
+      JsonNode me = c.s.get("/api/portal/auth/me").ok("读客户信息");
+      c.no = me.path("customerNo").asString(no);
+      c.isIb = me.path("isIb").asBoolean(false);
+      c.kycStatus = c.s.get("/api/portal/kyc").ok("读认证状态").path("status").asString("NONE");
+      c.approved = "APPROVED".equals(c.kycStatus);
+      for (JsonNode a : c.s.get("/api/portal/accounts").ok("读 MT5 账号").path("accounts")) {
+        if (c.login == 0 && a.path("login").asLong() != 0) {
+          c.login = a.path("login").asLong();
+          c.accountBalance = a.path("balance").asDouble(0);
+        }
+      }
+      BigDecimal main = me.path("mainBalance").isMissingNode() || me.path("mainBalance").isNull() ? BigDecimal.ZERO : new BigDecimal(me.path("mainBalance").asString("0"));
+      c.deposited = main.signum() > 0 || c.accountBalance > 0;
+      for (JsonNode w : c.s.get("/api/portal/withdrawals").ok("读提现记录").path("items")) {
+        String st = w.path("status").asString("");
+        if (!"WITHDRAWN".equals(st) && !"REJECTED".equals(st) && !"FAILED".equals(st) && !"REFUNDED".equals(st)) c.withdrawal = st;
+      }
+      customers.put(p.key(), c);
+      skipped++;
+      return c;
+    }
+
     Customer register(Person p, String promo) throws Exception {
       Customer c = new Customer(p, p.key() + "@" + DOMAIN);
       step("注册客户：" + p.name() + "（" + c.email + "）");
@@ -407,6 +526,7 @@ public class DemoSeeder {
       JsonNode r = c.s.post("/api/portal/auth/register", body).ok("注册");
       c.no = r.path("customerNo").asString("");
       if (c.no.isEmpty()) throw new IllegalStateException("注册后没拿到客户号");
+      c.kycStatus = "NONE";
       customers.put(p.key(), c);
       return c;
     }
@@ -440,6 +560,7 @@ public class DemoSeeder {
     }
 
     void kyc(Customer c) throws Exception {
+      if (!"NONE".equals(c.kycStatus) && !"REVOKED".equals(c.kycStatus)) return; // 接着灌：交过了
       step("交认证：" + c.person.name());
       Map<String, String> fields = new LinkedHashMap<>();
       fields.put("docType", "ID_CARD");
@@ -458,46 +579,66 @@ public class DemoSeeder {
       int i = 0;
       for (String f : List.of("front", "back", "selfie", "addressProof")) files.put(f, png(400, 250, colors[i++]));
       c.s.multipart("/api/portal/kyc", fields, files).ok("交认证");
+      c.kycStatus = "SUBMITTED";
     }
 
     void approveKyc(Customer c) throws Exception {
+      if (c.approved) return; // 接着灌：批过了
       step("认证通过：" + c.person.name());
       approveFirst("KYC", c);
       c.approved = true;
+      c.kycStatus = "APPROVED";
     }
 
     void rejectKyc(Customer c) throws Exception {
+      if ("REJECTED".equals(c.kycStatus)) return; // 接着灌：驳回过了
       step("认证驳回：" + c.person.name());
       long id = pending("KYC", c);
       admin.post("/api/admin/approvals/" + id + "/claim", Map.of()).ok("领取审批单");
       admin.post("/api/admin/kyc/approvals/" + id + "/reject",
           Map.of("items", List.of(Map.of("item", "SELFIE", "reasonCode", "UNREADABLE", "reasonText", "自拍看不清，请重拍")), "reason", "演示数据：自拍看不清"))
           .ok("驳回认证");
+      c.kycStatus = "REJECTED";
     }
 
     /** 开 MT5 账号、入金（TopUP 模拟器发到账回调）、钱包划到 MT5、在模拟器里做几笔交易 */
     void trade(Customer c) throws Exception {
+      if (c.login != 0 && c.deposited && c.accountBalance > 0 && (!sim.hasLogin(c.login) || sim.closedTrades(c.login) > 0)) {
+        // 接着灌：开户、入金、划转、交易都做过了（模拟器重启过、账号不在模拟器里的，交易记录补不回来，不影响登录演示）
+        if (!sim.hasLogin(c.login)) step("接着灌：" + c.person.name() + " 的 MT5 账号不在这个模拟器里（模拟器重启过），跳过交易");
+        return;
+      }
       step("开户、入金、划转、交易：" + c.person.name());
       int lev = List.of(100, 200, 500).get(Math.floorMod(c.person.key().hashCode(), 3));
-      JsonNode acc = c.s.post("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", lev)).ok("开 MT5 账号");
-      c.login = acc.path("login").asLong();
-      if (c.login == 0) throw new IllegalStateException("开户没拿到 MT5 登录号（回应里没有 login）"); // 不拼回应原文：报错进日志和灌数进度（#214 审查 🟡C）
-      c.s.get("/api/portal/deposit/address?chain=TRC20").ok("取入金地址");
+      if (c.login == 0) {
+        JsonNode acc = c.s.post("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", lev)).ok("开 MT5 账号");
+        c.login = acc.path("login").asLong();
+        if (c.login == 0) throw new IllegalStateException("开户没拿到 MT5 登录号（回应里没有 login）"); // 不拼回应原文：报错进日志和灌数进度（#214 审查 🟡C）
+      }
       int amount = 1000 + 500 * Math.floorMod(c.person.key().hashCode(), 19);
-      TopUpSim.Delivery d = topup.deposit(c.no, "TRC20", amount + ".00");
-      if (d.status() != 200) throw new IllegalStateException("入金回调 crm-app 回 " + d.status() + "（" + errorCode(d.response()) + "）");
-      deposits++;
-      waitFor(() -> mainBalance(c).compareTo(BigDecimal.valueOf(amount)) >= 0, "入金到账");
+      if (!c.deposited) {
+        c.s.get("/api/portal/deposit/address?chain=TRC20").ok("取入金地址");
+        TopUpSim.Delivery d = topup.deposit(c.no, "TRC20", amount + ".00");
+        if (d.status() != 200) throw new IllegalStateException("入金回调 crm-app 回 " + d.status() + "（" + errorCode(d.response()) + "）");
+        waitFor(() -> mainBalance(c).compareTo(BigDecimal.valueOf(amount)) >= 0, "入金到账");
+        c.deposited = true;
+      }
+      if (!sim.hasLogin(c.login)) {
+        step("接着灌：" + c.person.name() + " 的 MT5 账号不在这个模拟器里（模拟器重启过），跳过划转和交易");
+        return;
+      }
       int toMt5 = amount * 3 / 5;
-      c.s.post("/api/portal/transfers/wallet-to-mt5", Map.of("login", c.login, "amount", toMt5 + ".00", "requestId", UUID.randomUUID().toString())).ok("钱包划到 MT5");
-      waitFor(() -> sim.balanceOf(c.login) >= toMt5 - 0.001, "划转到 MT5");
+      if (c.accountBalance <= 0) {
+        c.s.post("/api/portal/transfers/wallet-to-mt5", Map.of("login", c.login, "amount", toMt5 + ".00", "requestId", UUID.randomUUID().toString())).ok("钱包划到 MT5");
+        waitFor(() -> sim.balanceOf(c.login) >= toMt5 - 0.001, "划转到 MT5");
+        c.accountBalance = toMt5;
+      }
       String[][] plan = {{"EURUSD", "buy", "0.30", "1.08500", "1.08720"}, {"XAUUSD", "sell", "0.05", "2350.00", "2341.50"}, {"EURUSD", "sell", "0.20", "1.08800", "1.08910"}};
       for (String[] t : plan) {
         if (!sim.hasSymbol(t[0])) continue;
         Map<String, Object> open = sim.open(c.login, t[0], t[1], Double.parseDouble(t[2]), Double.parseDouble(t[3]));
         long pos = ((Number) open.get("PositionID")).longValue();
         sim.close(pos, null, Double.parseDouble(t[4]));
-        trades++;
       }
       if (sim.hasSymbol("EURUSD")) sim.open(c.login, "EURUSD", "buy", 0.10, 1.08600);
     }
@@ -509,19 +650,35 @@ public class DemoSeeder {
     }
 
     void withdraw(Customer c, boolean pay) throws Exception {
-      step("提现：" + c.person.name() + (pay ? "（审批通过、模拟器打款）" : "（留着等审批）"));
-      String code = emailCode(c, "withdraw", null);
-      c.s.post("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", PAYOUT_ADDRESS, "amount", "200.00", "code", code, "requestId",
-          UUID.randomUUID().toString())).ok("提交提现");
-      if (pay) approveFirst("WITHDRAW", c);
+      if (c.withdrawal == null) {
+        step("提现：" + c.person.name() + (pay ? "（审批通过、模拟器打款）" : "（留着等审批）"));
+        String code = emailCode(c, "withdraw", null);
+        c.s.post("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", PAYOUT_ADDRESS, "amount", "200.00", "code", code, "requestId",
+            UUID.randomUUID().toString())).ok("提交提现");
+        c.withdrawal = "PENDING";
+      }
+      // 接着灌：交了还没批的批掉；已经在付款或付完了的不动
+      if (pay && "PENDING".equals(c.withdrawal)) {
+        approveFirst("WITHDRAW", c);
+        c.withdrawal = "PAYING";
+      }
     }
 
+    /** 等要打款的提现都到"已完成"（按门户里每笔提现的真实状态，不按模拟器内存里的计数：接着灌时模拟器可能重启过） */
     void waitPayouts() throws Exception {
       step("等模拟器打款完成");
-      waitFor(() -> {
-        long done = topup.payoutsAcknowledged();
-        return done >= WITHDRAW_PAID.size();
-      }, "模拟器打款");
+      for (String k : WITHDRAW_PAID) {
+        Customer c = customers.get(k);
+        waitFor(() -> {
+          for (JsonNode w : c.s.get("/api/portal/withdrawals").ok("读提现记录").path("items")) {
+            if ("DONE".equals(w.path("status").asString(""))) {
+              c.withdrawal = "DONE";
+              return true;
+            }
+          }
+          return false;
+        }, "模拟器打款");
+      }
     }
   }
 
@@ -555,13 +712,32 @@ public class DemoSeeder {
           .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())));
     }
 
+    /**
+     * 发请求；crm 回偶发故障（503 LIMITER_UNAVAILABLE / BUSY，都在改数据之前就拒了）按 {@link #RETRY_PAUSES_MS} 退避重试（crm-demo-env#3：
+     * 测试服上一次 Redis 调用出错就让第 12 个客户注册失败、整批中断）。别的错误不重试，照常报出来。
+     */
     private Resp send(HttpRequest.Builder b) throws Exception {
+      HttpRequest req = b.timeout(Duration.ofSeconds(30)).build();
+      Resp r = sendOnce(req);
+      for (int i = 0; i < RETRY_PAUSES_MS.length && transientFailure(r); i++) {
+        String what = req.method() + " " + req.uri().getPath();
+        log.warn("灌演示数据：{} 回 {} {}，{} 秒后重试（第 {} 次）", what, r.status(), errorCode(r.body()), RETRY_PAUSES_MS[i] / 1000.0, i + 1);
+        step("crm 一时忙（" + errorCode(r.body()) + "），" + RETRY_PAUSES_MS[i] / 1000 + " 秒后重试：" + what);
+        Thread.sleep(RETRY_PAUSES_MS[i]);
+        r = sendOnce(req);
+      }
+      return r;
+    }
+
+    private Resp sendOnce(HttpRequest req0) throws Exception {
+      // 原请求不带 Cookie（get / post / multipart 都不设），每次按当前记下的 Cookie 现加：重试带的是上一次回应新设的
+      HttpRequest.Builder b = HttpRequest.newBuilder(req0, (n, v) -> true);
       if (!cookies.isEmpty()) {
         StringBuilder sb = new StringBuilder();
         cookies.forEach((k, v) -> sb.append(sb.isEmpty() ? "" : "; ").append(k).append('=').append(v));
         b.header("Cookie", sb.toString());
       }
-      HttpResponse<String> r = http.send(b.timeout(Duration.ofSeconds(30)).build(), HttpResponse.BodyHandlers.ofString());
+      HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
       for (String sc : r.headers().allValues("set-cookie")) {
         String pair = sc.split(";", 2)[0];
         int eq = pair.indexOf('=');
@@ -601,6 +777,13 @@ public class DemoSeeder {
     long login;
     long lastCodeAt;
     boolean approved;
+    /** 认证状态（NONE / SUBMITTED / APPROVED / REJECTED / REVOKED，门户 /api/portal/kyc 的口径） */
+    String kycStatus = "NONE";
+    boolean isIb;
+    boolean deposited;
+    double accountBalance;
+    /** 进行中的提现状态（门户口径：PENDING 待审批、PAYING 付款中、DONE 已完成）；没有 = null */
+    String withdrawal;
 
     Customer(Person person, String email) {
       this.person = person;
@@ -623,6 +806,11 @@ public class DemoSeeder {
     throw new IllegalStateException(what + "：60 秒内没有完成");
   }
 
+  /** 偶发故障：503 且错误码是 {@link #TRANSIENT_CODES} 里的 */
+  static boolean transientFailure(Resp r) {
+    return r.status() == 503 && TRANSIENT_CODES.contains(errorCode(r.body()));
+  }
+
   /** crm 回应里的错误码（取不到就写"无错误码"）；报错只带它，不带回应原文 */
   static String errorCode(String body) {
     try {
@@ -631,6 +819,13 @@ public class DemoSeeder {
     } catch (RuntimeException e) {
       return "无错误码";
     }
+  }
+
+  /** 和 crm 后台客户列表一样打码：邮箱 @ 前留 2 位（不到 3 位留 1 位）+ *** */
+  static String maskedEmail(String email) {
+    int at = email.indexOf('@');
+    String name = email.substring(0, at);
+    return (name.length() <= 2 ? name.substring(0, 1) : name.substring(0, 2)) + "***" + email.substring(at);
   }
 
   static String enc(String s) {
