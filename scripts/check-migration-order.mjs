@@ -16,6 +16,8 @@
 //      - 新加的几个号要从"最大号 + 1"起连续（中间跳过的只许是 db/migration-reserved.json 里还没合进来的预留号，表读目标分支上那份）；
 //        缺号报出来——空出来的号以后谁也插不进去（会 ≤ 最大号），而且多半是改名时漏改了一个。
 //   预留号本身（我方不许用预留号、不许大于还没合进来的预留号）由 check-migrations.mjs 的 checkReserved 管，这里不重复。
+//   ⑤ 新加的号超过 6 位（V99999999999）直接报号不对（#236 审查 🟡1）；
+//   ⑥ 预留表（db/migration-reserved.json）比目标分支多出来的号，PR 正文要逐个写"预留迁移号 V<号>：<原因>"（#236 审查 🟡3，正文经环境变量 PR_BODY 传）。
 //
 // 要不要再查"别的打开的 PR 是不是占了同一个号"：不做，原因：
 //   - 结果取决于跑检查那一刻别的 PR 的样子（别人后开、改名、关掉都会让已经绿了的变红或反过来），同一个提交跑两次结论可能不同，
@@ -41,6 +43,8 @@ import { execFileSync } from 'node:child_process';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const MIGRATION_DIR = 'crm-app/src/main/resources/db/migration';
 export const RESERVED_FILE = 'crm-app/src/main/resources/db/migration-reserved.json';
+/** 新迁移号最多几位（现在两位数；6 位够用几十年） */
+export const MAX_DIGITS = 6;
 
 /**
  * 迁移文件（相对迁移目录的路径，子目录用 /）→ Flyway 版本（去掉前导 0、末尾的 0 段，用 . 连）；认不出返回 null。
@@ -102,7 +106,14 @@ export function checkOrder({ base, now, reserved = {}, target = 'staging' }) {
   const baseVersions = base.map(versionOf).filter((v) => v !== null).sort(compareVersion);
   const max = baseVersions[baseVersions.length - 1] ?? null;
   const maxMajor = max === null ? 0n : BigInt(max.split('.')[0]);
-  const hint = `先合最新 ${target}，把迁移改名为 V${maxMajor + 1n}（同一个 PR 有几个就依次往后排）`;
+  // 提示里直接列出该改成的几个号（#236 审查 🟡2：同一个 PR 两个 V69 时只说"改名为 V69"看着矛盾）：本 PR 新加几个就列几个，多于 5 个写首尾
+  const freshCount = BigInt(Math.max(1, now.filter((p) => !baseSet.has(p) && versionOf(p) !== null && !p.includes('/')).length));
+  const first = maxMajor + 1n, last = maxMajor + freshCount;
+  const names = [];
+  if (freshCount <= 5n) for (let k = first; k <= last; k++) names.push(`V${k}`);
+  const hint = freshCount === 1n
+    ? `先合最新 ${target}，把迁移改名为 V${first}`
+    : `先合最新 ${target}，把本 PR 新加的 ${freshCount} 个迁移依次改名为 ${freshCount <= 5n ? names.join('、') : `V${first}～V${last}`}（中间遇到还没合进来的预留号要跳过）`;
   for (const [v, ps] of [...byVer].sort((a, b) => compareVersion(a[0], b[0]))) {
     if (ps.length < 2) continue;
     const fresh = ps.some((p) => !baseSet.has(p));
@@ -117,6 +128,11 @@ export function checkOrder({ base, now, reserved = {}, target = 'staging' }) {
   const ints = [];
   for (const p of fresh.sort()) {
     const v = versionOf(p);
+    // 号太长（#236 审查 🟡1：V99999999999 这种，下面补缺号的循环会一个个列出来，撑爆内存报"Invalid array length"）：超过 6 位直接报号不对
+    if (v.split('.')[0].length > MAX_DIGITS) {
+      out.push(`${p}：V${v} 号不对（超过 ${MAX_DIGITS} 位）；${hint}`);
+      continue;
+    }
     if (v.includes('.')) {
       out.push(`${p}：新迁移只用整数号（V${v} 是小版本号）；${hint}`);
       continue;
@@ -136,8 +152,10 @@ export function checkOrder({ base, now, reserved = {}, target = 'staging' }) {
     while (expect < n && skippable(expect)) expect++;
     if (n > expect) {
       const miss = [];
-      for (let k = expect; k < n; k++) if (!skippable(k)) miss.push(`V${k}`);
-      out.push(`缺号：${target} 上最大 V${maxMajor}，本 PR 新加的 V${n} 前面缺 ${miss.join('、')}（空出来的号以后谁也插不进去；多半是改名漏了一个）`);
+      let missCount = 0;
+      for (let k = expect; k < n; k++) if (!skippable(k)) { missCount++; if (miss.length < 10) miss.push(`V${k}`); }
+      const shown = miss.join('、') + (missCount > miss.length ? ` 等 ${missCount} 个` : '');
+      out.push(`缺号：${target} 上最大 V${maxMajor}，本 PR 新加的 V${n} 前面缺 ${shown}（空出来的号以后谁也插不进去；多半是改名漏了一个）`);
     }
     expect = n + 1n;
   }
@@ -181,7 +199,39 @@ function baseReserved(ref, root) {
   }
 }
 
-export function main(args, root = ROOT) {
+function nowReserved(root) {
+  const f = join(root, RESERVED_FILE);
+  if (!existsSync(f)) return {};
+  return JSON.parse(readFileSync(f, 'utf8')).reserved ?? {};
+}
+
+/**
+ * 预留表加号要在 PR 正文写原因（#236 审查 🟡3）：本次的预留表比目标分支上多出来的每个号，正文里要有一行
+ * "预留迁移号 V<号>：<原因>"（行首可带"- "，冒号中英文都行，原因不能空）。返回问题列表。
+ * 正文谁都能改，脚本只保证"加的号和写明的一一对应"，原因站不站得住由审查看（同 check-shrink-only 的"名单调高"一节）。
+ * push 事件没有正文：那时基准就是所在分支自己，预留表不会多出号。
+ */
+export function checkReservedAdds({ baseRes, nowRes, body }) {
+  const added = Object.keys(nowRes).filter((k) => baseRes[k] === undefined).sort((a, b) => Number(a) - Number(b));
+  if (!added.length) return [];
+  const why = new Map();
+  for (const raw of String(body ?? '').split('\n')) {
+    let line = raw.trim();
+    if (line.startsWith('- ')) line = line.slice(2).trim();
+    const head = '预留迁移号 V';
+    if (!line.startsWith(head)) continue;
+    let i = head.length, num = '';
+    while (i < line.length && line[i] >= '0' && line[i] <= '9') num += line[i++];
+    if (!num || (line[i] !== '：' && line[i] !== ':')) continue;
+    const reason = line.slice(i + 1).trim();
+    if (reason) why.set(String(BigInt(num)), reason);
+  }
+  return added
+    .filter((k) => !why.has(k))
+    .map((k) => `${RESERVED_FILE} 新加了预留号 ${k}，PR 正文里要写一行"预留迁移号 V${k}：<为什么要预留、给谁>"（加号要有人把关）`);
+}
+
+export function main(args, root = ROOT, body = process.env.PR_BODY) {
   const i = args.indexOf('--base-ref');
   if (i < 0 || !args[i + 1]) return { problems: ['要给 --base-ref（目标分支，例如 origin/staging）：新加的迁移号要和它的最大号比'], count: 0 };
   const ref = args[i + 1];
@@ -189,7 +239,10 @@ export function main(args, root = ROOT) {
   const now = listNow(root);
   let target = ref;
   for (const pre of ['refs/remotes/origin/', 'origin/', 'refs/heads/']) if (target.startsWith(pre)) target = target.slice(pre.length);
-  return { problems: checkOrder({ base, now, reserved: baseReserved(ref, root), target }), count: now.length };
+  const baseRes = baseReserved(ref, root);
+  const problems = checkOrder({ base, now, reserved: baseRes, target });
+  problems.push(...checkReservedAdds({ baseRes, nowRes: nowReserved(root), body }));
+  return { problems, count: now.length };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

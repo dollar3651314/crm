@@ -193,6 +193,8 @@ jobs:
         env:
           # 基准 = PR 的目标分支；push 事件和所在分支比（同上），这时只剩"整棵树没有重复号"在起作用
           BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+          # 预留表（db/migration-reserved.json）新加的号要在 PR 正文写"预留迁移号 V<号>：<原因>"（#236 审查 🟡3）；正文只经环境变量传，不插进 run 脚本（防注入）；push 事件为空
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/check-migration-order.mjs --base-ref origin/$BASE_REF
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
         run: node scripts/check-checks.mjs
