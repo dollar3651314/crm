@@ -467,13 +467,14 @@ public class TopUpCallbackService {
 
   private void notifyDeposit(CustomerRow customer, FundTx fund, BigDecimal amount, boolean first) {
     // crm-usdt-wording#1（#222 审查 🟡2）：客户的站内信、邮件金额都按 TopUP 回调的原始精度写（= 后台资金列表"实付"），站内信单位 USDT
-    String amountText = paidText(fund.paidRaw(), amount);
+    // crm-usdt-wording#2（#240 审查 🟡2）：实付和入账不同时写"实付 10.123456 USDT，入账 10.12 USDT"（和门户资金记录一致），相同时只写一个数
+    String[] amountText = amountText(fund.paidRaw(), amount);
     boolean sent = customers.addNotice(customer.id(), first ? "E-11_FTD" : "E-11", "入金到账", "Deposit received",
-        "你的入金 " + amountText + " USDT 已到账。", "Your deposit of " + amountText + " USDT has been credited.");
+        "你的入金 " + amountText[0] + " USDT 已到账。", "Your deposit of " + amountText[1] + " USDT has been credited.");
     // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"，以前只有站内信。客户已禁用时 addNotice 不写（TZ-7），邮件也不发；
-    // 发信只是进 mail_outbox（同一事务，回调回滚就不发）；模板种子里的单位还是"USD"，上生产前在后台 › 通知模板改成"USDT"（项目索引第 9 节）
+    // 发信只是进 mail_outbox（同一事务，回调回滚就不发）；模板种子里的单位还是"USD"，上生产前在后台 › 通知模板改成"USDT"（《运维/上线检查清单》G1、项目索引第 9 节）
     if (sent && customer.email() != null) {
-      mailer.send(TemplateKey.CUST_DEPOSIT_RECEIVED, customer.email(), MailVars.of().put("amount", amountText));
+      mailer.send(TemplateKey.CUST_DEPOSIT_RECEIVED, customer.email(), MailVars.of().put("amount", amountText[0], amountText[1]));
     }
     if (first && customer.salesId() != null) {
       // 给销售的首次入金通知照旧写入账金额（这次只统一客户的站内信和邮件）
@@ -492,6 +493,17 @@ public class TopUpCallbackService {
    * 入金通知里的金额：TopUP 给的原始金额（{@code paid_raw}，保留它给的小数位，例如 100.123456 或 100.50），读不懂或没有时退回入账金额。
    * 和后台资金列表"实付"同一个来源（{@code FundLedgerService} 也是 {@code new BigDecimal(raw.strip()).toPlainString()}）。
    */
+  /**
+   * 客户站内信、邮件里的金额（中、英），后面由调用方 / 模板接单位：实付（{@link #paidText}）和入账数值相同只写入账金额；
+   * 不同写"实付 x USDT，入账 y"（英文"x USDT paid, y"），接上单位就是"实付 x USDT，入账 y USDT"。
+   */
+  static String[] amountText(String raw, BigDecimal credited) {
+    String c = credited.toPlainString();
+    String paid = paidText(raw, credited);
+    if (new BigDecimal(paid).compareTo(credited) == 0) return new String[] {c, c};
+    return new String[] {"实付 " + paid + " USDT，入账 " + c, paid + " USDT paid, " + c};
+  }
+
   static String paidText(String raw, BigDecimal fallback) {
     if (raw != null && !raw.isBlank()) {
       try {

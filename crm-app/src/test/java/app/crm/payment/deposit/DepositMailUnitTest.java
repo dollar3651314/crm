@@ -70,16 +70,28 @@ class DepositMailUnitTest {
   }
 
   @Test
-  @DisplayName("不是首次入金：站内信写进去了就发 E-11 邮件；站内信和邮件的金额都是 TopUP 原始精度（5.123456，不是入账的 5.12），站内信单位 USDT")
+  @DisplayName("不是首次入金：站内信写进去了就发 E-11 邮件；实付 5.123456 和入账 5.12 不同，站内信和邮件都写\"实付 5.123456 USDT，入账 5.12 USDT\"（#240 审查 🟡2，和门户一致）")
   void 非首次也发邮件() {
     booked("5.12", " 5.123456 ");
     when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(false);
     when(customers.addNotice(eq(7L), eq("E-11"), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
     service.book(row("ACTIVE"), null, new BigDecimal("5.12"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
-    verify(customers).addNotice(7L, "E-11", "入金到账", "Deposit received", "你的入金 5.123456 USDT 已到账。", "Your deposit of 5.123456 USDT has been credited.");
+    verify(customers).addNotice(7L, "E-11", "入金到账", "Deposit received", "你的入金 实付 5.123456 USDT，入账 5.12 USDT 已到账。", "Your deposit of 5.123456 USDT paid, 5.12 USDT has been credited.");
     ArgumentCaptor<MailVars> vars = ArgumentCaptor.forClass(MailVars.class);
     verify(mailer).send(eq(TemplateKey.CUST_DEPOSIT_RECEIVED), eq("c7@example.test"), vars.capture());
-    assertThat(vars.getValue().get("amount", "zh")).isEqualTo("5.123456");
+    assertThat(vars.getValue().get("amount", "zh")).isEqualTo("实付 5.123456 USDT，入账 5.12");
+    assertThat(vars.getValue().get("amount", "en")).isEqualTo("5.123456 USDT paid, 5.12");
+  }
+
+  @Test
+  @DisplayName("crm-usdt-wording#2（#240 审查 🟡2）：实付和入账数值相同（100.50 / 100.500000 对 100.50）或没有实付时只写一个数；不同写实付和入账两个数")
+  void 实付入账相同只写一个数() {
+    assertThat(TopUpCallbackService.amountText("100.50", new BigDecimal("100.50"))).containsExactly("100.50", "100.50");
+    assertThat(TopUpCallbackService.amountText("100.500000", new BigDecimal("100.50"))).containsExactly("100.50", "100.50");
+    assertThat(TopUpCallbackService.amountText(null, new BigDecimal("7.00"))).containsExactly("7.00", "7.00");
+    assertThat(TopUpCallbackService.amountText("abc", new BigDecimal("7.00"))).containsExactly("7.00", "7.00");
+    assertThat(TopUpCallbackService.amountText("10.123456", new BigDecimal("10.12")))
+        .containsExactly("实付 10.123456 USDT，入账 10.12", "10.123456 USDT paid, 10.12");
   }
 
   @Test
