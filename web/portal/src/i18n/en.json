@@ -22,7 +22,8 @@
     "commission": "Commission",
     "invite": "Referral links",
     "ibClients": "My clients",
-    "ibRates": "My rates"
+    "ibRates": "My rates",
+    "messages": "Inbox"
   },
   "commission": {
     "title": "Commission",
@@ -683,6 +684,16 @@
     "transferHint": "Move between wallet and MT5",
     "withdrawHint": "Withdraw to an on-chain address",
     "recordsHint": "Deposits, withdrawals, transfers, adjustments"
+  },
+  "msg": {
+    "title": "Messages",
+    "empty": "No messages",
+    "emptyHint": "Verification, deposit and withdrawal updates appear here and by email.",
+    "new": "New",
+    "foot": "If an email fails, in-app messages still arrive.",
+    "bellUnread": "Messages ({{n}} unread)",
+    "homeUnread": "You have {{n}} unread message(s)",
+    "goRead": "Read messages"
   },
   "pwd": {
     "title": "Change password",

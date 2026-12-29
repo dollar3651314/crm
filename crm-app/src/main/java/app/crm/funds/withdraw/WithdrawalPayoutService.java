@@ -891,10 +891,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         payoutNo, attempt, ClockConfig.utc(clock), state, ClockConfig.utc(clock), id));
   }
 
+  /** 同 AdjustmentReversalListener 那一句：钉死 idx_recon_diff_customer（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
+  static final String OPEN_REVERSAL_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type=? AND d.status<>?"
+      + " FOR SHARE OF d";
+
   /** Q-D4：这个客户还有没扣回完的 TopUP 冲正差异；有就挂 REVERSAL、先不发。 */
   /** 同 {@link #hasUnresolvedReversal}，加锁读（「对账差异」层，调用方已锁客户行；沿 idx_recon_diff_customer 锁这位客户的差异行，同 AdjustmentReversalListener） */
   private boolean hasUnresolvedReversalLocked(long customerId) {
-    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.status<>? FOR SHARE OF d",
+    Long n = jdbc.queryForObject(OPEN_REVERSAL_SQL,
         Long.class, customerId, ReconDiffs.TOPUP_REVERSED, ReconDiffs.DONE);
     return n != null && n > 0;
   }

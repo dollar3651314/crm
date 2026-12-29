@@ -59,6 +59,8 @@ public enum TemplateKey {
   // 所以邮件正文不再写说明书原文的最后一句"如果不是你要求的，请联系客服。"（意思相同，免得一封信说两遍）；站内信照说明书原文
   CUST_WITHDRAW_ADDRESS_DISABLED("CUST_WITHDRAW_ADDRESS_DISABLED", Audience.CUSTOMER, "客户：出金地址已停用", "Customer: withdrawal address disabled",
       List.of("chain", "addressMasked"), List.of()),
+  // crm-proto-gap#1 第 2 项：入金到账（说明书 32 的 E-11"客户：邮件 + 站内信（写实付金额）"；以前只有站内信；V65 种子）
+  CUST_DEPOSIT_RECEIVED("CUST_DEPOSIT_RECEIVED", Audience.CUSTOMER, "客户：入金到账", "Customer: deposit received", List.of("amount"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -143,7 +145,7 @@ public enum TemplateKey {
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
       case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
           CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED,
-          CUST_WITHDRAW_ADDRESS_DISABLED -> TAIL_CUSTOMER;
+          CUST_WITHDRAW_ADDRESS_DISABLED, CUST_DEPOSIT_RECEIVED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
