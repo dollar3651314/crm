@@ -189,6 +189,18 @@ public class ApprovalCenter {
     return located(peek, k);
   }
 
+  /**
+   * 事务外按类型 + 关联对象定位这件事最新的一张单，给系统撤回用（{@link #withdrawBySystem}；规则 15）：没有、类型停用、已结束都回 null。
+   * crm-sync-baseline#3（#234 复审 🟡1）：业务对象已经由系统作废（例如 MT5 新基线作废），审批单不该留成待办
+   */
+  public Located locateOpenByRef(String type, String refId) {
+    Long id = repo.idByRef(type, refId);
+    Approval peek = id == null ? null : repo.peek(id);
+    Kind k = peek == null ? null : kind(peek.type());
+    if (k == null || peek.finished()) return null;
+    return located(peek, k);
+  }
+
   /** 事务里按单号找（旧写法，测试和挂起类接口用）：普通读审批单 + 类型表，快照定在这里 */
   private Located inTx(long id) {
     Approval p = repo.peek(id);
@@ -742,6 +754,32 @@ public class ApprovalCenter {
   public void withdrawByCustomer(Located located, Actor actor, String ip) {
     requireTx();
     doWithdraw(lock(located, null), actor, actor.name(), ip, true);
+  }
+
+  /**
+   * 系统撤回（crm-sync-baseline#3，#234 复审 🟡1）：业务对象已经由调用方在本事务里作废（例如 MT5 新基线作废 / 取消），审批单不该留成待办。
+   * 只给声明了 {@link ApprovalTypeHandler#systemWithdrawable} 的类型用（没有业务单要锁、作废由调用方写好）：<b>不调处理器</b>
+   * （不 lockSubject、不 onWithdrawn——业务单已由调用方处理；也让锁顺序检查不把别的类型处理器的锁算进来）。单子在待领取 / 审核中 / 已挂起都直接撤回
+   * （不看发起人、不看 withdrawableIn），领取人随即失效、挂起原因一并解除；审计"撤回"记系统名下、原因写 why；发起人照常收到结果通知。
+   * 单子已经结束（别人刚通过 / 驳回 / 撤回）回 false、什么都不改。要在事务外定位（{@link #locateOpenByRef}），在调用方事务里调。
+   */
+  public boolean withdrawBySystem(Located located, String why) {
+    requireTx();
+    if (located == null) return false;
+    if (!located.kind.handler().systemWithdrawable()) {
+      throw new IllegalStateException("类型 " + located.approval.type() + " 没有声明可以系统撤回");
+    }
+    Approval a = repo.lockForUpdate(located.approval.id());
+    if (a == null || a.finished()) return false;
+    LocalDateTime now = now();
+    if (Approval.SUSPENDED.equals(a.status())) {
+      for (Suspend s : repo.activeSuspendsForUpdate(a.id())) repo.removeSuspend(s.id(), Actor.system().name(), now);
+    }
+    if (!repo.withdraw(a.id(), a.status(), now)) return false;
+    audit.write(new Entry(Actor.system(), CATEGORY, OBJECT, String.valueOf(a.id()), "撤回", Map.of("status", a.status()),
+        Map.of("status", Approval.WITHDRAWN), null, null, why, false));
+    events.publishEvent(finished(located.kind, a, Approval.WITHDRAWN, null, why));
+    return true;
   }
 
   /** 撤回的共同部分（锁好之后）：状态判断、解除挂起、改状态、交回处理器、审计、结果事件。byCustomer：回应里不带领取的员工名（不给客户看员工姓名） */

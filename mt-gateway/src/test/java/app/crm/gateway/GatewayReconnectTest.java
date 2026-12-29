@@ -166,12 +166,12 @@ class GatewayReconnectTest {
   }
 
   /**
-   * BREAK = 回一行状态行就断开（读到 EOF）。不用"一个字节都不回就断开"：那种情况 JDK HttpClient 对 GET 自己会悄悄重发一次
-   * （ConnectionExpiredException，见项目索引第 9 节），请求次数会翻倍，测不准网关自己的重试次数。
+   * BREAK = 回一行状态行就断开（读到 EOF）；DROP = 收到请求一个字节都不回就断开——以前 JDK HttpClient 对 GET 会自己悄悄重发一次
+   * （ConnectionExpiredException），crm-gateway-fund-replay#1 起关掉了（{@link NoAutoResend}），守住它的用例在 {@link GatewayFundReplayTest}。
    */
-  enum Mode { OK, BREAK, REFUSE, HANG }
+  enum Mode { OK, BREAK, DROP, REFUSE, HANG }
 
-  /** 假 MT5：按路径回 "0 Done"、回半截就断开、回 "3 Invalid parameters" 或一直不回；每条连接只处理一个请求。 */
+  /** 假 MT5：按路径回 "0 Done"、回半截就断开、一个字节不回就断开、回 "3 Invalid parameters" 或一直不回；每条连接只处理一个请求。 */
   static final class FakeMt5 implements AutoCloseable {
     private final ServerSocket server;
     private final Map<String, Mode> modes;
@@ -217,6 +217,7 @@ class GatewayReconnectTest {
         String path = target.contains("?") ? target.substring(0, target.indexOf('?')) : target;
         hits.computeIfAbsent(path, k -> new AtomicInteger()).incrementAndGet();
         switch (modes.getOrDefault(path, Mode.OK)) {
+          case DROP -> { }
           case BREAK -> {
             s.getOutputStream().write("HTTP/1.1 200 OK\r\n".getBytes(StandardCharsets.US_ASCII));
             s.getOutputStream().flush();
