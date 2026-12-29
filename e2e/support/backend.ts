@@ -219,15 +219,44 @@ export function base32(s: string): Buffer {
  * 测限次本身的用例（login.spec 的连错锁定）不调。
  */
 export function resetRateLimits(): void {
-  // rl:* 是后台（员工）的限次；门户的是 vc:*（发码、验证码、防探测）、lg:*（客户登录）、promo:*（推广落地），第 2 批 PR-③ 起一起清
-  for (const pattern of ['rl:*', 'vc:*', 'lg:*', 'promo:*']) {
-    // 诊断（#193：这条偶发非 0，原来的报错只有"Command failed"，看不出原因）：失败时原样打出退出码、信号、stdout、stderr。
-    // 不重试、不吞错误、清理命令不变。
-    const r = spawnSync('docker', ['exec', container('redis'), 'sh', '-c', `redis-cli --scan --pattern '${pattern}' | xargs -r redis-cli del >/dev/null`], { encoding: 'utf8' });
-    if (r.error || r.status !== 0) {
-      throw new Error(`resetRateLimits 清 ${pattern} 失败：退出码 ${r.status}，信号 ${r.signal}${r.error ? `，启动错误 ${r.error.message}` : ''}\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}`);
+  // rl:* 是后台（员工）的限次；门户的是 vc:*（发码、验证码、防探测）、lg:*（客户登录）、promo:*（推广落地），第 2 批 PR-③ 起一起清。
+  // 一次 EVAL 清完四个前缀（Lua 里 SCAN + DEL，不用 KEYS）
+  const r = redisCli(['EVAL', CLEAR_PREFIXES_LUA, '0', ...RATE_LIMIT_PATTERNS]);
+  // 诊断（#193）：失败时原样打出退出码、信号、stdout、stderr，加上 redis 容器有没有被 OOM 杀过、重启几次。不重试、不吞错误
+  if (r.error || r.status !== 0) {
+    let state: string;
+    try {
+      const s = containerState('redis');
+      state = `OOMKilled=${s.oomKilled} 重启=${s.restarts} 在跑=${s.running}`;
+    } catch (e) {
+      state = `读不到（${(e as Error).message}）`;
     }
+    throw new Error(`resetRateLimits 清 ${RATE_LIMIT_PATTERNS.join(' ')} 失败：退出码 ${r.status}，信号 ${r.signal}${r.error ? `，启动错误 ${r.error.message}` : ''}；`
+      + `redis 容器 ${state}\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}`);
   }
+}
+
+/** resetRateLimits 清的前缀 */
+export const RATE_LIMIT_PATTERNS = ['rl:*', 'vc:*', 'lg:*', 'promo:*'];
+/** 对每个模式（ARGV）SCAN 一遍、逐个 DEL，返回删了几个 */
+const CLEAR_PREFIXES_LUA = "local n = 0 for _, p in ipairs(ARGV) do local c = '0' repeat local r = redis.call('SCAN', c, 'MATCH', p, 'COUNT', 1000) c = r[1] "
+  + "for _, k in ipairs(r[2]) do redis.call('DEL', k) n = n + 1 end until c == '0' end return n";
+
+/**
+ * 对整套里的 redis 跑一次 redis-cli（crm-e2e-redis137#2）：**不 exec 进 redis 容器**，在它所在的 compose 网络上起一个一次性容器跑。
+ * 原因：redis 容器有 10 MB 内存上限（CRM_MEM_REDIS，和生产一样），exec 进去的 sh、redis-cli、xargs 算在这 10 MB 里，
+ * redis-server 自己用掉大半后，被内核 OOM 杀（退出码 137、输出全空、容器 OOMKilled=true 但 redis-server 没重启；#231 run 52587330306 等 5 次）。
+ * 一次性容器用的就是 redis 容器自己的镜像（compose 里写死的版本 + sha256，本机已有、不拉取），连 redis 容器在这个网络上的地址。
+ * 先过 {@link container} 的改库保护（远程 docker、服务器上的项目名都拒绝）。
+ */
+export function redisCli(args: string[]): ReturnType<typeof spawnSync> & { stdout: string; stderr: string } {
+  const id = container('redis');
+  const [image, ...nets] = execFileSync('docker', ['inspect', '--format', '{{.Config.Image}}{{range $k, $v := .NetworkSettings.Networks}}\n{{$k}} {{$v.IPAddress}}{{end}}', id],
+    { encoding: 'utf8' }).trim().split('\n');
+  const net = nets.map((l) => l.split(' ')).find(([, ip]) => ip);
+  if (!net) throw new Error(`redis 容器不在任何有地址的网络上：${nets.join('；')}`);
+  return spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', net[0], image, 'redis-cli', '-h', net[1], ...args], { encoding: 'utf8' }) as
+    ReturnType<typeof spawnSync> & { stdout: string; stderr: string };
 }
 
 /** 等到下一个 30 秒档（2FA 码用过一次同一档不能再用） */
