@@ -49,10 +49,11 @@ class DemoOpsTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("crm-demo-env#1 演示管理员：新建（已邀请的超管、令牌能用、记高危审计）→ 再要一次作废旧令牌发新的 → 激活后再要 409、什么都不多；没令牌 / 令牌不对 404、什么都不留")
+  @DisplayName("crm-demo-env#1/#3 演示管理员：新建（已邀请的超管、令牌能用、记高危审计）→ 再要一次作废旧令牌发新的 → 激活后再要 409、什么都不多 → 带 resume 重置回已邀请、下线会话、发新链接 → 停用了带 resume 也 409；没令牌 / 令牌不对 404、什么都不留")
   void demoAdmin() throws Exception {
     // 残留行检查（arch/LeftoverRowsGuard）：本用例造的演示管理员用例结束删掉；在方法里记起点（上下文起来、表已建好以后）
     LeftoverRowsGuard.Marks rowMarks = TestRows.mark();
+    String sessionHash = null;
     try {
       assertThat(demoStaff()).as("前提：库里还没有演示管理员").isZero();
       long audits = count("SELECT COUNT(*) FROM audit_log");
@@ -112,7 +113,47 @@ class DemoOpsTest extends AdminTestSupport {
       assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN + 1);
       assertThat(liveInvites()).isEqualTo(1);
       assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits + 3);
+      assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE email_lc = ?", String.class, StaffService.DEMO_ADMIN_EMAIL)).isEqualTo("ACTIVE");
+
+      // crm-demo-env#3 接着灌（resume）：已激活、有密码、绑过 2FA、有一个在线会话 → 下线会话、清密码和 2FA、回到"已邀请"、旧链接作废发新的，记一条高危审计
+      long demoId = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc = ?", Long.class, StaffService.DEMO_ADMIN_EMAIL);
+      jdbc.update("UPDATE staff SET password_hash = 'x', totp_secret_enc = 'x', totp_last_step = 1, failed_count = 3 WHERE id = ?", demoId);
+      // 会话表主键是令牌哈希（不是自增 id，TestRows 按 id 清不到）：每次用随机值，finally 里按它删
+      sessionHash = java.util.HexFormat.of().formatHex(java.security.SecureRandom.getSeed(32));
+      jdbc.update("INSERT INTO admin_session (token_hash, staff_id, created_at, expires_at, last_active_at, ip) VALUES (?, ?, NOW(3), NOW(3) + INTERVAL 1 HOUR, NOW(3), '127.0.0.1')",
+          sessionHash, demoId);
+      JsonNode resumed = JSON.readTree(post(ops.tokenForTests(), Map.of("operator", "测试", "identity", Map.of("path", "ssh"), "resume", true)).andExpect(status().isOk())
+          .andReturn().getResponse().getContentAsString());
+      assertThat(resumed.path("resumed").asBoolean()).isTrue();
+      String token3 = resumed.path("token").asString();
+      assertThat(token3).isNotBlank().isNotEqualTo(token2);
+      Map<String, Object> reset = jdbc.queryForMap("SELECT status, password_hash, totp_secret_enc, totp_pending_enc, totp_last_step, failed_count FROM staff WHERE id = ?", demoId);
+      assertThat(reset.get("status")).isEqualTo("INVITED");
+      assertThat(reset.get("password_hash")).isNull();
+      assertThat(reset.get("totp_secret_enc")).isNull();
+      assertThat(reset.get("totp_pending_enc")).isNull();
+      assertThat(reset.get("totp_last_step")).isNull();
+      assertThat(((Number) reset.get("failed_count")).intValue()).isZero();
+      assertThat(count("SELECT COUNT(*) FROM admin_session WHERE staff_id = ? AND revoked_at IS NULL", demoId)).as("会话全部下线").isZero();
+      assertThat(count("SELECT COUNT(*) FROM staff")).as("不新建员工").isEqualTo(staffN + 1);
+      assertThat(liveInvites()).isEqualTo(1);
+      assertThatThrownBy(() -> invites.check(token2, OFFICE_IP)).isInstanceOf(BizException.class);
+      assertThat(invites.check(token3, OFFICE_IP).name()).isEqualTo("演示管理员");
+      assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits + 4);
+      Map<String, Object> ra = jdbc.queryForMap("SELECT action, high_risk, before_json FROM audit_log ORDER BY id DESC LIMIT 1");
+      assertThat(ra.get("action")).isEqualTo("演示管理员·重置（接着灌）");
+      assertThat(ra.get("high_risk")).isEqualTo(true);
+      assertThat(String.valueOf(ra.get("before_json"))).contains("\"sessionsRevoked\": 1").contains("ACTIVE");
+
+      // 停用了的演示管理员：带 resume 也 409 DEMO_ADMIN_STATE，什么都不动、不记审计
+      jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", demoId);
+      post(ops.tokenForTests(), Map.of("operator", "测试", "identity", Map.of("path", "ssh"), "resume", true)).andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("DEMO_ADMIN_STATE"));
+      assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, demoId)).isEqualTo("DISABLED");
+      assertThat(liveInvites()).isEqualTo(1);
+      assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits + 4);
     } finally {
+      if (sessionHash != null) jdbc.update("DELETE FROM admin_session WHERE token_hash = ?", sessionHash);
       TestRows.deleteSince(rowMarks);
     }
   }
