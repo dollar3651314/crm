@@ -1199,7 +1199,7 @@ LOADTEST_SHA256='9b6bfd490b181353014bf48525843a1de97d17d59f7837ba24dc7ee59771212
 bc4de4a07390e49e87595da9e1091f1a277c1553e098127230312cbcf6f1075f  guard.mjs
 1eb290ab2d1073e257d083a8e3d1e8f68ee29d690335e6c0f5d57972d9a2a8b9  report.mjs
 e9bb203f2513d0d3aa5b0bf5344eea98b378c9254db50c3c4302ab4cd5a0bacd  lists.k6.js
-8e71f5bd95ab123e6aac46a867ab938ae87a74142010f8f61f5d5cf12f41290a  endpoints.json'
+e7251c35b9adfdbcef813fc39c77a91236816f673fbfbd5f594a283207e1c026  endpoints.json'
 # run.mjs 给 k6 容器打的标签（和 run.mjs 的 K6_LABEL 同一个值，scripts/loadtest.test.mjs 核对）：中断收尾时按它停掉还在跑的 k6
 LOADTEST_K6_LABEL='app.crm.loadtest=k6'
 # 和 scripts/loadtest/run.mjs 的 ADMIN_OFF_SQL 逐字相同（scripts/loadtest.test.mjs 核对）
