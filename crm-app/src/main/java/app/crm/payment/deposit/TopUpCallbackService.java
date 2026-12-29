@@ -466,16 +466,18 @@ public class TopUpCallbackService {
   }
 
   private void notifyDeposit(CustomerRow customer, FundTx fund, BigDecimal amount, boolean first) {
-    String amountText = amount.toPlainString();
+    // crm-usdt-wording#1（#222 审查 🟡2）：客户的站内信、邮件金额都按 TopUP 回调的原始精度写（= 后台资金列表"实付"），站内信单位 USDT
+    String amountText = paidText(fund.paidRaw(), amount);
     boolean sent = customers.addNotice(customer.id(), first ? "E-11_FTD" : "E-11", "入金到账", "Deposit received",
         "你的入金 " + amountText + " USDT 已到账。", "Your deposit of " + amountText + " USDT has been credited.");
     // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"，以前只有站内信。客户已禁用时 addNotice 不写（TZ-7），邮件也不发；
-    // 发信只是进 mail_outbox（同一事务，回调回滚就不发），金额照模板写 USD 两位小数（TZ-4）
+    // 发信只是进 mail_outbox（同一事务，回调回滚就不发）；模板种子里的单位还是"USD"，上生产前在后台 › 通知模板改成"USDT"（项目索引第 9 节）
     if (sent && customer.email() != null) {
-      mailer.send(TemplateKey.CUST_DEPOSIT_RECEIVED, customer.email(), MailVars.of().put("amount", amount.setScale(2, RoundingMode.HALF_UP).toPlainString()));
+      mailer.send(TemplateKey.CUST_DEPOSIT_RECEIVED, customer.email(), MailVars.of().put("amount", amountText));
     }
     if (first && customer.salesId() != null) {
-      notices.add(customer.salesId(), "FUNDS", "E-11", Map.of("customerNo", customer.no(), "amount", amountText, "fundTxNo", fund.txNo()),
+      // 给销售的首次入金通知照旧写入账金额（这次只统一客户的站内信和邮件）
+      notices.add(customer.salesId(), "FUNDS", "E-11", Map.of("customerNo", customer.no(), "amount", amount.toPlainString(), "fundTxNo", fund.txNo()),
           "fund_tx", String.valueOf(fund.id()), "E-11_FTD:sales:" + customer.salesId() + ":" + fund.txNo());
     }
     if (first && customer.parentIbId() != null) {
@@ -484,6 +486,22 @@ public class TopUpCallbackService {
       customers.addNotice(customer.parentIbId(), "E-11_FTD", "名下客户首次入金", "Referral first deposit",
           "名下客户 " + masked + " 已完成首次入金。", "Your referral " + masked + " has made a first deposit.");
     }
+  }
+
+  /**
+   * 入金通知里的金额：TopUP 给的原始金额（{@code paid_raw}，保留它给的小数位，例如 100.123456 或 100.50），读不懂或没有时退回入账金额。
+   * 和后台资金列表"实付"同一个来源（{@code FundLedgerService} 也是 {@code new BigDecimal(raw.strip()).toPlainString()}）。
+   */
+  static String paidText(String raw, BigDecimal fallback) {
+    if (raw != null && !raw.isBlank()) {
+      try {
+        BigDecimal v = new BigDecimal(raw.strip());
+        if (v.signum() > 0) return v.toPlainString();
+      } catch (NumberFormatException e) {
+        // 退回入账金额
+      }
+    }
+    return fallback.toPlainString();
   }
 
   /** 同号不同额：这条回调进财务待办，可领取后标不入账，或从这条记录发起补差调账（AC-04-07）。 */

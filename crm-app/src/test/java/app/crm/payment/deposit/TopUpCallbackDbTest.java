@@ -132,13 +132,18 @@ class TopUpCallbackDbTest {
         .isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId()))
         .isEqualTo("ACCEPTED");
-    // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"——站内信一条、邮件一封（中英两段，写实付金额两位小数，固定结尾），不带客户号、地址
+    // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"——站内信一条、邮件一封（中英两段，固定结尾），不带客户号、地址；
+    // crm-usdt-wording#1（#222 审查 🟡2）：站内信、邮件的金额都是 TopUP 回调里的原始金额（假 TopUP 按 USDT 6 位小数给 10.123456，= 后台"实付"），不是入账的 10.12；
+    // 邮件单位照模板种子（"USD"，上生产前后台改成 USDT，项目索引第 9 节），站内信写 USDT
     String email = jdbc.queryForObject("SELECT email FROM customer WHERE id=?", String.class, c);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", Integer.class, c)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT body_zh FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", String.class, c))
+        .isEqualTo("你的入金 10.123456 USDT 已到账。");
+    assertThat(jdbc.queryForObject("SELECT body_en FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", String.class, c))
+        .isEqualTo("Your deposit of 10.123456 USDT has been credited.");
     Map<String, Object> mail = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE to_addr=? AND kind='CUST_DEPOSIT_RECEIVED'", email);
-    assertThat((String) mail.get("subject")).contains("10.12 USD");
-    assertThat((String) mail.get("body")).contains("你的入金 10.12 USD 已到账").contains("Your deposit of 10.12 USD has been credited")
-        .contains("这不是你本人的操作？请马上联系客服。").doesNotContain("10.12345678").doesNotContain(address(c, "TRC20"))
+    assertThat((String) mail.get("subject")).contains("10.123456 USD");
+    assertThat((String) mail.get("body")).contains("你的入金 10.123456 USD 已到账").contains("Your deposit of 10.123456 USD has been credited")
+        .contains("这不是你本人的操作？请马上联系客服。").doesNotContain("10.12 ").doesNotContain(address(c, "TRC20"))
         .doesNotContain(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c));
   }
 

@@ -38,7 +38,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * crm-proto-gap#1 第 2 项：E-11 入金到账给客户发邮件（说明书 32 的 E-11"客户：邮件 + 站内信（写实付金额）"）的分支：
- * 不是首次入金也发；客户已禁用（站内信没写进去，{@link Customers#addNotice} 回 false，TZ-7）不发；金额两位小数。
+ * 不是首次入金也发；客户已禁用（站内信没写进去，{@link Customers#addNotice} 回 false，TZ-7）不发；
+ * 金额按 TopUP 原始精度（crm-usdt-wording#1，#222 审查 🟡2），没有原始金额或读不懂时退回入账金额。
  * 真库上的首次入金邮件、重复投递只发一封在 {@link TopUpCallbackDbTest}（入金写只增的业绩事件删不掉，这两种情况不在那里多造客户和入金单）。
  */
 class DepositMailUnitTest {
@@ -55,24 +56,41 @@ class DepositMailUnitTest {
   }
 
   private void booked(String paid) {
+    booked(paid, null);
+  }
+
+  private void booked(String paid, String raw) {
     FundTx fund = mock(FundTx.class);
     when(fund.id()).thenReturn(99L);
     when(fund.txNo()).thenReturn("DEP-1");
     when(fund.paidAmount()).thenReturn(new BigDecimal(paid));
+    when(fund.paidRaw()).thenReturn(raw);
     when(funds.createInTx(any())).thenReturn(fund);
     when(jdbc.update(anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
   }
 
   @Test
-  @DisplayName("不是首次入金：站内信写进去了就发 E-11 邮件，金额两位小数（5.5 → 5.50）")
+  @DisplayName("不是首次入金：站内信写进去了就发 E-11 邮件；站内信和邮件的金额都是 TopUP 原始精度（5.123456，不是入账的 5.12），站内信单位 USDT")
   void 非首次也发邮件() {
-    booked("5.5");
+    booked("5.12", " 5.123456 ");
     when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(false);
     when(customers.addNotice(eq(7L), eq("E-11"), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
-    service.book(row("ACTIVE"), null, new BigDecimal("5.5"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    service.book(row("ACTIVE"), null, new BigDecimal("5.12"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    verify(customers).addNotice(7L, "E-11", "入金到账", "Deposit received", "你的入金 5.123456 USDT 已到账。", "Your deposit of 5.123456 USDT has been credited.");
     ArgumentCaptor<MailVars> vars = ArgumentCaptor.forClass(MailVars.class);
     verify(mailer).send(eq(TemplateKey.CUST_DEPOSIT_RECEIVED), eq("c7@example.test"), vars.capture());
-    assertThat(vars.getValue().get("amount", "zh")).isEqualTo("5.50");
+    assertThat(vars.getValue().get("amount", "zh")).isEqualTo("5.123456");
+  }
+
+  @Test
+  @DisplayName("原始金额保留 TopUP 给的小数位（100.50 不改成 100.5）；没有或读不懂、不是正数时退回入账金额")
+  void 原始精度() {
+    assertThat(TopUpCallbackService.paidText("100.50", new BigDecimal("100.50"))).isEqualTo("100.50");
+    assertThat(TopUpCallbackService.paidText("100.123456789012345678", new BigDecimal("100.12"))).isEqualTo("100.123456789012345678");
+    assertThat(TopUpCallbackService.paidText(null, new BigDecimal("7.00"))).isEqualTo("7.00");
+    assertThat(TopUpCallbackService.paidText(" ", new BigDecimal("7.00"))).isEqualTo("7.00");
+    assertThat(TopUpCallbackService.paidText("abc", new BigDecimal("7.00"))).isEqualTo("7.00");
+    assertThat(TopUpCallbackService.paidText("0", new BigDecimal("7.00"))).isEqualTo("7.00");
   }
 
   @Test
