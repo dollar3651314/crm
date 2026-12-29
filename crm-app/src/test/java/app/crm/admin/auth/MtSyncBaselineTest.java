@@ -260,4 +260,84 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     assertThat(highAudits("新基线作废")).isEqualTo(1);
     assertThat(count("SELECT COUNT(*) FROM mt_account WHERE missing_since IS NOT NULL")).isZero();
   }
+
+  /** MT5 只剩前 n 个（余额照旧），同步一轮，回结果 */
+  private MtSync.Run onlyFirst(List<Long> logins, int n) {
+    dir.accounts.clear();
+    for (int i = 0; i < n; i++) dir.accounts.add(acc(logins.get(i), (100 + i) + ".00"));
+    return sync.sync("SCHEDULE");
+  }
+
+  private List<Long> eightOk() {
+    List<Long> logins = new ArrayList<>();
+    for (int i = 0; i < 8; i++) logins.add(8_300_200L + i);
+    onlyFirst(logins, 8);
+    return logins;
+  }
+
+  @Test
+  @DisplayName("#234 审查 🔴2 P1（b + a）：8 → 3 作废、超管发起 → MT5 恢复 8 个同步成功 → 等确认的单作废、唯一键腾出 → 后来只剩 2 个作废 → 财务确认旧单 409 HANDLER_REJECTED（why BASELINE_STALE）、"
+      + "不改状态不记审计 → 下一轮照旧作废；超管可以就这一次重新发起")
+  void 恢复后旧单作废() throws Exception {
+    List<Long> logins = eightOk();
+    Who sa = who("sa", "基线超管P1");
+    Who fn = who("fn", "基线财务P1");
+    assertThat(onlyFirst(logins, 3).result()).isEqualTo("FAILED");
+    String no = body(post(BASE, sa, Map.of("reason", "MT5 删了 5 个")).andExpect(status().isOk())).get("approvalNo").asString();
+    assertThat(onlyFirst(logins, 8).result()).isEqualTo("OK");
+    assertThat(baselineStatus()).as("发起后同步成功过：等确认的也作废").isEqualTo("EXPIRED");
+    assertThat(count("SELECT COUNT(*) FROM mt_sync_baseline WHERE open_flag IS NOT NULL")).as("唯一键腾出").isZero();
+    assertThat(highAudits("新基线作废")).isEqualTo(1);
+
+    assertThat(onlyFirst(logins, 2).result()).isEqualTo("FAILED");
+    long aid = approvalOf(no);
+    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
+    long au = count("SELECT COUNT(*) FROM audit_log");
+    post("/api/admin/approvals/" + aid + "/approve", fn).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("HANDLER_REJECTED")).andExpect(jsonPath("$.why").value("BASELINE_STALE"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au);
+    assertThat(baselineStatus()).isEqualTo("EXPIRED");
+    assertThat(onlyFirst(logins, 2).result()).as("没人审过的这一次照旧作废").isEqualTo("FAILED");
+    assertThat(count("SELECT COUNT(*) FROM mt_account WHERE login = ? AND missing_since IS NULL", logins.get(0))).isEqualTo(1);
+    post(BASE, sa, Map.of("reason", "这次只剩 2 个，重新发起")).andExpect(status().isOk());
+    assertThat(count("SELECT pulled FROM mt_sync_baseline WHERE status = 'PENDING'")).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("#234 审查 🔴2 P2（a）：8 → 3 作废、超管发起（3 个）→ 没恢复、又只剩 2 个作废 → 财务确认 409 HANDLER_REJECTED（why BASELINE_STALE）（最近一轮账号数不是发起时的 3 个）、基线还是等确认、不记审计")
+  void 发起后又变了不能确认() throws Exception {
+    List<Long> logins = eightOk();
+    Who sa = who("sa", "基线超管P2");
+    Who fn = who("fn", "基线财务P2");
+    assertThat(onlyFirst(logins, 3).result()).isEqualTo("FAILED");
+    String no = body(post(BASE, sa, Map.of("reason", "MT5 删了 5 个")).andExpect(status().isOk())).get("approvalNo").asString();
+    assertThat(onlyFirst(logins, 2).result()).isEqualTo("FAILED");
+    long aid = approvalOf(no);
+    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
+    long au = count("SELECT COUNT(*) FROM audit_log");
+    post("/api/admin/approvals/" + aid + "/approve", fn).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("HANDLER_REJECTED")).andExpect(jsonPath("$.why").value("BASELINE_STALE"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au);
+    assertThat(baselineStatus()).isEqualTo("PENDING");
+    assertThat(onlyFirst(logins, 2).result()).isEqualTo("FAILED");
+  }
+
+  @Test
+  @DisplayName("#234 审查 🔴2 c / 🟡1：确认后放行绑定发起那一轮的账号数：8 → 3 发起、确认 → 下一轮 MT5 只给 2 个 → 照旧作废、基线还是已确认 → 回到 3 个 → 按新基线通过")
+  void 放行绑定账号数() throws Exception {
+    List<Long> logins = eightOk();
+    Who sa = who("sa", "基线超管C");
+    Who fn = who("fn", "基线财务C");
+    assertThat(onlyFirst(logins, 3).result()).isEqualTo("FAILED");
+    String no = body(post(BASE, sa, Map.of("reason", "MT5 删了 5 个")).andExpect(status().isOk())).get("approvalNo").asString();
+    long aid = approvalOf(no);
+    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", fn).andExpect(status().isOk());
+    assertThat(baselineStatus()).isEqualTo("CONFIRMED");
+    MtSync.Run two = onlyFirst(logins, 2);
+    assertThat(two.result()).as("账号数和发起时不一样：不放行").isEqualTo("FAILED");
+    assertThat(baselineStatus()).isEqualTo("CONFIRMED");
+    MtSync.Run three = onlyFirst(logins, 3);
+    assertThat(three.result()).isEqualTo("OK");
+    assertThat(three.accounts()).isEqualTo(3);
+    assertThat(baselineStatus()).isEqualTo("USED");
+  }
 }

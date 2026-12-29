@@ -257,13 +257,13 @@
     "notRecordedTargets": { "zh": "这几次涉及的对象编号", "en": "Object IDs in those denials" },
     "reversed": { "zh": "已冲正", "en": "Reversed" },
     "mt5Deal": { "zh": "MT5 成交号", "en": "MT5 deal" },
-    "run": { "zh": "同步批次", "en": "Sync run" },
+    "syncRun": { "zh": "同步批次", "en": "Sync run" },
     "pulled": { "zh": "本轮拉到的账号数", "en": "Accounts pulled" },
     "lastOk": { "zh": "上次成功账号数", "en": "Last successful count" },
     "missing": { "zh": "MT5 没有的账号数", "en": "Accounts missing in MT5" },
-    "error": { "zh": "作废原因", "en": "Failure" },
-    "failure": { "zh": "本轮异常", "en": "Anomaly this run" },
-    "note": { "zh": "说明", "en": "Note" }
+    "failedError": { "zh": "作废原因", "en": "Failure reason" },
+    "anomaly": { "zh": "本轮异常", "en": "Anomaly this run" },
+    "expireNote": { "zh": "作废说明", "en": "Why expired" }
   },
   "values": {
     "staff.status": {

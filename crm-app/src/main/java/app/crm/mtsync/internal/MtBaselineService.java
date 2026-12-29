@@ -38,9 +38,6 @@ public class MtBaselineService {
   public static final String ALERT = "SYNC_BASELINE";
   public static final int REASON_MAX = 500;
   static final String ADMIN_ALONE = "管理员单人完成（自己发起、自己确认）";
-  /** "少了一半"作废的失败原因开头（{@link MtSyncService#anomaly} 那一条，"一个账号都没给"的不算） */
-  static final String HALF_PREFIX = "账号数异常：本轮拉到 ";
-  static final String HALF_MARK = "少了一半以上";
 
   private final JdbcTemplate jdbc;
   private final ApprovalCenter approvals;
@@ -58,16 +55,15 @@ public class MtBaselineService {
     this.tx = new TransactionTemplate(txm);
   }
 
-  /** 最近结束的一轮同步：id、结果、失败原因；没有回 null */
+  /** 最近结束的一轮同步：id、结果、失败原因、"少了一半"时的账号数；没有回 null */
   private Map<String, Object> lastFinished() {
-    List<Map<String, Object>> l = jdbc.queryForList("SELECT id, result, error FROM mt_sync_run WHERE result <> 'RUNNING' ORDER BY id DESC LIMIT 1");
+    List<Map<String, Object>> l = jdbc.queryForList("SELECT id, result, error, half_pulled FROM mt_sync_run WHERE result <> 'RUNNING' ORDER BY id DESC LIMIT 1");
     return l.isEmpty() ? null : l.get(0);
   }
 
+  /** 是"少了一半"作废的那一轮（同步时记了 half_pulled；"一个账号都没给"的不记） */
   static boolean halfAnomaly(Map<String, Object> run) {
-    if (run == null || !"FAILED".equals(run.get("result"))) return false;
-    String e = (String) run.get("error");
-    return e != null && e.startsWith(HALF_PREFIX) && e.contains(HALF_MARK);
+    return run != null && "FAILED".equals(run.get("result")) && run.get("half_pulled") != null;
   }
 
   /** 同步记录页上的那一块：能不能发起（最近一轮是"少了一半"作废、没有没结束的基线）、最近一条基线 */
@@ -114,23 +110,25 @@ public class MtBaselineService {
     }
     long runId = ((Number) run.get("id")).longValue();
     String error = (String) run.get("error");
+    int pulled = ((Number) run.get("half_pulled")).intValue();
     String no = approvals.allocateNo();
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
     try {
       return tx.execute(st -> {
         LocalDateTime now = ClockConfig.utc(clock);
-        jdbc.update("INSERT INTO mt_sync_baseline (status, open_flag, reason, failed_run_id, failed_error, initiated_by, initiated_at, approval_no)"
-            + " VALUES ('PENDING',1,?,?,?,?,?,?)", reason, runId, error, ctx.staffId(), now, no);
+        jdbc.update("INSERT INTO mt_sync_baseline (status, open_flag, reason, failed_run_id, failed_error, pulled, initiated_by, initiated_at, approval_no)"
+            + " VALUES ('PENDING',1,?,?,?,?,?,?,?)", reason, runId, error, pulled, ctx.staffId(), now, no);
         long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-        String summary = "以同步 #" + runId + " 为新基线 · " + reason;
+        String summary = "以同步 #" + runId + "（" + pulled + " 个账号）为新基线 · " + reason;
         if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
         approvals.createWithNo(no, TYPE, String.valueOf(id), summary, "{\"baselineId\":" + id + ",\"run\":" + runId + "}", Approval.BY_STAFF, ctx.staffId(),
             ctx.name(), actor, ctx.ip());
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("status", "PENDING");
-        after.put("run", runId);
+        after.put("syncRun", runId);
+        after.put("pulled", pulled);
         after.put("approvalNo", no);
-        audit.write(new Audit.Entry(actor, "风控", "mt_sync_baseline", String.valueOf(id), "发起以本轮为新基线", Map.of(), after, Map.of("error", error),
+        audit.write(new Audit.Entry(actor, "风控", "mt_sync_baseline", String.valueOf(id), "发起以本轮为新基线", Map.of(), after, Map.of("failedError", error),
             ctx.ip(), reason, true));
         alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT, ALERT + ":NEW:" + id, "有人发起 MT5 同步以本轮为新基线",
             "New baseline requested for MT5 sync",
@@ -153,6 +151,17 @@ public class MtBaselineService {
   /** 审批通过（审批事务里）：等确认 → 已确认；条件更新，改不到抛 409（整个审批事务回滚） */
   void confirmed(long id, Reviewer by, String approvalNo, boolean alone) {
     LocalDateTime now = ClockConfig.utc(clock);
+    // #234 审查 🔴2 a：确认的必须还是发起时那件事——发起那一轮之后没成功同步过，最近结束的一轮仍是"少了一半"、账号数和发起时一样；
+    // 不是就 409（审批事务回滚，单子还在，请驳回后重新发起）。普通读：同步表不在审批的锁序里，读到的只用来拒
+    List<Map<String, Object>> b = jdbc.queryForList("SELECT failed_run_id, pulled FROM mt_sync_baseline WHERE id=?", id);
+    if (b.isEmpty()) throw new BizException(409, "STATE_CHANGED", "这条新基线已经不在了");
+    long failedRun = ((Number) b.get(0).get("failed_run_id")).longValue();
+    int pulled = ((Number) b.get(0).get("pulled")).intValue();
+    long okAfter = jdbc.queryForObject("SELECT COUNT(*) FROM mt_sync_run WHERE id > ? AND result = 'OK'", Long.class, failedRun);
+    Map<String, Object> last = lastFinished();
+    if (okAfter > 0 || !halfAnomaly(last) || ((Number) last.get("half_pulled")).intValue() != pulled) {
+      throw new BizException(409, "BASELINE_STALE", "发起这张单以后同步情况变了（同步成功过，或最近一轮不是同样的账号变少），不能确认；请驳回，需要时重新发起");
+    }
     if (jdbc.update("UPDATE mt_sync_baseline SET status='CONFIRMED', confirmed_by=?, confirmed_at=? WHERE id=? AND status='PENDING'", by.staffId(), now, id) != 1) {
       throw new BizException(409, "STATE_CHANGED", "这条新基线已经不是等确认的状态");
     }
