@@ -77,6 +77,12 @@ public class RestoreOrphanService implements RestoreOrphans {
   /** 这几种状态钱没付出去，不算孤儿（R-43-08：处理中、审核中的也算） */
   static final Set<String> NOT_PAID = Set.of("failed", "rejected", "closed", "cancelled", "canceled");
 
+  /** 导入加限制 / 撤限制前数这位客户的孤儿差异（加锁）：钉死 idx_recon_diff_customer（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
+  static final String OPEN_ORPHAN_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type=? AND d.status<>?"
+      + " FOR SHARE OF d";
+  static final String OPEN_ORPHANS_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type IN (?,?,?)"
+      + " AND d.status<>? FOR SHARE OF d";
+
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final TransactionTemplate tx;
@@ -179,7 +185,7 @@ public class RestoreOrphanService implements RestoreOrphans {
         customers.lockForUpdate(c);
         // 加锁读（规则 15）：锁客户行后普通读会定下快照，之后 addBySystem 锁限制 / 钱包 / 出金单 / 审批单再读的就是旧状态；
         // 按客户的索引 idx_recon_diff_customer 锁这位客户的差异行（全局锁顺序：客户行 → 对账差异 → 客户限制 → …）
-        Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.status<>? FOR SHARE OF d", Long.class, c,
+        Long open = jdbc.queryForObject(OPEN_ORPHAN_SQL, Long.class, c,
             ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.DONE);
         if (open != null && open > 0) restrictions.addBySystem(c, Restrictions.RESTORE_DIFF, "恢复后差异：恢复点之后 TopUP 付款库里没有对应出金单");
       });
@@ -509,7 +515,7 @@ public class RestoreOrphanService implements RestoreOrphans {
     Boolean done = liftTx.execute(st -> {
       customers.lockForUpdate(customerId);
       // 加锁读（规则 15，同导入加限制）
-      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type IN (?,?,?) AND d.status<>? FOR SHARE OF d", Long.class,
+      Long open = jdbc.queryForObject(OPEN_ORPHANS_SQL, Long.class,
           customerId, ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DONE);
       return open != null && open == 0 && restrictions.releaseBySystem(customerId, Restrictions.RESTORE_DIFF, why);
     });

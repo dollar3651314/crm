@@ -33,7 +33,7 @@ class AlertRecipientTest extends ApprovalTestSupport {
 
   /** 只带给定权限点的角色（内置角色的权限表会变，用例不靠它），返回角色代码 */
   String role(String code, String... perms) {
-    String real = code + "_" + (++seq) + "_" + (System.nanoTime() % 100000);
+    String real = code + "_" + (++seq) + "_" + app.crm.testsupport.TestNames.suffix();
     jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?, 'ALL', 0, 'ACTIVE', UTC_TIMESTAMP(3))", real, real);
     long id = roleId(real);
     for (String p : perms) jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?,?)", id, p);
