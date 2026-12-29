@@ -157,6 +157,8 @@ public class MtSyncService implements MtSync {
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=?, half_pulled=? WHERE id=?", ClockConfig.utc(clock), msg, halfPulled(e), runId);
       if (e instanceof AccountCountAnomaly a) afterAnomaly(a);
       baselines.closeStaleApprovals();
+      // 和定时同步一样记一行（crm-clock-millis#1：以前后台"立即同步"失败不打日志，CI 上看不出同步记录的状态）
+      log.warn("MT5 同步失败（后台立即同步）：{}", msg);
       result = "FAILED";
     }
     if (staffId != null) {

@@ -65,12 +65,43 @@ class MtSyncDbTest {
     }
   }
 
+  /**
+   * crm-clock-millis#1：平时和生产一样（{@link app.crm.common.time.ClockConfig#clock()}），用例里可以钉到某个带亚毫秒的时刻，用完放开。
+   * 别的用例照常走真实时间。
+   */
+  static final class PinnableClock extends java.time.Clock {
+    final java.time.Clock base = new app.crm.common.time.ClockConfig().clock();
+    volatile java.time.Instant pinned;
+
+    @Override
+    public java.time.Instant instant() {
+      java.time.Instant p = pinned;
+      return p != null ? p : base.instant();
+    }
+
+    @Override
+    public java.time.ZoneId getZone() {
+      return java.time.ZoneOffset.UTC;
+    }
+
+    @Override
+    public java.time.Clock withZone(java.time.ZoneId zone) {
+      return this;
+    }
+  }
+
   @TestConfiguration
   static class Cfg {
     @Bean
     @Primary
     FakeDir fakeDir() {
       return new FakeDir();
+    }
+
+    @Bean
+    @Primary
+    PinnableClock pinnableClock() {
+      return new PinnableClock();
     }
   }
 
@@ -82,6 +113,8 @@ class MtSyncDbTest {
   JdbcTemplate jdbc;
   @Autowired
   org.springframework.context.ApplicationContext ctx;
+  @Autowired
+  PinnableClock clock;
 
   @BeforeEach
   void clean() {
@@ -91,6 +124,7 @@ class MtSyncDbTest {
     jdbc.update("DELETE FROM mt_sync_run");
     dir.accounts.clear();
     dir.fail.set(false);
+    clock.pinned = null;
   }
 
   @AfterEach
@@ -546,6 +580,56 @@ class MtSyncDbTest {
       assertThat(rows.get(1).get("missingSince")).isInstanceOf(LocalDateTime.class);
     } finally {
       clearGuardMails();
+    }
+  }
+
+  /** crm-clock-millis#1：不足半毫秒的时刻（DATETIME(3) 会往下舍） */
+  static final java.time.Instant SUB_MILLI = java.time.Instant.parse("2026-01-01T00:00:00.000400Z");
+
+  long liveSymbols() {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mt_symbol WHERE deleted_at IS NULL AND symbol IN ('EURUSD', 'XAUUSD')", Long.class);
+  }
+
+  @Test
+  @DisplayName("crm-clock-millis#1 定时同步：时钟钉在 …:00.000400，同步后 2 个品种都在（deleted_at IS NULL），synced_at 是整毫秒")
+  void scheduledSyncAtSubMilliKeepsSymbols() {
+    try {
+      clock.pinned = SUB_MILLI;
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      assertThat(liveSymbols()).as("同一轮刚写的品种不能被标成已删除").isEqualTo(2);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_symbol WHERE symbol IN ('EURUSD', 'XAUUSD') AND synced_at = '2026-01-01 00:00:00.000'", Long.class))
+          .isEqualTo(2);
+      clock.pinned = SUB_MILLI.plusSeconds(5);
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      assertThat(liveSymbols()).isEqualTo(2);
+    } finally {
+      clock.pinned = null;
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+    }
+  }
+
+  @Test
+  @DisplayName("crm-clock-millis#1 后台立即同步（后台线程那条路）：时钟钉在 …:00.000400，跑完后 2 个品种都在")
+  void manualSyncAtSubMilliKeepsSymbols() {
+    try {
+      clock.pinned = SUB_MILLI;
+      app.crm.mtsync.internal.MtSyncService svc = ctx.getBean(app.crm.mtsync.internal.MtSyncService.class);
+      MtSync.Run r = svc.syncAsync();
+      String st = "RUNNING";
+      for (int i = 0; i < 100 && "RUNNING".equals(st); i++) {
+        try {
+          Thread.sleep(100);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          break;
+        }
+        st = jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id());
+      }
+      assertThat(st).isEqualTo("OK");
+      assertThat(liveSymbols()).as("同一轮刚写的品种不能被标成已删除").isEqualTo(2);
+    } finally {
+      clock.pinned = null;
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
     }
   }
 }
