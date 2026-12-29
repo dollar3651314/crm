@@ -1,6 +1,6 @@
 // 内部后台：登录页 + 外壳（菜单、顶栏、中英切换、浅色 / 深色）+ 路由。名字只在 web/names.json 写一次。
 // 业务页按开发计划分批做；没做的页是占位页。登录（第 1 批 B）：除了 /login、/invite（接受邀请），每一页都先过登录门禁；
-// 菜单、按钮按 /api/admin/me 的权限点显示（第 1 批 C，R-31-01）。首页待办、审批中心第 1 批 D2；通知中心（/notices，人人有，不在菜单里，从顶栏铃铛进）、审计日志第 1 批 D3a；设置 › 通知模板（/settings/templates）第 1 批 D3b；首页待办改成按各模块的待办合起来、设置 › 提醒邮箱（/settings/alert-recipients）第 1 批 D4-b、D4-c；设置 › 账户类型（/settings/account-types）、设置 › 应急开关（/settings/switches）第 2 批收尾；客户列表 / 档案（/customers、/customers/:id）、分配销售（/assign）、销售跟进（/follow）第 2 批；MT5 基础信息（/mt5、/mt5/<标签>：概览、账号、同步记录、提醒、变更记录、用户组、产品、账户类型、开户单、改杠杆单）第 2 批 B2-7。
+// 菜单、按钮按 /api/admin/me 的权限点显示（第 1 批 C，R-31-01）。首页待办、审批中心第 1 批 D2；通知中心（/notices，人人有，不在菜单里，从顶栏铃铛进）、审计日志第 1 批 D3a；设置 › 通知模板（/settings/templates）第 1 批 D3b；首页待办改成按各模块的待办合起来、设置 › 提醒邮箱（/settings/alert-recipients）第 1 批 D4-b、D4-c；设置 › 账户类型（/settings/account-types）、设置 › 应急开关（/settings/switches）第 2 批收尾；设置 › 系统参数（/settings/params，XT-03）crm-proto-gap#1 第 4 项；客户列表 / 档案（/customers、/customers/:id）、分配销售（/assign）、销售跟进（/follow）第 2 批；MT5 基础信息（/mt5、/mt5/<标签>：概览、账号、同步记录、提醒、变更记录、用户组、产品、账户类型、开户单、改杠杆单）第 2 批 B2-7。
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
@@ -22,6 +22,7 @@ import { AssignPage } from './pages/AssignPage';
 import { FollowPage } from './pages/FollowPage';
 import { MtPage } from './pages/MtPage';
 import { AccountTypesSettingsPage, SwitchesPage } from './pages/SettingsMore';
+import { SystemParamsPage } from './pages/SystemParamsPage';
 import { FundsPage } from './pages/FundsPage';
 import { ReportPage } from './pages/ReportPage';
 import { PerfPage } from './pages/PerfPage';
@@ -72,6 +73,7 @@ export function App() {
         <Route path="/settings/alert-recipients" element={<AlertRecipientPage />} />
         <Route path="/settings/account-types" element={<AccountTypesSettingsPage />} />
         <Route path="/settings/switches" element={<SwitchesPage />} />
+        <Route path="/settings/params" element={<SystemParamsPage />} />
         <Route path="/settings/templates" element={<TemplateListPage />} />
         <Route path="/settings/templates/:key" element={<TemplateEditPage />} />
         <Route path="/customers" element={<CustomerListPage />} />

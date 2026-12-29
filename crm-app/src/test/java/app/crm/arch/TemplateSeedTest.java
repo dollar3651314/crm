@@ -283,6 +283,9 @@ class TemplateSeedTest {
     assertThat(s.stream().filter(x -> x.key().startsWith("CUST_")).map(Seed::file).distinct())
         .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql", "V21__mt_open_notice.sql", "V28__withdraw.sql", "V39__settlement.sql", "V40__commission_withdraw.sql", "V42__ib_application.sql", "V49__transfer_unfreeze.sql",
             "V54__customer_note_address_block.sql", "V65__deposit_received_mail.sql");
+    // #225 审查 🟡1：安全提醒"系统参数被改"PARAM_CHANGED 只在 V67 里插、中英各一行
+    assertThat(s.stream().filter(x -> x.file().equals("V67__param_changed_alert.sql")).map(x -> x.key() + "/" + x.lang()))
+        .containsExactly("PARAM_CHANGED/zh", "PARAM_CHANGED/en");
     // crm-proto-gap#1：入金到账邮件 CUST_DEPOSIT_RECEIVED（E-11）只在 V65 里插、中英各一行
     assertThat(s.stream().filter(x -> x.file().equals("V65__deposit_received_mail.sql")).map(x -> x.key() + "/" + x.lang()))
         .containsExactly("CUST_DEPOSIT_RECEIVED/zh", "CUST_DEPOSIT_RECEIVED/en");
