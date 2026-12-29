@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
+import { FundLedger } from './FundLedger';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
@@ -471,10 +472,51 @@ function DepositExceptions({ canView }: { canView: boolean }) {
   );
 }
 
+/**
+ * 资金管理页的 7 个 tab（原型 funds 页；crm-funds-list#1 D）：全部流水、入金、出金、划转 / 互转、调账、对账差异、恢复核对。
+ * 当前 tab 记在网址 ?tab=（刷新、返回都在原处）；没有权限的 tab 不显示；对账差异、恢复核对是去现有页面的链接（/funds/recon、/funds/restore-check）。
+ */
+export type FundsTab = 'all' | 'deposit' | 'withdraw' | 'transfer' | 'adjust' | 'recon' | 'restore';
+
 export function FundsPage() {
   const me = useMe();
   const { t } = useTranslation();
-  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}{can(me, 'ZJ-06') && <p><Link to="/funds/restore-check">{t('restoreCheck.entry')} →</Link></p>}<Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
+  const [sp] = useSearchParams();
+  const zj01 = can(me, 'ZJ-01');
+  const tabs: { key: FundsTab; show: boolean; to?: string }[] = [
+    { key: 'all', show: zj01 },
+    { key: 'deposit', show: zj01 || can(me, 'ZJ-03') },
+    { key: 'withdraw', show: zj01 },
+    { key: 'transfer', show: zj01 },
+    { key: 'adjust', show: can(me, 'ZJ-07') },
+    { key: 'recon', show: can(me, 'ZJ-09'), to: '/funds/recon' },
+    { key: 'restore', show: can(me, 'ZJ-06'), to: '/funds/restore-check' },
+  ];
+  const shown = tabs.filter((x) => x.show);
+  const asked = sp.get('tab') as FundsTab | null;
+  const tab = shown.find((x) => x.key === asked && !x.to)?.key ?? shown.find((x) => !x.to)?.key;
+  return (
+    <>
+      <h1>{t('funds.title')}</h1>
+      <div className="tabs" role="tablist" data-testid="funds-tabs">
+        {shown.map((x) => (
+          <Link key={x.key} to={x.to ?? `/funds?tab=${x.key}`} role="tab" aria-selected={tab === x.key} className={tab === x.key ? 'on' : ''} data-testid={`funds-tab-${x.key}`}>
+            {t(`funds.tab.${x.key}`)}{x.to ? ' →' : ''}
+          </Link>
+        ))}
+      </div>
+      {tab === 'all' && <FundLedger />}
+      {tab === 'deposit' && (
+        <>
+          {zj01 && <FundLedger deposit />}
+          <DepositExceptions canView={can(me, 'ZJ-03')} />
+        </>
+      )}
+      {tab === 'withdraw' && <Withdrawals canView={zj01} />}
+      {tab === 'transfer' && <Funds canView={zj01} />}
+      {tab === 'adjust' && <Adjustments canView={can(me, 'ZJ-07')} />}
+    </>
+  );
 }
 
 function Funds({ canView }: { canView: boolean }) {
@@ -566,7 +608,6 @@ function Funds({ canView }: { canView: boolean }) {
 
   return (
     <>
-      <h1>{t('funds.title')}</h1>
       <h2>{t('funds.listTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />

@@ -19,7 +19,8 @@
       "id": "L2",
       "name": "资金流水",
       "files": [
-        "web/admin/src/pages/FundsPage.tsx"
+        "web/admin/src/pages/FundsPage.tsx",
+        "web/admin/src/pages/FundLedger.tsx"
       ],
       "time": "时间",
       "timeDefault": "explicit"
