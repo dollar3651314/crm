@@ -58,6 +58,10 @@ public class KycService implements Kyc {
   static final int REASON_CODE_MAX = 32;
   static final int REASON_TEXT_MAX = 500;
 
+  /** 撤销认证时锁这位客户已通过的单：钉死 (客户, 版本号) 唯一键（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
+  static final String APPROVED_SQL = "SELECT a.id FROM kyc_application a FORCE INDEX (uk_kyc_application_version) WHERE a.customer_id = ? AND a.status = 'APPROVED'"
+      + " FOR UPDATE OF a";
+
   private final JdbcTemplate jdbc;
   /** 员工站内信（B6-10：E-05 / E-06 给销售） */
   private final Notices staffNotices;
@@ -361,8 +365,7 @@ public class KycService implements Kyc {
     if (reason.codePointCount(0, reason.length()) > REASON_TEXT_MAX) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
     lockCustomer(customerId);
     // 只撤销"已通过"的单；没有就 409，而且一行都不写、审计也不写（PR-③ 返工 🔴7）
-    List<Long> approved = jdbc.query("SELECT a.id FROM kyc_application a WHERE a.customer_id = ? AND a.status = 'APPROVED' FOR UPDATE OF a", (rs, i) -> rs.getLong(1),
-        customerId);
+    List<Long> approved = jdbc.query(APPROVED_SQL, (rs, i) -> rs.getLong(1), customerId);
     if (approved.isEmpty()) throw new BizException(409, "NO_APPROVED_KYC", "这个客户没有已通过的认证，不能撤销");
     LocalDateTime now = ClockConfig.utc(clock);
     String before = customers.get(customerId).status();

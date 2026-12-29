@@ -27,10 +27,17 @@ public class WithdrawalSuspendRepo {
 
   /** 一个客户某个原因还挂着的行（只锁 payout_suspend，不锁出金单）；Q-D2 / Q-D3 用。 */
   public List<Row> lockActiveByCustomer(long customerId, String reason) {
-    return jdbc.query("SELECT s.id, s.fund_tx_id, s.reason FROM payout_suspend s JOIN fund_tx f ON f.id=s.fund_tx_id"
-        + " WHERE f.customer_id=? AND s.reason=? AND s.removed_at_utc IS NULL ORDER BY s.fund_tx_id, s.id FOR UPDATE OF s",
-        this::map, customerId, reason);
+    return jdbc.query(ACTIVE_BY_CUSTOMER_SQL, this::map, customerId, reason);
   }
+
+  /**
+   * 先按客户找出金单（idx_fund_tx_customer，按出金单号升序）、再逐单按 idx_payout_suspend_active 锁挂起行：表上有两个能用的二级索引，
+   * 不指定时优化器随统计信息换索引、还会改成从挂起表整个索引扫起（锁到别的客户的行），和按出金单锁挂起行（lockActive）走不同的索引就会死锁
+   * （crm-lock-index-check#1，同 #223；STRAIGHT_JOIN 固定连接顺序，scripts/check-lock-index.mjs 检查 FORCE INDEX）
+   */
+  static final String ACTIVE_BY_CUSTOMER_SQL = "SELECT s.id, s.fund_tx_id, s.reason FROM fund_tx f FORCE INDEX (idx_fund_tx_customer)"
+      + " STRAIGHT_JOIN payout_suspend s FORCE INDEX (idx_payout_suspend_active) ON s.fund_tx_id=f.id"
+      + " WHERE f.customer_id=? AND s.reason=? AND s.removed_at_utc IS NULL ORDER BY s.fund_tx_id, s.id FOR UPDATE OF s";
 
   /** 按主键撤（单表更新，避免多表写；调用方已锁过这些行）。 */
   public int removeByIds(List<Long> ids, LocalDateTime now) {

@@ -39,16 +39,22 @@ class DocNoAllocatorDbTest {
 
   @Test
   void 八个线程并发取号不重复_按天按类分开() throws Exception {
-    LocalDate day = LocalDate.parse("2026-12-09").plusDays(System.nanoTime() % 100000);
-    ExecutorService pool = Executors.newFixedThreadPool(8);
-    List<Callable<String>> jobs = new ArrayList<>();
-    for (int i = 0; i < 200; i++) jobs.add(() -> alloc.next(Type.W2M, day));
-    List<String> nos = new ArrayList<>();
-    for (Future<String> f : pool.invokeAll(jobs)) nos.add(f.get());
-    pool.shutdown();
-    assertThat(new HashSet<>(nos)).hasSize(200);
-    assertThat(nos).allMatch(n -> n.startsWith("W2M-"));
-    assertThat(alloc.next(Type.DEP, day)).endsWith("-000001");
-    assertThat(alloc.next(Type.W2M, day)).endsWith("-000201");
+    // 取 doc_seq 里还没人用过的一天（以前随机挑 10 万天里的一天，同一个测试库连跑会撞上用过的日子，"从 000001 起"就红；crm-lock-index-check#1），
+    // 用完删掉这一天的计数行
+    LocalDate day = jdbc.queryForObject("SELECT GREATEST(COALESCE(MAX(server_day), '2300-01-01'), '2300-01-01') + INTERVAL 1 DAY FROM doc_seq", LocalDate.class);
+    try {
+      ExecutorService pool = Executors.newFixedThreadPool(8);
+      List<Callable<String>> jobs = new ArrayList<>();
+      for (int i = 0; i < 200; i++) jobs.add(() -> alloc.next(Type.W2M, day));
+      List<String> nos = new ArrayList<>();
+      for (Future<String> f : pool.invokeAll(jobs)) nos.add(f.get());
+      pool.shutdown();
+      assertThat(new HashSet<>(nos)).hasSize(200);
+      assertThat(nos).allMatch(n -> n.startsWith("W2M-"));
+      assertThat(alloc.next(Type.DEP, day)).endsWith("-000001");
+      assertThat(alloc.next(Type.W2M, day)).endsWith("-000201");
+    } finally {
+      jdbc.update("DELETE FROM doc_seq WHERE server_day = ?", day);
+    }
   }
 }
