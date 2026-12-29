@@ -402,6 +402,20 @@ class AuditLabelsTest {
     assertThat(r.actions()).contains("释放", "重置 2FA", "首位超管·新建", "首位超管·重发邀请", "首位超管·作废其余邀请", "启用角色", "停用角色");
   }
 
+  /** e2e 的审计日志排版用例拿这些键当"对照表里没有的字段"造数据（看原始值怎么显示）；对照表 fields 登记了它们，那几条 e2e 就不再测原始值 */
+  static final List<String> E2E_UNKNOWN_FIELDS = List.of("note");
+  static final List<Path> E2E_UNKNOWN_FIELD_USERS = List.of(Path.of("../e2e/tests/notices-layout.spec.ts"), Path.of("../e2e/tests/datalist-layout.spec.ts"));
+
+  @Test
+  @DisplayName("对照表 fields 不登记 e2e 当\"不认识的字段\"用的键（#187、#234 两次给 fields 加了 note → notices-layout 原始值 9 个只剩 4 个；第 2 次改成机器检查）；那两个 e2e 文件里还在用这些键（不用了就从这里删掉）")
+  void 不登记e2e专用的不认识字段() throws IOException {
+    JsonNode fields = labels().get("fields");
+    for (String k : E2E_UNKNOWN_FIELDS) {
+      assertThat(fields.get(k)).as("auditLabels.json 的 fields 里登记了 %s：e2e 拿它当不认识的字段，请给审计换个专用键名", k).isNull();
+      for (Path f : E2E_UNKNOWN_FIELD_USERS) assertThat(Files.readString(f)).as("%s 还在用 %s", f, k).contains("\"" + k + "\":");
+    }
+  }
+
   // ---- 反例：用内存里的源码，对照表只登记 释放、通过、撤回 和 approval ----
 
   static final String AUDIT = "package app.crm.common.audit; public final class Audit { public static final java.util.Set<String> SENSITIVE = Set.of(\"password\", \"totp\"); }";
