@@ -510,13 +510,14 @@ jobs:
       - name: runner 镜像版本（Playwright 缓存的键）
         id: pwkey
         run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      # 键里的 v2：#238 第二版存进缓存的 .deb 混进了已装包的升级包（dpkg -i 装不上），换键丢掉
       - name: 缓存 Playwright 浏览器和系统包
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
         with:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/ci-playwright-debs
-          key: playwright-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
+          key: playwright-v2-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
       - name: 装 Playwright
         working-directory: e2e
         run: |
@@ -710,13 +711,14 @@ jobs:
       - name: runner 镜像版本（Playwright 缓存的键）
         id: pwkey
         run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      # 键里的 v2：#238 第二版存进缓存的 .deb 混进了已装包的升级包（dpkg -i 装不上），换键丢掉
       - name: 缓存 Playwright 浏览器和系统包
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
         with:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/ci-playwright-debs
-          key: playwright-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
+          key: playwright-v2-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
       - name: 装 Playwright
         working-directory: e2e
         run: |
