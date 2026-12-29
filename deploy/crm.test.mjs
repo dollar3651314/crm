@@ -1888,7 +1888,7 @@ test('#195 install --production --after-clear：数据卷、测试备份都清�
   assert.ok(!existsSync(join(home, 'LAUNCHED.tmp')));
   assert.match(r.stdout, /已写上线标记/);
   assert.equal(envOf(home).CRM_DEPLOY, 'production', '照常装完');
-  // crm-mysql、crm-kyc、（#219）测试编排的模拟器状态卷 crm-mt5-sim 各问一次
+  // crm-mysql、crm-kyc、（#220）测试编排的模拟器状态卷 crm-mt5-sim 各问一次
   assert.deepEqual(d.calls().split('\n').filter(Boolean), ['volume ls -q', 'volume ls -q', 'volume ls -q']);
   // 不带 --after-clear 的普通重装不写、不删标记
   const r2 = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
@@ -1927,7 +1927,7 @@ test('#195 普通 install --production 重装时数据卷都不在、没有上�
 const AFTER_CLEAR_REFUSED = [
   ['数据卷还在', { volumes: 'other-vol\ncrm-mysql\n' }, () => {}, /数据卷 crm-mysql 还在/],
   ['证件卷还在', { volumes: 'crm-kyc\n' }, () => {}, /数据卷 crm-kyc 还在/],
-  ['模拟器状态卷还在（#219：测试服上的 mt5-sim 数据）', { volumes: 'crm-mt5-sim\n' }, () => {}, /数据卷 crm-mt5-sim 还在/],
+  ['模拟器状态卷还在（#220：测试服上的 mt5-sim 数据）', { volumes: 'crm-mt5-sim\n' }, () => {}, /数据卷 crm-mt5-sim 还在/],
   ['docker 出错（核不了数据卷，不当成"不在"）', { fail: 'volume ls' }, () => {}, /docker volume ls 出错.*没写上线标记/],
   ['异地还有测试备份', {}, (home) => { const dest = join(home, 'offsite'); mkdirSync(dest); writeFileSync(join(dest, 'crm-binlog-20261201T000000Z.tar.age'), 'x'); writeFileSync(join(home, '.env'), `CRM_DEPLOY=production\nCRM_BACKUP_DEST=${dest}\n`, { mode: 0o600 }); }, /异地 .* 里测试阶段的备份还在/],
   ['测试阶段备份还在', {}, (home) => { mkdirSync(join(home, 'backups')); writeFileSync(join(home, 'backups', 'crm-full-20261201T000000Z.tar.age'), 'x'); }, /测试阶段的备份还在/],
