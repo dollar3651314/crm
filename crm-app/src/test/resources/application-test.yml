@@ -91,6 +91,9 @@ crm:
     flush-ms: 3600000
     flush-initial-delay-ms: 3600000
     heartbeat-url: ""
+  # 模拟邮箱页（crm-sim-mailbox#1）：用例里没有 mt5-sim，默认指一个连不上的本机端口（马上拒绝 = "不可用"）；要看信的用例自己起假服务再 urlForTests
+  sim-mailbox:
+    url: http://127.0.0.1:1
   # B6-3 对账差异的放回、等调账提醒同样不自己跑，用例直接调 ReconDiffService；登记进调度器由 ReconDiffJobsRegisteredTest 核对
   recon:
     release-ms: 3600000

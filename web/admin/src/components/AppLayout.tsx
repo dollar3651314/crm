@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, Badge, Button, Tag } from 'antd';
-import { BellOutlined, LogoutOutlined, MenuOutlined } from '@ant-design/icons';
+import { BellOutlined, LogoutOutlined, MailOutlined, MenuOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { adminName } from '../config/names';
 import { useNarrow } from '../hooks';
@@ -32,6 +32,7 @@ export function AppLayout() {
   const { pathname } = useLocation();
   const current = MENU_ITEMS.find((m) => pathname === `/${m.key}` || pathname.startsWith(`/${m.key}/`));
   const onNotices = pathname === '/notices';
+  const onSimMail = pathname === '/sim-mailbox';
   const unread = useNoticeBadge();
   const narrow = useNarrow();
   const me = useMe();
@@ -81,6 +82,16 @@ export function AppLayout() {
             ))}
           </div>
         ))}
+        {/* 模拟邮箱（仅测试环境，crm-sim-mailbox#1）：后端说可用（非生产 + 超管）才显示，单独一组放在最后，不进 MENU（不影响按权限点的菜单） */}
+        {me?.simMailbox && (
+          <div>
+            <div className="grp">{t('simMail.group')}</div>
+            <NavLink to="/sim-mailbox" className={({ isActive }) => `mi${isActive ? ' on' : ''}`} onClick={() => setOpen(false)} data-testid="menu-sim-mailbox">
+              <MailOutlined />
+              {t('simMail.menu')}
+            </NavLink>
+          </div>
+        )}
         {narrow && (
           <div className="side-prefs">
             {prefs}
@@ -91,7 +102,7 @@ export function AppLayout() {
       <div style={{ minWidth: 0 }}>
         <header className="topbar">
           <Button className="menu-btn" size="small" icon={<MenuOutlined />} aria-label={t('shell.openMenu')} onClick={() => setOpen(!open)} />
-          <div className="crumb">{current ? t(`menu.${current.key}`) : onNotices ? t('notices.title') : ''}</div>
+          <div className="crumb">{current ? t(`menu.${current.key}`) : onNotices ? t('notices.title') : onSimMail ? t('simMail.menu') : ''}</div>
           <ServerTimeTag />
           <Link className={`bell${onNotices ? ' on' : ''}`} to="/notices" aria-label={t('shell.notices', { n: unread })} data-testid="bell"
             aria-current={onNotices ? 'page' : undefined}>

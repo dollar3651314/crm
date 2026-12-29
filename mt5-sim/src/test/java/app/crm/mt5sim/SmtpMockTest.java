@@ -57,6 +57,9 @@ class SmtpMockTest {
     assertThat(a.path("mails")).hasSize(1);
     assertThat(a.path("mails").get(0).path("subject").asString()).isEqualTo("邮箱验证码");
     assertThat(a.path("mails").get(0).path("text").asString()).contains("123456");
+    // 收到的时刻（crm 后台"模拟邮箱"页显示）：UTC ISO，就是刚才
+    java.time.Instant at = java.time.Instant.parse(a.path("mails").get(0).path("receivedAt").asString());
+    assertThat(java.time.Duration.between(at, java.time.Instant.now()).abs()).isLessThan(java.time.Duration.ofMinutes(1));
     JsonNode b = c.simGet("/sim/mails?to=b@example.test").path("answer").path("mails").get(0);
     assertThat(b.path("subject").asString()).isEqualTo("2FA 重置");
     assertThat(b.path("text").asString()).startsWith("已重置 ok").contains(".dot");

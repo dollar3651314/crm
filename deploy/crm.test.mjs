@@ -4288,6 +4288,21 @@ test('crm-demo-env#1 crm sim-mails：打出最近 5 封的标题和验证码；�
   assert.ok(!/_ GET \/sim\//.test(d.calls()), '不进 mt5-sim');
 });
 
+test('crm-sim-mailbox#1 crm sim-mails：也打出信里的链接（邀请链接、去掉末尾英文标点）；单号 APR-261229、链接里的 6 位数字、7 位数不算验证码', () => {
+  const mails = [
+    { id: 1, subject: '出金审批单 APR-261229', text: '单号 APR-261229 已提交，金额 1234567；验证码482913。' },
+    { id: 2, subject: '邀请你加入 crm 后台', text: '点链接设置密码：http://127.0.0.1:8081/admin/invite#t=AbC-123_x 。另见 https://x.test/a?c=999999.' },
+    { id: 3, subject: '只有单号', text: '你的申请 APR-261230 已收到' },
+  ];
+  const d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { mails } }) });
+  const r = restoreRun(['sim-mails', 'anan@demo.example.test'], sys(), d, '', { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /#1 出金审批单 APR-261229 {2}验证码 482913\n/);
+  assert.match(r.stdout, /#2 邀请你加入 crm 后台\n {6}链接 http:\/\/127\.0\.0\.1:8081\/admin\/invite#t=AbC-123_x\n {6}链接 https:\/\/x\.test\/a\?c=999999\n/);
+  assert.match(r.stdout, /#3 只有单号\n/, '单号里的 6 位不算验证码');
+  assert.doesNotMatch(r.stdout, /验证码 (261229|261230|999999|123456)/);
+});
+
 test('crm-demo-env#1 TopUP 模拟器密钥：测试环境 install 在模板原行生成、update 给已装好的补上（各 48 位十六进制、不打印、再跑不改）；生产机 install / update 都不加', () => {
   const home = tmp('crm-home-');
   const d = fakeDocker();

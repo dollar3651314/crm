@@ -225,11 +225,11 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
-  /** 假邮箱收到的信（见 SmtpMock）：{port, mails:[{id, from, to, subject, text}]}；to = 只看发给这个地址的。原文不返回。 */
+  /** 假邮箱收到的信（见 SmtpMock）：{port, mails:[{id, from, to, subject, text, receivedAt}]}（新的在后）；to = 只看发给这个地址的。原文不返回。receivedAt 是 UTC ISO 时刻（crm 后台"模拟邮箱"页用）。 */
   @GetMapping("/mails")
   public Map<String, Object> mails(@RequestParam(required = false) String to) {
     var list = smtp.list(to).stream()
-        .map(m -> Map.<String, Object>of("id", m.id(), "from", m.from(), "to", m.to(), "subject", m.subject(), "text", m.text()))
+        .map(m -> Map.<String, Object>of("id", m.id(), "from", m.from(), "to", m.to(), "subject", m.subject(), "text", m.text(), "receivedAt", m.receivedAt().toString()))
         .toList();
     return WebApiController.ok(Map.of("port", smtp.port(), "mails", list));
   }
