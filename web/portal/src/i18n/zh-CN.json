@@ -676,6 +676,7 @@
     "empty": "这段时间没有资金记录",
     "time": "时间",
     "amount": "金额（USDT）",
+    "paid": "实付 {{v}} USDT（入账按两位小数）",
     "detail": "说明",
     "loginTo": "{{from}} → {{to}}",
     "toMt5": "转入 MT5 {{login}}",

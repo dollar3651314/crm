@@ -38,7 +38,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       不满足就批次记失败、抛出（链停在 ③、发高级提醒），不拿半截数据比（不出假差异）。</li>
  *   <li><b>余额类成交</b>（{@code refill_seen} D 日 action ≥ 2，crm 有这个账号的）：备注认 CRM#单号 → 对 {@code fund_tx}
  *       （不受日期限制）：不是 CRM# / 单号不是 crm 划转类 / 账号对不上 → {@code MT5_NON_CRM_BALANCE}；单不是完成 → {@code CRM_NOT_DONE}；
- *       金额按到分比不一致（同一单号这一天几笔合计）→ {@code AMOUNT_MISMATCH}；否则一致。</li>
+ *       金额按到分比不一致（同一单号这一天几笔合计）→ {@code AMOUNT_MISMATCH}；同一单号所有日子合起来多于 1 笔（这一天 2 笔，或别的日子的成交副本里还有）
+ *       也记 {@code AMOUNT_MISMATCH}，说明里写每一笔的成交号和跨日合计（crm-fund-dup-detect#1）；否则一致。</li>
  *   <li><b>crm 完成的划转类单</b>（D 日 UTC 区间里变成完成的：{@code updated_at} 落在 D 日，任务书"只判 D 日有成交或 D 日变终态的单"）：
  *       上一步见过的跳过；D 日补拉里没有 → 到别的日子的成交副本按"同账号、余额类、备注 CRM#单号"找（建单前 1 小时到完成后 1 天，跨日成交）：
  *       找到算一致，找不到 → {@code MT5_MISSING}。</li>
@@ -315,21 +316,24 @@ class Mt5ReconService implements ReconOps {
       BigDecimal partyCrmSign = parsable ? party.multiply(BigDecimal.valueOf(sign)).setScale(2, RoundingMode.HALF_UP) : null;
       String rawText = raws.length() > 64 ? raws.substring(0, 64) : raws.toString();
       String status = (String) f.get("status");
+      // #114 审查 🔴2：同一张单在 MT5 别的服务器日也有成交（执行了两次、各落一天）→ 每天单看都对得上，要到成交副本里查同账号同备注的别的成交。
+      // crm-fund-dup-detect#1 口径：一张 crm 单在 MT5 只该有 1 笔余额类成交——所有日子合起来（这一天 refill_seen + 别的日子 deal_copy）多于 1 笔就记差异，
+      // 不管合计等不等于 crm 金额；差异的说明里写出每一笔的成交号（这一天的和别的日子的）和跨日合计。不是完成的单（"MT5 有、crm 没完成"）也写出别的日子那几笔
+      List<Map<String, Object>> others = jdbc.queryForList("SELECT deal, server_day, raw_json->>'$.Profit' AS profit FROM deal_copy WHERE login = ? AND action >= 2"
+          + " AND server_day <> ? AND raw_json->>'$.Comment' = ? ORDER BY deal LIMIT 5", first.login(), Date.valueOf(day), DocNo.mt5Comment(no));
+      String elsewhere = others.isEmpty() ? "" : "（MT5 别的日子还有同一单号的成交：" + others.stream().map(o -> o.get("deal") + "@" + o.get("server_day"))
+          .collect(java.util.stream.Collectors.joining("、")) + "）" + crossDayTotal(parsable ? party : null, others, sign);
       if (!"DONE".equals(status)) {
         run.found.add(diff(day, ReconDiffs.CRM_NOT_DONE, no, customer, txId, crm, partyCrmSign, rawText,
-            "MT5 有 CRM#" + no + " 的成交（" + deals(list) + "），crm 这张单是 " + status + "，不是完成", first.login()));
+            "MT5 有 CRM#" + no + " 的成交（" + deals(list) + "），crm 这张单是 " + status + "，不是完成" + elsewhere, first.login()));
         continue;
       }
-      // #114 审查 🔴2：同一张单在 MT5 别的服务器日也有成交（执行了两次、各落一天）→ 每天单看都对得上，要到成交副本里查同账号同备注的别的成交
-      List<Map<String, Object>> others = jdbc.queryForList("SELECT deal, server_day FROM deal_copy WHERE login = ? AND action >= 2 AND server_day <> ?"
-          + " AND raw_json->>'$.Comment' = ? ORDER BY deal LIMIT 5", first.login(), Date.valueOf(day), DocNo.mt5Comment(no));
       if (partyCrmSign == null || crm == null || crm.setScale(2, RoundingMode.HALF_UP).compareTo(partyCrmSign) != 0 || list.size() > 1 || !others.isEmpty()) {
-        String elsewhere = others.isEmpty() ? "" : "（MT5 别的日子还有同一单号的成交：" + others.stream().map(o -> o.get("deal") + "@" + o.get("server_day"))
-            .collect(java.util.stream.Collectors.joining("、")) + "）";
+        String today = list.size() > 1 ? "（MT5 这一天有 " + list.size() + " 笔：" + deals(list) + "）"
+            : !others.isEmpty() ? "（MT5 这一天 1 笔：" + deals(list) + "）" : "";
         run.found.add(diff(day, ReconDiffs.AMOUNT_MISMATCH, no, customer, txId, crm, partyCrmSign, rawText,
             "CRM#" + no + " crm " + (crm == null ? "没有金额" : crm.setScale(2, RoundingMode.HALF_UP).toPlainString()) + "，MT5 "
-                + (partyCrmSign == null ? rawText : partyCrmSign.toPlainString()) + (list.size() > 1 ? "（MT5 这一天有 " + list.size() + " 笔：" + deals(list) + "）" : "")
-                + elsewhere,
+                + (partyCrmSign == null ? rawText : partyCrmSign.toPlainString()) + today + elsewhere,
             first.login()));
         continue;
       }
@@ -506,6 +510,17 @@ class Mt5ReconService implements ReconOps {
     } catch (NumberFormatException e) {
       return null;
     }
+  }
+
+  /** 跨日合计（按 crm 的方向、到分）："，跨日合计 60.00"；有一笔不是数就不写 */
+  private static String crossDayTotal(BigDecimal today, List<Map<String, Object>> others, int sign) {
+    BigDecimal total = today;
+    for (Map<String, Object> o : others) {
+      BigDecimal p = exact(o.get("profit") == null ? null : String.valueOf(o.get("profit")));
+      if (p == null || total == null) return "";
+      total = total.add(p);
+    }
+    return total == null ? "" : "，跨日合计 " + total.multiply(BigDecimal.valueOf(sign)).setScale(2, RoundingMode.HALF_UP).toPlainString();
   }
 
   private static String deals(List<BalanceDeal> list) {

@@ -151,13 +151,16 @@ class TransferReconService implements TransferRecon {
       return new Judged(f.txNo(), f.customerId(), KEPT, "查 MT5 出错：" + e.getMessage());
     }
     boolean child = f.type() == app.crm.funds.api.FundTxType.TRANSFER_CHILD;
-    Map<String, Object> match = null;
-    for (Map<String, Object> d : deals) {
-      if (child ? AccountTransferService.matches(f, d) : TransferService.matches(f, d)) {
-        match = d;
-        break;
-      }
+    // crm-fund-dup-detect#1：数全部；同单号两笔及以上 → 不改判完成、不解冻，继续冻结（日对账差异照出，人工处理）。
+    // 互转第二段同样（crm-transfer-child-manual#2）：查到多笔直接回继续冻结，不调 reconcileSecond，免得改判完成、结算冻结后多出来的那笔看不见
+    SameNoDeals scan = SameNoDeals.of(deals, d -> child ? AccountTransferService.matches(f, d) : TransferService.matches(f, d));
+    if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
+      log.warn("划转对账：{} 在 MT5 查到同单号 {} 笔（{}），继续冻结", f.txNo(), scan.balance().size(), scan.describe());
+      transfers.alertDuplicateKept(f, scan);
+      return new Judged(f.txNo(), f.customerId(), KEPT, scan.reason());
     }
+    Map<String, Object> match = scan.match();
+    // 以前的口径照旧：查到同单号成交（包括不是余额类的）但没有对得上的 → 继续冻结
     if (match == null && !deals.isEmpty()) {
       log.warn("划转对账：{} 在 MT5 查到 {} 笔同单号成交但金额对不上，继续冻结", f.txNo(), deals.size());
       return new Judged(f.txNo(), f.customerId(), KEPT, "MT5 有同单号成交但金额对不上（" + deals.size() + " 笔）");
