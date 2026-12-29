@@ -187,6 +187,11 @@ jobs:
           # 基准 = PR 的目标分支；push 事件和所在分支比（同上）
           BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
         run: node scripts/check-lock-index.mjs --base-ref origin/$BASE_REF
+      - name: 迁移号顺序（新加的迁移号要大于目标分支的最大号、从最大号 + 1 起连续，整棵树没有重复号；《迁移号提前分配后合并顺序一变就撞》第 2 次，C165 ③）
+        env:
+          # 基准 = PR 的目标分支；push 事件和所在分支比（同上），这时只剩"整棵树没有重复号"在起作用
+          BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+        run: node scripts/check-migration-order.mjs --base-ref origin/$BASE_REF
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
         run: node scripts/check-checks.mjs
       - name: 检查脚本自己的测试
