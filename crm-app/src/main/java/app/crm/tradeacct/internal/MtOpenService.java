@@ -60,8 +60,6 @@ public class MtOpenService {
   static final int LEV_MIN = 1;
   /** 杠杆上限跟 mt5-sim / MT5 一致：1～1000（🔴B：去掉 2000 档） */
   static final int LEV_MAX = 1000;
-  /** 每个客户最多几个交易账号（D-Q14） */
-  static final int ACCOUNT_LIMIT = 5;
   /** 发了超过这么久还没结果，当作不明（技术方案 4.3 的启动扫描） */
   static final int STALE_SECONDS = 30;
   /** 不明单多久按登录号查一次（R-03-09） */
@@ -92,9 +90,17 @@ public class MtOpenService {
   /** 第 7 批 B7-2：恢复数据待确认时的闸门 */
   private final RestoreGate restore;
 
+  /** 每个客户最多几个交易账号（D-Q14；crm-proto-gap#1 第 4 项起在后台"系统参数"改，默认 5，1～20） */
+  private final app.crm.common.param.SystemParams systemParams;
+
+  public int accountLimit() {
+    return systemParams.accountLimit();
+  }
+
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
       Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params,
-      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf, RestoreGate restore) {
+      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf, RestoreGate restore, app.crm.common.param.SystemParams systemParams) {
+    this.systemParams = systemParams;
     this.restore = restore;
     this.perf = perf;
     this.attrs = attrs;
@@ -138,7 +144,7 @@ public class MtOpenService {
     if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
     if (banned(customerId)) throw new BizException(409, "MT_OPEN_BANNED", "风控禁止开新账号，请联系客服");
     // 先不加锁看一眼（满了就不取单号）；真正的判断在开户事务里锁住客户行之后再数一次（🟡3）
-    if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
+    if (accountsInUse(customerId) >= accountLimit()) throw accountLimitError();
     // R-03-03：MT5 连接断开 → 开户暂停中，不建单（放在认证、上限这些客户自己能改的检查之后：先告诉客户他自己的问题）
     if (!gateway.connected()) throw new BizException(409, "MT_OPEN_PAUSED", "交易服务器暂时连不上，开户暂停中，请稍后再试");
 
@@ -164,7 +170,7 @@ public class MtOpenService {
     // 规则 15 #28（crm-rule15-legacy#1）：先做完加锁读（客户行 → 号池取号），再普通读数账号；超限抛错整个事务回滚，取的号跟着放回。
     // 事务外已经预检过超限（open 里），正常情况报错先后不变
     long login = pool.claimReserved();
-    if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
+    if (accountsInUse(customerId) >= accountLimit()) throw accountLimitError();
     pool.markSent(login);
     LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("INSERT INTO mt_open_order (order_no, customer_id, group_name, leverage, status, login, created_at, sent_at, account_type_code)"
@@ -180,8 +186,9 @@ public class MtOpenService {
     return n == null ? 0 : n;
   }
 
-  private static BizException accountLimit() {
-    return new BizException(409, "ACCOUNT_LIMIT", "每个客户最多 " + ACCOUNT_LIMIT + " 个交易账号（含正在开的）");
+  private BizException accountLimitError() {
+    int n = accountLimit();
+    return new BizException(409, "ACCOUNT_LIMIT", "每个客户最多 " + n + " 个交易账号（含正在开的）", java.util.Map.of("limit", n));
   }
 
   /** 事务二之外：调 MT5，再按结果落库（每段落一个短事务） */
