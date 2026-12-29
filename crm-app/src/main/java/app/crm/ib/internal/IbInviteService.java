@@ -109,11 +109,14 @@ public class IbInviteService implements IbInvites {
 
   // ------------------------------------------------------------------ IB 门户
 
-  /** 邀请链接的码（第一次打开时生成）；不是 IB → 404 NOT_IB */
+  /**
+   * IB 门户「推广链接」页的两个码（第一次打开时生成）：邀请下级 IB 的邀请码（/ri/码），和客户注册用的推广码（/r/码，crm-funds-list#1 补：
+   * 以前推广码只在后台客户档案里看得到）。推广码就是注册时归属用的那个（{@link PromoCodes#resolve}），不是另一套。不是 IB → 404 NOT_IB。
+   */
   public Map<String, Object> link(long customerId) {
     Long node = activeNode(customerId);
     if (node == null) throw notIb();
-    return Map.of("inviteCode", promos.inviteCodeFor(node));
+    return Map.of("inviteCode", promos.inviteCodeFor(node), "promoCode", promos.codeFor(node));
   }
 
   static final Paging.CursorCols CURSOR = new Paging.CursorCols("ib_application", "x", "created_at", "id");
