@@ -33,6 +33,9 @@ mt5-sim:
   topup-callback-url: ${MT5_SIM_TOPUP_CALLBACK_URL:}
   # 付款单建好后多久变成"已完成"并发回调（毫秒）
   topup-payout-delay-ms: ${MT5_SIM_TOPUP_PAYOUT_DELAY_MS:3000}
+  # 状态落盘目录（crm-demo-env#5，见 SimStore）：空 = 不落盘（默认，单元测试、本机开发照旧只在内存）。测试服编排 deploy/compose.yml 给 /data、挂命名卷 crm-mt5-sim，
+  # 换版本重启后账号、余额、持仓、成交、假邮件、TopUP 记录都还在；文件读不懂就拒绝启动（不清空）
+  state-dir: ${MT5_SIM_STATE_DIR:}
   # 事件推送允许的回调主机（防 SSRF），默认只许本机
   callback-hosts:
     - localhost
