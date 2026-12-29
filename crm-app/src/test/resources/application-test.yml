@@ -124,6 +124,10 @@ crm:
   # application.yml、compose、crm install 的 .env 模板仍默认空：生产由 ProductionGuard 要求必须填；测试服 .env 填这串（项目地图"部署"一节）。
   registration:
     excluded-countries: US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,MM
+  # crm-proto-gap#1 第 4 项：启动时把 .env 的系统参数导入后台（sys_param）一次、以后后台为准。测试关掉：几个测试上下文各配了不同的
+  # crm.approval.claim-minutes（30 / 1440），共用一个库时谁先启动谁的值就成了"后台的值"，别的上下文会串。导入和"后台为准"由 SystemParamsTest 直接测。
+  params:
+    import-env: false
   ops:
     token-file: ${java.io.tmpdir}/crm-ops-token-test
 server:
