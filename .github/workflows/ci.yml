@@ -613,7 +613,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 37
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
@@ -713,7 +713,18 @@ jobs:
           CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
           CRM_DEMO_JUNIT: junit-demo-trade.xml
         run: npx playwright test -c playwright.demo.config.ts demo-trade.spec.ts
-      # 和 e2e job 的"整套日志里没有密钥和证件号"同一个扫描：这一套各容器的全部日志（这个 job 里没有重起过容器），另加模拟器密钥和 crm demo-seed 生成的演示密码、2FA 密钥
+      # crm-demo-env#5：mt5-sim 状态落盘（命名卷 crm-mt5-sim）——灌数、造成交之后重启 mt5-sim → 账号、余额、持仓、假邮件、TopUP 记录都还在 →
+      # 后台立即同步拉到全部账号、不出差异 → 门户划转、改杠杆照常
+      - name: 重启 mt5-sim → 数据还在 → 同步不报差异 → 门户划转、改杠杆
+        working-directory: e2e
+        env:
+          CRM_E2E_INFERRED_REQUIRED: "1"
+          CRM_E2E_COMPOSE_PROJECT: crm
+          CRM_E2E_INFERRED_FILE: reports/inferred-hits-demo-persist.txt
+          CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
+          CRM_DEMO_JUNIT: junit-demo-persist.xml
+        run: npx playwright test -c playwright.demo.config.ts demo-persist.spec.ts
+      # 和 e2e job 的"整套日志里没有密钥和证件号"同一个扫描：这一套各容器的全部日志（上一步 docker restart 的 mt5-sim 是同一个容器，重启前的日志还在），另加模拟器密钥和 crm demo-seed 生成的演示密码、2FA 密钥
       - name: 整套日志里没有密钥和演示密码
         if: always()
         run: |

@@ -53,7 +53,8 @@ final class Catalog {
   static final class Group {
     String name;
     String currency = "USD";
-    final Map<String, GroupSymbol> symbols = new LinkedHashMap<>();
+    // 不能是 final：落盘恢复（SimStore，按字段反序列化）要整个换掉
+    Map<String, GroupSymbol> symbols = new LinkedHashMap<>();
 
     Map<String, Object> toJson() {
       Map<String, Object> m = new LinkedHashMap<>();

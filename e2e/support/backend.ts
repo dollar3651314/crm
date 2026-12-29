@@ -106,6 +106,11 @@ export function containerState(service: string): { oomKilled: boolean; restarts:
   return { oomKilled: oom === 'true', restarts: Number(restarts), running: running === 'true' };
 }
 
+/** 重启整套里的一个容器（crm-demo-env#5：测试服换版本时 mt5-sim 会重启，验证它的状态落盘）；同一个容器，日志接着记 */
+export function restartService(service: string): void {
+  execFileSync('docker', ['restart', container(service, true)], { encoding: 'utf8' });
+}
+
 /**
  * web 的 Nginx 有没有把请求体写进临时文件（PR #29 第 2 轮 🟡1）：Nginx 建完临时文件马上删掉文件名、只留打开的句柄，
  * 所以看各进程打开的文件里有没有指向 /var/cache/nginx/client_temp 的（再加上目录里现有的文件）。返回找到的，空 = 没有。

@@ -59,7 +59,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
       // 第 8 批 B8-2：进 mysql 容器 cat binlog 回 binlogdata；SHOW BINARY LOGS 回 binlogs、@@server_uuid 回 uuid；opts.binlogFail 让回放 binlog 那次失败
       `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
-      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
+      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM mt_account ORDER BY login'*) cat "${bin}/simaccounts" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
       `case "$in" in *'restore.sql'*) [ -f "${bin}/mysqlfail" ] && exit 1 ;; esac; exit 0 ;; esac\n` +
       // 第 8 批 B8-2：证件卷（compose run crm-app）：打包回 kyc，解包把标准输入记到 kycin
       `case "$*" in compose*' run '*'-cf - .'*) cat "${bin}/kyc"; exit 0 ;; compose*' run '*'tar -xf'*) cat > "${bin}/kycin"; exit 0 ;; esac\n` +
@@ -89,6 +89,8 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'refused'), opts.refused ?? '2\n');
   // crm-demo-env#4：crm demo-trade 查客户的 MT5 账号（登录号 \t 客户号 \t 有没有上级 IB）
   writeFileSync(join(bin, 'demoaccounts'), opts.demoAccounts ?? '');
+  // crm-demo-env#5：crm sim-restore / demo-seed 前置检查读的 crm 账号镜像（登录号 \t 组 \t 杠杆 \t 余额 \t 信用）；默认没有账号
+  writeFileSync(join(bin, 'simaccounts'), opts.simAccounts ?? '');
   if (opts.appProfiles !== null) writeFileSync(join(bin, 'appenv'), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${opts.appProfiles ?? 'staging,test'}\nTZ=UTC\n`);
   if (opts.noApp) writeFileSync(join(bin, 'noapp'), '');
   if (opts.logs !== undefined) writeFileSync(join(bin, 'logs'), opts.logs);
@@ -1886,7 +1888,8 @@ test('#195 install --production --after-clear：数据卷、测试备份都清�
   assert.ok(!existsSync(join(home, 'LAUNCHED.tmp')));
   assert.match(r.stdout, /已写上线标记/);
   assert.equal(envOf(home).CRM_DEPLOY, 'production', '照常装完');
-  assert.deepEqual(d.calls().split('\n').filter(Boolean), ['volume ls -q', 'volume ls -q']);
+  // crm-mysql、crm-kyc、（#219）测试编排的模拟器状态卷 crm-mt5-sim 各问一次
+  assert.deepEqual(d.calls().split('\n').filter(Boolean), ['volume ls -q', 'volume ls -q', 'volume ls -q']);
   // 不带 --after-clear 的普通重装不写、不删标记
   const r2 = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
   assert.equal(r2.status, 0, r2.stdout);
@@ -1924,6 +1927,7 @@ test('#195 普通 install --production 重装时数据卷都不在、没有上�
 const AFTER_CLEAR_REFUSED = [
   ['数据卷还在', { volumes: 'other-vol\ncrm-mysql\n' }, () => {}, /数据卷 crm-mysql 还在/],
   ['证件卷还在', { volumes: 'crm-kyc\n' }, () => {}, /数据卷 crm-kyc 还在/],
+  ['模拟器状态卷还在（#219：测试服上的 mt5-sim 数据）', { volumes: 'crm-mt5-sim\n' }, () => {}, /数据卷 crm-mt5-sim 还在/],
   ['docker 出错（核不了数据卷，不当成"不在"）', { fail: 'volume ls' }, () => {}, /docker volume ls 出错.*没写上线标记/],
   ['异地还有测试备份', {}, (home) => { const dest = join(home, 'offsite'); mkdirSync(dest); writeFileSync(join(dest, 'crm-binlog-20261201T000000Z.tar.age'), 'x'); writeFileSync(join(home, '.env'), `CRM_DEPLOY=production\nCRM_BACKUP_DEST=${dest}\n`, { mode: 0o600 }); }, /异地 .* 里测试阶段的备份还在/],
   ['测试阶段备份还在', {}, (home) => { mkdirSync(join(home, 'backups')); writeFileSync(join(home, 'backups', 'crm-full-20261201T000000Z.tar.age'), 'x'); }, /测试阶段的备份还在/],
@@ -2023,6 +2027,12 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   assert.equal(JSON.parse(cfgOf(h2).stdout).services['crm-app'].environment.SPRING_PROFILES_ACTIVE, 'prod');
   // 和测试编排共同的部分一样（改一处要两份一起改）
   const base = JSON.parse(cfgOf(homeWithEnv({}), ['compose.yml']).stdout);
+  // crm-demo-env#5：模拟器状态卷 crm-mt5-sim 只在测试编排、只挂给 mt5-sim；生产编排里没有
+  assert.ok(!Object.keys(JSON.parse(cfg.stdout).volumes ?? {}).some((k) => /mt5-sim/.test(k)), '生产编排没有模拟器的卷');
+  assert.ok(!/crm-mt5-sim|MT5_SIM_STATE_DIR/.test(cfg.stdout), '生产编排任何地方没有模拟器的卷和落盘目录');
+  assert.deepEqual(base.services['mt5-sim'].volumes.map((v) => [v.source, v.target]), [['crm-mt5-sim', '/data']]);
+  assert.equal(base.services['mt5-sim'].environment.MT5_SIM_STATE_DIR, '/data');
+  assert.equal(base.volumes['crm-mt5-sim'].name, 'crm-mt5-sim');
   for (const s of ['redis', 'web']) assert.deepEqual({ ...svcs[s], mem_limit: 0, memswap_limit: 0, image: 0 }, { ...base.services[s], mem_limit: 0, memswap_limit: 0, image: 0 }, s);
   assert.equal(svcs.mysql.image, base.services.mysql.image);
   // 数据库账号：生产多两个账号，别的一字不差——只读的备份账号 crm_backup（第 8 批 B8-2：带 binlog 位置的全量、切 binlog；#166 复审 🔴1 收窄，写不了库）、
@@ -4085,6 +4095,8 @@ function demoFake(opts = {}) {
     customerPassword: 'cust-pw-aaaa-aaaa', customers: [{ email: 'anan@demo.example.test', name: 'Anan Wongsakul', customerNo: 'C11Z7T0BQ488', state: '已认证' }],
     summary: { customers: 24, kycApproved: 15, kycPending: 3, kycRejected: 2, mt5Accounts: 15, deposits: 15, trades: 45, withdrawalsPaid: 2, withdrawalsPending: 1, ibs: 2 },
   } }));
+  writeFileSync(join(dir, 'missing'), opts.missing ?? http(200, { retcode: '0 Done', answer: { missing: [] } }));
+  writeFileSync(join(dir, 'restore'), opts.restore ?? http(200, { retcode: '0 Done', answer: { added: [], skipped: [] } }));
   const fake = join(dir, 'fake.sh');
   writeFileSync(fake, [
     `ops_call() { printf '%s\\t%s\\n' "$1" "$2" >> '${dir}/ops'; case "$1" in /internal/ops/demo-admin) cat '${dir}/demo-admin' ;; *) printf 'HTTP/1.1 200 \\r\\n\\r\\n{"ok":true}' ;; esac; }`,
@@ -4092,6 +4104,8 @@ function demoFake(opts = {}) {
     `  'POST /sim/demo/seed') cat '${dir}/seed' ;;`,
     `  'GET /sim/demo/seed') n=$(( $(cat '${dir}/n' 2>/dev/null || echo 0) + 1 )); echo "$n" > '${dir}/n'; if [ -f '${dir}'/status.$n ]; then cat '${dir}'/status.$n; else cat "$(ls '${dir}'/status.* | sort -t. -k2 -n | tail -1)"; fi ;;`,
     `  'POST /sim/demo/result') cat '${dir}/result' ;;`,
+    `  'POST /sim/demo/missing') cat '${dir}/missing' ;;`,
+    `  'POST /sim/demo/restore-accounts') cat '${dir}/restore' ;;`,
     `esac; }`,
     '',
   ].join('\n'));
@@ -4372,6 +4386,117 @@ test('crm-demo-env#4 crm demo-trade：生产机一律拒绝（三处任一像生
     assert.equal(accountSql(d).length, 0, `${why}：不查库`);
     assert.ok(!/_ POST \/sim\//.test(d.calls()), `${why}：不进 mt5-sim`);
   }
+});
+
+// ---- crm-demo-env#5：crm sim-restore（按 crm 镜像补回模拟器丢的账号）、demo-seed 灌前先查模拟器账号齐不齐 ----
+const MIRROR = '8000007\treal\\standard\t200\t3086.50\t0.00\n8000008\treal\\standard\t500\t101.00\t10.00\n8000009\treal\\standard\t100\t50.00\t0.00\n8000010\t-\t-\t0.00\t0.00\n';
+const missingOf = (...logins) => http(200, { retcode: '0 Done', answer: { missing: logins } });
+
+test('crm-demo-env#5 crm sim-restore：只读查 crm 镜像 → 问模拟器缺哪些 → 不带 --confirm 只列出、退出 2；--confirm 只补缺的（新旧混着时已在的不动）；组不明的单列、退出 1；齐了 → ✓；不打印密码', () => {
+  // 新旧混着：8000009 是丢数据后新开的（模拟器里有），8000007、8000008、8000010 没有；8000010 组不明补不了
+  let d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+  let df = demoFake({ missing: missingOf(8000007, 8000008, 8000010) });
+  let r = demoRun(['sim-restore'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /模拟器里少了 crm 有的 3 个 MT5 账号（crm 一共 4 个/);
+  assert.match(r.stdout, /8000007 {2}组 real\\standard {2}杠杆 1:200 {2}余额 3086\.50 {2}信用 0\.00/);
+  assert.match(r.stdout, /补不了（crm 镜像里组或杠杆不明.*）：8000010/);
+  assert.match(r.stdout, /确认就加 --confirm/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing'], '不带 --confirm 不补');
+  assert.deepEqual(JSON.parse(df.sim.calls()[0].split('\t')[1]), { logins: [8000007, 8000008, 8000009, 8000010] });
+  assert.ok(d.mysqlIn().some((q) => /^SELECT login, .* FROM mt_account ORDER BY login;$/.test(q)), '只读 SELECT');
+
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+  df = demoFake({ missing: missingOf(8000007, 8000008, 8000010), restore: http(200, { retcode: '0 Done', answer: { added: [8000007, 8000008], skipped: [] } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, '有补不了的 → 退出 1（能补的照补）：' + r.stdout);
+  assert.match(r.stdout, /✓ 已补回 2 个账号：8000007 8000008/);
+  const calls = df.sim.calls();
+  assert.deepEqual(calls.map((l) => l.split('\t')[0]), ['POST /sim/demo/missing', 'POST /sim/demo/restore-accounts']);
+  assert.deepEqual(JSON.parse(calls[1].split('\t')[1]).accounts, [
+    { login: 8000007, group: 'real\\standard', leverage: 200, balance: '3086.50', credit: '0.00', name: 'restored' },
+    { login: 8000008, group: 'real\\standard', leverage: 500, balance: '101.00', credit: '10.00', name: 'restored' },
+  ], '只补缺的、按 crm 镜像；已在的 8000009 不发');
+  assert.doesNotMatch(r.stdout, /密码：/);
+
+  // 都能补、模拟器回报这期间有人先开了（skipped）→ 退出 0
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR.split('\n').slice(0, 2).join('\n') + '\n' });
+  df = demoFake({ missing: missingOf(8000007, 8000008), restore: http(200, { retcode: '0 Done', answer: { added: [8000007], skipped: [8000008] } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /这期间模拟器里已经有了、没动：8000008/);
+
+  // 齐的 / crm 没账号 → 不补；模拟器拒 → 退出 1
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+  df = demoFake();
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✓ 模拟器里账号是齐的（crm 有 4 个 MT5 账号/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing']);
+  d = fakeDocker('', resolved(), { simAccounts: '' });
+  df = demoFake();
+  r = demoRun(['sim-restore'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /crm 里还没有 MT5 账号，不用补/);
+  assert.deepEqual(df.sim.calls(), [], '没账号不问模拟器');
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+  df = demoFake({ missing: missingOf(8000007), restore: http(400, { retcode: '3 Invalid parameters', message: '账号 8000007 的组 / 杠杆 / 余额不对' }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 没有补（模拟器回 400）：账号 8000007 的组/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing', 'POST /sim/demo/restore-accounts'], '模拟器拒了不重试');
+  assert.equal(d.calls().match(/exec -T mysql/g)?.length, 1, '只查了一次库（只读）');
+});
+
+test('crm-demo-env#5 crm sim-restore 拒绝：生产机（四种判定）记"拒绝·服务器命令"、不查库不进模拟器；参数不对 → 2；非 root → 2', () => {
+  const launched = demoHome();
+  writeFileSync(join(launched, 'LAUNCHED'), '2026-12-25 Amos\n');
+  for (const [why, home, d] of [
+    ['CRM_DEPLOY=production', demoHome({ CRM_DEPLOY: 'production' }), fakeDocker('', resolved(), { simAccounts: MIRROR })],
+    ['有上线标记', launched, fakeDocker('', resolved(), { simAccounts: MIRROR })],
+    ['在跑的 crm-app 是 prod', demoHome(), fakeDocker('', resolved(), { appProfiles: 'prod', simAccounts: MIRROR })],
+    ['compose 解析出 prod', demoHome(), fakeDocker('', PROD, { simAccounts: MIRROR })],
+  ]) {
+    const df = demoFake({ missing: missingOf(8000007) });
+    const r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: home } });
+    assert.equal(r.status, 1, `${why}：${r.stdout}`);
+    assert.match(r.stdout, /拒绝：生产机不能用 crm sim-restore/, why);
+    assert.deepEqual(df.ops.calls().map((l) => l.split('\t')[0]), ['/internal/ops/refused'], why);
+    assert.deepEqual(df.sim.calls(), [], `${why}：不进模拟器`);
+    assert.ok(!d.mysqlIn().some((q) => /FROM mt_account/.test(q)), `${why}：不查库`);
+  }
+  for (const args of [['sim-restore', '--yes'], ['sim-restore', '--confirm', 'x'], ['sim-restore', 'now']]) {
+    const d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+    const r = demoRun(args, d, demoFake(), { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, 2, `${args.join(' ')}：${r.stdout}`);
+    assert.equal(d.calls(), '', '不碰容器');
+  }
+  const d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+  const df = demoFake();
+  const r = demoRun(['sim-restore'], d, df, { env: { CRM_HOME: demoHome() }, fakeSys: sys({ ruid: 1000 }) });
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /要用 root 运行/);
+  assert.equal(d.calls(), '', '不碰容器');
+  assert.deepEqual(df.sim.calls(), []);
+});
+
+test('crm-demo-env#5 crm demo-seed（含 --resume）：灌之前先查模拟器里的账号齐不齐，不齐 → 停下、提示先 crm sim-restore、退出 1，不要演示管理员令牌、不开始灌', () => {
+  for (const args of [['demo-seed', '--operator', 'Amos', '--confirm'], ['demo-seed', '--operator', 'Amos', '--resume', '--confirm']]) {
+    const d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+    const df = demoFake({ missing: missingOf(8000007, 8000008) });
+    const r = demoRun(args, d, df, { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /✗ 没有灌：MT5 模拟器里少了 crm 有的 2 个账号（8000007 8000008；/);
+    assert.match(r.stdout, /先补回来再灌：sudo crm sim-restore/);
+    assert.deepEqual(df.ops.calls(), [], '不要令牌（演示管理员不重置）');
+    assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing'], '不开始灌');
+  }
+  // 齐的 → 照常灌（先问一次缺哪些，再要令牌、开始灌）
+  const d = fakeDocker('', resolved(), { simAccounts: MIRROR });
+  const df = demoFake();
+  const r = demoRun(['demo-seed', '--operator', 'Amos', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]).slice(0, 2), ['POST /sim/demo/missing', 'POST /sim/demo/seed']);
 });
 
 test('crm-demo-env#1 crm sim-mails：打出最近 5 封的标题和验证码；邮箱格式不对（含 & ? / 空格）→ 2、不碰容器；生产机拒绝', () => {

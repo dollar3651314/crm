@@ -87,6 +87,27 @@ public class SmtpMock {
 
   public synchronized void clear() {
     mails.clear();
+    mod++;
+  }
+
+  // 落盘（crm-demo-env#5，SimStore）：测试服换版本重启后假邮箱里的信还在
+  record State(long seq, List<Mail> mails) {}
+
+  private long mod;
+
+  synchronized long mod() {
+    return mod;
+  }
+
+  synchronized State snapshot() {
+    return new State(seq.get(), new ArrayList<>(mails));
+  }
+
+  synchronized void restore(State s) {
+    if (s.mails() == null) throw new IllegalStateException("假邮箱缺少 mails");
+    mails.clear();
+    mails.addAll(s.mails());
+    seq.set(s.seq());
   }
 
   private synchronized void add(String from, List<String> to, String raw) {
@@ -101,6 +122,7 @@ public class SmtpMock {
     };
     mails.addLast(new Mail(seq.incrementAndGet(), from, List.copyOf(to), word(headers.getOrDefault("subject", "")), text, raw));
     while (mails.size() > MAX) mails.removeFirst();
+    mod++;
   }
 
   private void acceptLoop() {

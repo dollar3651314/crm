@@ -87,6 +87,43 @@ public class DemoSeedController {
     }
   }
 
+  /**
+   * 这些登录号里模拟器没有的（crm-demo-env#5，{@code crm demo-seed} 开始前、{@code crm sim-restore} 先看）：{logins: [..]} → {missing: [..]}
+   */
+  @PostMapping("/missing")
+  public ResponseEntity<Map<String, Object>> missing(@RequestBody Map<String, Object> b) {
+    try {
+      java.util.List<Long> logins = ((java.util.List<?>) b.get("logins")).stream().map(x -> Long.parseLong(String.valueOf(x))).toList();
+      return ResponseEntity.ok(WebApiController.ok(Map.of("missing", sim.missingLogins(logins))));
+    } catch (RuntimeException e) {
+      return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "logins 要是登录号数组"));
+    }
+  }
+
+  /**
+   * 按 crm 的镜像补回模拟器里没有的账号（crm-demo-env#5，{@code crm sim-restore}）：{accounts: [{login, group, leverage, balance, credit, name}]}
+   * → {added, skipped}；已在模拟器里的不动。参数不对 400、一个都不补
+   */
+  @PostMapping("/restore-accounts")
+  public ResponseEntity<Map<String, Object>> restoreAccounts(@RequestBody Map<String, Object> b) {
+    java.util.List<Mt5Sim.AccountSpec> specs = new java.util.ArrayList<>();
+    try {
+      for (Object o : (java.util.List<?>) b.get("accounts")) {
+        Map<?, ?> a = (Map<?, ?>) o;
+        specs.add(new Mt5Sim.AccountSpec(Long.parseLong(String.valueOf(a.get("login"))), String.valueOf(a.get("group")),
+            Integer.parseInt(String.valueOf(a.get("leverage"))), Double.parseDouble(String.valueOf(a.get("balance"))),
+            Double.parseDouble(String.valueOf(a.get("credit"))), a.get("name") == null ? "" : String.valueOf(a.get("name"))));
+      }
+    } catch (RuntimeException e) {
+      return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "accounts 要是 [{login, group, leverage, balance, credit, name}]"));
+    }
+    try {
+      return ResponseEntity.ok(WebApiController.ok(sim.restoreAccounts(specs)));
+    } catch (Mt5Error e) {
+      return ResponseEntity.badRequest().body(Map.of("retcode", e.retcode(), "message", e.getMessage()));
+    }
+  }
+
   private static String str(Map<String, Object> b, String k) {
     Object v = b == null ? null : b.get(k);
     return v == null ? null : v.toString();
