@@ -51,10 +51,18 @@ class AlertRecipientRepo {
     return jdbc.queryForList("SELECT DISTINCT a.category FROM alert_recipient a", String.class);
   }
 
+  /**
+   * 锁一类的那一句：FORCE INDEX 钉死走 idx_alert_recipient_cat (category, id)（crm-flaky-alert#1）。不钉的话优化器按统计信息在
+   * uk_alert_recipient（覆盖索引 + filesort，小表时）和 idx_alert_recipient_cat（一类行多时）之间换；统计信息在两个并发事务之间刚好重算，
+   * 两个删除就各走一条索引：先拿到主键行的那个删除要给另一条索引上的记录打删除标记，那条记录被对方锁着，对方又在等主键行 → 死锁，
+   * 被选中回滚的那个回 409 STATE_CHANGED 而不是 LAST_ONE（本机按线程指定不同索引 20 轮复现 11 次；钉死后两个事务锁的顺序一样，只排队不死锁）。
+   */
+  static final String LOCK_CATEGORY_SQL = "SELECT a.id, a.email FROM alert_recipient a FORCE INDEX (idx_alert_recipient_cat) WHERE a.category = ?"
+      + " ORDER BY a.id FOR UPDATE OF a";
+
   /** 锁住一类的全部行（按 id 排）：并发删到最后一个时排队，后到的看到锁住时的行数（AC-08-56）；添加时取"改之前的收件人"（PR #26 联合审查 🟡4）。不能用普通 SELECT / COUNT(*)（读的是事务快照） */
   List<Locked> lockCategory(String category) {
-    return jdbc.query("SELECT a.id, a.email FROM alert_recipient a WHERE a.category = ? ORDER BY a.id FOR UPDATE OF a",
-        (rs, i) -> new Locked(rs.getLong("id"), rs.getString("email")), category);
+    return jdbc.query(LOCK_CATEGORY_SQL, (rs, i) -> new Locked(rs.getLong("id"), rs.getString("email")), category);
   }
 
   /** 锁住一行（重发测试邮件：同一行同时点两次只发一封） */
