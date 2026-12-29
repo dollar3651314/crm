@@ -61,6 +61,8 @@ test('AC-36-04 改登录密码主流程（真界面，经 Nginx）：我的 › 
   await expect(dlg).toContainText(email);
   await expectNoLayoutProblems(page, '改登录密码弹窗 390');
   const seen = await codeCount(email);
+  // 同一邮箱刚发过注册码：门户发码"同一邮箱 60 秒 1 次"（R-01-06），第二次发码前再清一次限次（项目索引问题索引 B7-7 #146 那行，第 2 次）
+  resetRateLimits();
   await dlg.getByTestId('pwd-send').click();
   await expect(dlg.getByTestId('pwd-sent')).toBeVisible();
   await dlg.getByLabel('验证码').fill(await codeAfter(email, seen));
