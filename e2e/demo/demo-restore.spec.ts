@@ -1,6 +1,6 @@
 import { expect, test } from '../support/fixtures';
 import { sql, wipeSimState } from '../support/backend';
-import { crm, crmStatus, customer } from './demo-support';
+import { crm, crmStatus, crmStatusCi, customer } from './demo-support';
 
 // mt5-sim 数据卷丢了以后补回来（crm-demo-env-review#4 🔴1，也补上 🟡2 说的"sim-restore 真机路径没有 e2e"）：
 // 测试服 2026-12-29 08:46 丢过一次数据，模拟器从成交号 1 重新数；只补账号不接成交号的话，新成交会重用 crm deal_copy 里已有的号，
@@ -24,8 +24,8 @@ test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade �
   const plan = crmStatus('sim-restore');
   expect(plan.stdout).toContain(`模拟器里少了 crm 有的 ${accountsInCrm} 个 MT5 账号`);
   expect(plan.stdout).toMatch(/模拟器的成交号从头数了（crm 已经见过的最大成交号 \/ 持仓号是 \d+）/);
-  // demo-seed 灌之前也拦住（不要演示管理员令牌、不开始灌）
-  const seed = crmStatus('demo-seed', '--operator', 'CI', '--confirm');
+  // demo-seed 灌之前也拦住（不要演示管理员令牌、不开始灌）；执行人核对按 CI 放行，同 scripts/demo-seed-ci.sh
+  const seed = crmStatusCi('demo-seed', '--operator', 'CI', '--confirm');
   expect(seed.status, seed.stdout).toBe(1);
   expect(seed.stdout).toContain('✗ 没有灌：MT5 模拟器里少了 crm 有的');
   expect(seed.stdout).not.toContain('✓');

@@ -62,6 +62,17 @@ export function crmStatus(...args: string[]): { status: number | null; stdout: s
   return { status: r.status, stdout: r.stdout };
 }
 
+/**
+ * 同 crmStatus，但执行人核对按 CI 放行（和 scripts/demo-seed-ci.sh 同一个写法：CI 的虚拟机没有登录会话，`identify` 取不到登录身份、
+ * SUDO_USER=runner 对不上会被拒；真核对见 deploy/crm.test.mjs）。只给要 --operator 的命令（demo-seed）用
+ */
+export function crmStatusCi(...args: string[]): { status: number | null; stdout: string } {
+  const r = spawnSync('sudo', ['-n', 'bash', '-c',
+    'source "$1"; CRM_HOME="$2"; check_operator() { identify; say "（CI：执行人核对放行，登录身份 $id_path；真核对见 deploy/crm.test.mjs）"; }; shift 2; main "$@"',
+    '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout };
+}
+
 /** 用打印出来的演示管理员登录后台（密码 + 2FA）。同一个 30 秒里用过的码 crm 拒绝重放：先等到下一个 30 秒再取 */
 export async function adminLogin(page: Page) {
   await page.goto('/admin/login');
