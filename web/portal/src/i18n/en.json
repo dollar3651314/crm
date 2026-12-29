@@ -336,6 +336,7 @@
   },
   "acc": {
     "title": "MT5 trading accounts",
+    "unsynced": "Not synced / unavailable",
     "sub": "Open accounts, change leverage and MT5 passwords. Up to {{limit}} live accounts.",
     "needKyc": "Verify before opening an account",
     "needKycDesc": "Usually reviewed within 24 hours. We will email you.",
