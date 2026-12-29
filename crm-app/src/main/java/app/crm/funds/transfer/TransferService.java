@@ -620,7 +620,10 @@ public class TransferService {
 
   /** 门户划转记录：只看自己的，最近的在前；不返回单号 / 自增 id。 */
   public List<Map<String, Object>> history(long customerId) {
-    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT')"
+    // crm-transfer-child-manual#1：互转第二段财务标失败、钱还冻着等日对账时父单是"处理中"，带 checking=true 给门户一句说明（只在为真时给）
+    return jdbc.query("SELECT " + COLS + ", (f.type = 'TRANSFER_PARENT' AND f.status = 'PROCESSING' AND EXISTS (SELECT 1 FROM fund_tx c WHERE c.parent_tx_id = f.id"
+        + " AND c.type = 'TRANSFER_CHILD' AND c.leg = 2 AND c.status = 'FAILED' AND c.unfrozen_at_utc IS NULL)) AS checking"
+        + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT')"
         + " ORDER BY f.created_at DESC, f.id DESC LIMIT 50", (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("type", rs.getString("type"));
@@ -630,6 +633,7 @@ public class TransferService {
           m.put("amount", rs.getBigDecimal("amount"));
           m.put("createdAt", rs.getObject("created_at", LocalDateTime.class));
           m.put("updatedAt", rs.getObject("updated_at", LocalDateTime.class));
+          if (rs.getBoolean("checking")) m.put("checking", true);
           return m;
         }, customerId);
   }
@@ -735,11 +739,20 @@ public class TransferService {
     return Map.of("id", id, "status", failed.status().name());
   }
 
-  /** 互转子单的人工处理还没开放：不许走 B3-5 的标完成 / 标失败，避免多记钱或卡住父单。 */
+  /**
+   * 这里只处理钱包 ↔ MT5 单：互转子单走 {@link AccountTransferService#markDone} / {@link AccountTransferService#markFailed}
+   * （crm-transfer-child-manual#1，后台接口按 {@link #isTransferChild} 分过去），父单不能人工改（6.3）。误调到这里 409、什么都不动。
+   */
   private static void requireManualTransferSupported(FundTx f) {
     if (f.type() != FundTxType.WALLET_TO_MT5 && f.type() != FundTxType.MT5_TO_WALLET) {
-      throw new BizException(409, "NOT_SUPPORTED", "互转子单的人工处理还没开放");
+      throw new BizException(409, "NOT_SUPPORTED", f.type() == FundTxType.TRANSFER_CHILD ? "互转子单请按互转子单处理" : "父单状态由两张子单决定，不能人工改");
     }
+  }
+
+  /** 后台标完成 / 标失败分流用：这张单是不是互转子单（普通读，类型建单后不变；不存在为 false，交给原路径回 404） */
+  public boolean isTransferChild(long id) {
+    List<String> t = jdbc.queryForList("SELECT type FROM fund_tx WHERE id=?", String.class, id);
+    return !t.isEmpty() && FundTxType.TRANSFER_CHILD.name().equals(t.get(0));
   }
 
   void checkVisible(AdminContext ctx, long id, String api) {
@@ -757,7 +770,7 @@ public class TransferService {
     throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
   }
 
-  private static String requireReason(String reason) {
+  static String requireReason(String reason) {
     if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填写原因");
     if (reason.length() > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 字");
     return reason.strip();

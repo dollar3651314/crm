@@ -596,7 +596,8 @@ function Funds({ canView }: { canView: boolean }) {
     { title: '', key: 'act', render: (_: unknown, r: Row) => (
       <span>
         <Button size="small" type="link" onClick={() => void open(r)}>{t('funds.detail')}</Button>
-        {can(me, 'ZJ-04') && r.status === 'MANUAL' && (r.type === 'WALLET_TO_MT5' || r.type === 'MT5_TO_WALLET') && (
+        {/* crm-transfer-child-manual#1：互转子单待人工也能标（父单按两段结果推进）；父单不能人工改 */}
+        {can(me, 'ZJ-04') && r.status === 'MANUAL' && (r.type === 'WALLET_TO_MT5' || r.type === 'MT5_TO_WALLET' || r.type === 'TRANSFER_CHILD') && (
           <>
             <Button size="small" type="link" onClick={() => setMark({ row: r, done: true })}>{t('funds.markDone')}</Button>
             <Button size="small" type="link" danger onClick={() => setMark({ row: r, done: false })}>{t('funds.markFailed')}</Button>

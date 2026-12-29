@@ -1677,7 +1677,7 @@
     "markFailed": "Mark failed",
     "confirm": "Confirm",
     "warnDone": "Marking done settles the transfer and writes a high-risk audit entry.",
-    "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount stays frozen.",
+    "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount (including leg 2 of an account transfer) stays frozen until the daily reconciliation confirms MT5 has no such deal.",
     "total": "{{n}} records",
     "more": "Load more",
     "txNo": "No.",
