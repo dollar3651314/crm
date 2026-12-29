@@ -2264,6 +2264,7 @@
       "AMOUNT_MISMATCH": "Amount mismatch",
       "DEAL_MISSING": "Deal deleted (commission paid)",
       "VOLUME_MISMATCH": "Volume changed (commission paid)",
+      "DEAL_CONFLICT": "Same deal number, different content (not stored, no commission)",
       "UNKNOWN_LOGIN": "Unknown MT5 login",
       "TOPUP_MISSING": "In TopUP, missing in CRM",
       "TOPUP_REVERSED": "TopUP reversal",

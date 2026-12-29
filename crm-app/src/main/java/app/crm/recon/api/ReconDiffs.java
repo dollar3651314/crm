@@ -53,6 +53,12 @@ public interface ReconDiffs {
   String VOLUME_MISMATCH = "VOLUME_MISMATCH";
   /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
   String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
+  /**
+   * 同一 deal 号内容不同（crm-deal-conflict#1；拉成交时写，不等日对账）：MT5 这次给的 deal 和 crm 副本的登录号、时间、类型、成交量有不同。
+   * 副本不改、这次的不入库不算佣。ref_no = deal 号，server_day = 副本那笔的服务器日，login / crm_volume_raw = 副本的，party_volume_raw = 这次的，
+   * detail 写两边的内容；不涉及钱，核实后标已处理。
+   */
+  String DEAL_CONFLICT = "DEAL_CONFLICT";
 
   // ---- 恢复点之后的孤儿差异（第 7 批 B7-5，R-43-08；server_day = 对方记录时刻的服务器日；对方有、库里没有对应单子）
   /** TopUP 付款库里没有（财务导入 TopUP 后台导出的付款清单比出来；处理中、审核中的也算）：ref_no = TopUP 提现号，crm_amount = 付款金额（多拿的钱） */

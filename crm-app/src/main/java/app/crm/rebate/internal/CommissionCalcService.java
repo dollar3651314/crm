@@ -90,10 +90,13 @@ class CommissionCalcService implements CommissionCalcOps {
   private final ObjectProvider<AfterDealHook> hooks;
   private final String groupMask;
   private final MtAlerts alerts;
+  private final app.crm.recon.api.ReconDiffs reconDiffs;
 
   CommissionCalcService(JdbcTemplate jdbc, PlatformTransactionManager txm, MtGatewayClient gateway, EffectiveTime effective, ClockHealth health, JobLease lease,
-      PerfEvents perf, ObjectProvider<AfterDealHook> hooks, @Value("${crm.rebate.deal-group-mask:*}") String groupMask, MtAlerts alerts) {
+      PerfEvents perf, ObjectProvider<AfterDealHook> hooks, @Value("${crm.rebate.deal-group-mask:*}") String groupMask, MtAlerts alerts,
+      app.crm.recon.api.ReconDiffs reconDiffs) {
     this.alerts = alerts;
+    this.reconDiffs = reconDiffs;
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
     this.gateway = gateway;
@@ -307,8 +310,12 @@ class CommissionCalcService implements CommissionCalcOps {
    * （驱动按"找到的行数"回 1，所以不能靠它的返回值判新不新）。
    */
   private int insertDeal(JsonNode d, Map<String, String> symbolGroups, Instant seenAfter, List<DstHour> hours, Instant reading) {
-    Integer seen = jdbc.queryForObject("SELECT COUNT(*) FROM deal_copy WHERE deal = ?", Integer.class, d.path("Deal").asLong());
-    if (seen != null && seen > 0) return 0;
+    // 已有这个 deal 号：内容相同是重叠窗口的正常重复，跳过；内容不同（crm-deal-conflict#1）也不入库、不算佣，记差异 + 高级提醒
+    List<Map<String, Object>> had = jdbc.queryForList(COPY_OF, d.path("Deal").asLong());
+    if (!had.isEmpty()) {
+      conflict(d, had.get(0));
+      return 0;
+    }
     String symbol = d.path("Symbol").asString("");
     String symbolGroup = symbolGroups.computeIfAbsent(symbol, this::symbolGroup);
     LocalDateTime wall = ServerTime.fromMt5Seconds(d.path("Time").asLong());
@@ -330,8 +337,81 @@ class CommissionCalcService implements CommissionCalcOps {
       balanceAlert(d, deal, wall);
       return 1;
     } catch (DuplicateKeyException e) {
+      // 并发：别的事务刚插了同一个 deal 号（上面读的时候还没有）→ 按提交了的那份比
+      List<Map<String, Object>> now = jdbc.queryForList(COPY_OF, deal);
+      if (!now.isEmpty()) conflict(d, now.get(0));
       return 0;
     }
+  }
+
+  /** 副本里拿来比对的列（crm-deal-conflict#1） */
+  private static final String COPY_OF = "SELECT login, action, volume_raw, time_server, server_day FROM deal_copy WHERE deal = ?";
+  /** "同一 deal 号内容不同"提醒的种类（mt_alert.category） */
+  static final String ALERT_DEAL_CONFLICT = "DEAL_CONFLICT";
+
+  /** 这次拉到的和副本里的哪几项不同（登录号、时间、类型、成交量；crm-deal-conflict#1 定的四项）；相同回空串 */
+  static String differs(long login, LocalDateTime wall, int action, long volume, long copyLogin, LocalDateTime copyWall, int copyAction, long copyVolume) {
+    List<String> out = new ArrayList<>();
+    if (login != copyLogin) out.add("登录号");
+    if (!wall.withNano(0).equals(copyWall.withNano(0))) out.add("时间");
+    if (action != copyAction) out.add("类型");
+    if (volume != copyVolume) out.add("成交量");
+    return String.join("、", out);
+  }
+
+  /**
+   * 同一 deal 号内容不同（crm-deal-conflict#1）：副本不改（只增表），这次的不入库、不算佣；记一条对账差异 {@code DEAL_CONFLICT}
+   * （关联号 = deal 号、服务器日 = 副本那笔的，唯一键挡重复：重叠窗口、整天补拉再见到只加次数），差异是新的才发一条高级提醒，同一 deal 号只一条。
+   * 写不上只记日志，不挡拉取（同 {@link #balanceAlert}）。
+   */
+  private void conflict(JsonNode d, Map<String, Object> copy) {
+    long deal = d.path("Deal").asLong();
+    long login = d.path("Login").asLong();
+    LocalDateTime wall = ServerTime.fromMt5Seconds(d.path("Time").asLong());
+    int action = d.path("Action").asInt();
+    long volume = d.path("Volume").asLong();
+    long copyLogin = ((Number) copy.get("login")).longValue();
+    LocalDateTime copyWall = toWall(copy.get("time_server"));
+    int copyAction = ((Number) copy.get("action")).intValue();
+    long copyVolume = ((Number) copy.get("volume_raw")).longValue();
+    String diff = differs(login, wall, action, volume, copyLogin, copyWall, copyAction, copyVolume);
+    if (diff.isEmpty()) return;
+    String crmSide = "登录号 " + copyLogin + "、MT5 时间 " + copyWall + "、类型 " + copyAction + "、成交量 " + copyVolume;
+    String mt5Side = "登录号 " + login + "、MT5 时间 " + wall + "、类型 " + action + "、成交量 " + volume;
+    try {
+      boolean fresh = reconDiffs.recordWithoutCustomer(new app.crm.recon.api.ReconDiffs.NewDiff(toDay(copy.get("server_day")), app.crm.recon.api.ReconDiffs.PARTY_MT5,
+          app.crm.recon.api.ReconDiffs.DEAL_CONFLICT, String.valueOf(deal), null, null, null, null, null,
+          "同一 deal 号内容不同（" + diff + "）。crm 副本（已入库、已按它算佣）：" + crmSide + "；MT5 这次给的（没入库、没算佣）：" + mt5Side,
+          copyLogin, copyVolume, volume));
+      if (!fresh) return;
+      alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_DEAL_CONFLICT, "DEALCONF:" + deal, "同一 deal 号内容不同：" + deal,
+          "Same deal number with different content: " + deal,
+          "拉成交时 MT5 给的 deal " + deal + " 和 crm 已入库的那笔内容不同（" + diff + "）。crm 副本：" + crmSide + "；MT5 这次：" + mt5Side
+              + "。crm 没有入库这次的、也没有重新算佣（佣金仍按副本那笔）。常见原因：MT5 服务器换了或重置后成交号从头数、模拟器清空后重新造了成交。"
+              + "请到后台对账差异页核对，确认后标已处理。",
+          "The deal " + deal + " MT5 returned differs from the one crm already stored (" + diffEn(diff) + "). crm copy: login " + copyLogin + ", MT5 time "
+              + copyWall + ", action " + copyAction + ", volume " + copyVolume + "; MT5 now: login " + login + ", MT5 time " + wall + ", action " + action
+              + ", volume " + volume + ". crm did not store the new one or recalculate commission (it stays based on the stored copy). Usual causes: the MT5"
+              + " server was replaced or reset and deal numbers restarted, or the simulator was wiped and new deals were made. Check it on the reconciliation"
+              + " differences page and mark it handled."),
+          java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
+    } catch (RuntimeException e) {
+      log.error("成交 {}：同一 deal 号内容不同，差异或提醒没写上", deal, e);
+    }
+  }
+
+  private static String diffEn(String zh) {
+    return zh.replace("登录号", "login").replace("时间", "time").replace("类型", "action").replace("成交量", "volume").replace("、", ", ");
+  }
+
+  private static LocalDateTime toWall(Object v) {
+    if (v instanceof java.sql.Timestamp t) return t.toLocalDateTime();
+    return (LocalDateTime) v;
+  }
+
+  private static java.time.LocalDate toDay(Object v) {
+    if (v instanceof Date dd) return dd.toLocalDate();
+    return (java.time.LocalDate) v;
   }
 
   /** MT5 deal 的 Action 里"改余额"的几种：余额 2、信用（赠金）3、奖金 6（MQL5 ENUM_DEAL_TYPE）；crm 自己只写余额、备注 CRM#单号（4.2） */

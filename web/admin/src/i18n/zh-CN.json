@@ -2264,6 +2264,7 @@
       "AMOUNT_MISMATCH": "金额不一致",
       "DEAL_MISSING": "成交被删（已算佣金）",
       "VOLUME_MISMATCH": "成交量变了（已算佣金）",
+      "DEAL_CONFLICT": "同一 deal 号内容不同（没入库、没算佣）",
       "UNKNOWN_LOGIN": "不认识的 MT5 账号",
       "TOPUP_MISSING": "TopUP 有、CRM 没有",
       "TOPUP_REVERSED": "TopUP 冲正",

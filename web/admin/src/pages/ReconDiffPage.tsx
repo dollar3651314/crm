@@ -69,7 +69,7 @@ interface Page { items: DiffRow[]; total: number; size: number; next: string | n
 const URL = '/api/admin/recon/diffs';
 const STATUSES = ['OPEN', 'PROCESSING', 'WAITING_ADJUSTMENT', 'WAITING_REVIEW', 'DONE'];
 const PARTIES = ['MT5', 'TOPUP'];
-const TYPES = ['MT5_NON_CRM_BALANCE', 'MT5_MISSING', 'CRM_NOT_DONE', 'AMOUNT_MISMATCH', 'DEAL_MISSING', 'VOLUME_MISMATCH', 'UNKNOWN_LOGIN', 'TOPUP_MISSING', 'TOPUP_REVERSED', 'TOPUP_AMOUNT_MISMATCH', 'PAYOUT_STATUS_MISMATCH', 'PAYOUT_PAID_AFTER_REFUND'];
+const TYPES = ['MT5_NON_CRM_BALANCE', 'MT5_MISSING', 'CRM_NOT_DONE', 'AMOUNT_MISMATCH', 'DEAL_MISSING', 'VOLUME_MISMATCH', 'DEAL_CONFLICT', 'UNKNOWN_LOGIN', 'TOPUP_MISSING', 'TOPUP_REVERSED', 'TOPUP_AMOUNT_MISMATCH', 'PAYOUT_STATUS_MISMATCH', 'PAYOUT_PAID_AFTER_REFUND'];
 /** 从客户主钱包扣回、金额 = 差异上的 CRM 金额的类型（B6-4 冲正、B6-5 出金退回后又付了、B6-6 钱包 → MT5 改判完成）；别的扣回是佣金钱包（B6-3） */
 const MAIN_CLAW = ['TOPUP_REVERSED', 'PAYOUT_PAID_AFTER_REFUND', 'CRM_NOT_DONE'];
 const STAT_KEYS: (keyof Stats)[] = ['diffs', 'open', 'overdue', 'waitOver3d', 'waiting', 'done'];
@@ -286,6 +286,7 @@ export function ReconDiffPage() {
     <div className={`card au-card${r.overdue ? ' row-danger' : ''}`} data-testid="recon-diff-card" key={r.id}>
       <div className="au-card-1"><b>{t(`recon.party.${r.party}`, { defaultValue: r.party })} · {t(`recon.type.${r.type}`, { defaultValue: r.type })}</b>{statusTag(r)}</div>
       <div>{t('recon.refNo')}{t('recon.colon')}{r.refNo}</div>
+      {r.detail && <div className="subtle" data-testid="recon-detail">{r.detail}</div>}
       <div className="subtle">{r.serverDay} · {t('recon.foundAt')}{t('recon.colon')}{at(r.foundAt)}</div>
       {r.customerNo && <div>{t('funds.customer')}{t('recon.colon')}{r.customerNo}{r.customerName ? ` · ${r.customerName}` : ''}</div>}
       <div>{t('recon.crmAmount')}{t('recon.colon')}{money(r.crmAmount)} · {t('recon.partyAmount')}{t('recon.colon')}{money(r.partyAmount)}</div>
@@ -297,7 +298,11 @@ export function ReconDiffPage() {
   const cols = [
     { title: t('recon.foundAt'), key: 'foundAt', width: 150, render: (_: unknown, r: DiffRow) => at(r.foundAt) },
     { title: t('recon.serverDay'), dataIndex: 'serverDay', key: 'serverDay', width: 110 },
-    { title: t('recon.typeLabel'), key: 'type', width: 230, render: (_: unknown, r: DiffRow) => `${t(`recon.party.${r.party}`, { defaultValue: r.party })} · ${t(`recon.type.${r.type}`, { defaultValue: r.type })}` },
+    // crm-deal-conflict#1：差异说明（两边的内容）在类型下面一行，以前列表里看不到
+    { title: t('recon.typeLabel'), key: 'type', width: 230, render: (_: unknown, r: DiffRow) => {
+      const label = `${t(`recon.party.${r.party}`, { defaultValue: r.party })} · ${t(`recon.type.${r.type}`, { defaultValue: r.type })}`;
+      return r.detail ? <><div>{label}</div><div className="subtle" data-testid="recon-detail">{r.detail}</div></> : label;
+    } },
     { title: t('recon.refNo'), dataIndex: 'refNo', key: 'refNo', width: 180 },
     { title: t('funds.customer'), key: 'cust', width: 210, render: (_: unknown, r: DiffRow) => (r.customerNo ? `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` : '—') },
     { title: t('recon.crmAmount'), key: 'crm', width: 110, render: (_: unknown, r: DiffRow) => money(r.crmAmount) },
