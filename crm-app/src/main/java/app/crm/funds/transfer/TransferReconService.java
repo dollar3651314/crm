@@ -146,13 +146,14 @@ class TransferReconService implements TransferRecon {
       log.warn("划转对账：{} 查 MT5 出错，继续冻结，下一天再判：{}", f.txNo(), e.toString());
       return new Judged(f.txNo(), f.customerId(), KEPT, "查 MT5 出错：" + e.getMessage());
     }
-    Map<String, Object> match = null;
-    for (Map<String, Object> d : deals) {
-      if (TransferService.matches(f, d)) {
-        match = d;
-        break;
-      }
+    // crm-fund-dup-detect#1：数全部；同单号两笔及以上 → 不改判完成、不解冻，继续冻结（日对账差异照出，人工处理）
+    SameNoDeals scan = SameNoDeals.of(deals, d -> TransferService.matches(f, d));
+    if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
+      log.warn("划转对账：{} 在 MT5 查到同单号 {} 笔（{}），继续冻结", f.txNo(), scan.balance().size(), scan.describe());
+      return new Judged(f.txNo(), f.customerId(), KEPT, scan.reason());
     }
+    Map<String, Object> match = scan.match();
+    // 以前的口径照旧：查到同单号成交（包括不是余额类的）但没有对得上的 → 继续冻结
     if (match == null && !deals.isEmpty()) {
       log.warn("划转对账：{} 在 MT5 查到 {} 笔同单号成交但金额对不上，继续冻结", f.txNo(), deals.size());
       return new Judged(f.txNo(), f.customerId(), KEPT, "MT5 有同单号成交但金额对不上（" + deals.size() + " 笔）");
