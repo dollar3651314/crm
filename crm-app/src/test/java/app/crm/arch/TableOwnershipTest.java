@@ -66,7 +66,7 @@ class TableOwnershipTest {
       Map.entry("mail_outbox", "notify"), Map.entry("notice_read", "notify"), Map.entry("notify_template", "notify"), Map.entry("staff_notice", "notify"),
       Map.entry("sales_assignment_log", "sales"),
       Map.entry("mt_account", "mtsync"), Map.entry("mt_alert", "mtsync"), Map.entry("mt_change", "mtsync"), Map.entry("mt_group", "mtsync"),
-      Map.entry("mt_symbol", "mtsync"), Map.entry("mt_sync_run", "mtsync"),
+      Map.entry("mt_symbol", "mtsync"), Map.entry("mt_sync_run", "mtsync"), Map.entry("mt_sync_baseline", "mtsync"),
       Map.entry("mt_account_type", "tradeacct"), Map.entry("mt_leverage_order", "tradeacct"), Map.entry("mt_login_pool", "tradeacct"), Map.entry("mt_open_order", "tradeacct"),
       Map.entry("sys_param", "common"),
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"),
