@@ -81,7 +81,15 @@ class CommissionEdgesTest extends CommissionCalcContractSupport {
 
     @Override
     public synchronized List<Account> accounts() {
-      return List.copyOf(accounts);
+      // crm-mt5-sync-guard#1：MT5 给的是全部账号——用例放进来的以外，库里现有的照原样给（不变），否则别的类留下的账号会被当成"MT5 里找不到"
+      List<Account> out = new ArrayList<>(accounts);
+      java.util.Set<Long> mine = new java.util.HashSet<>();
+      for (Account a : accounts) mine.add(a.login());
+      jdbc.query("SELECT login, group_name, leverage, balance, credit, opened_at FROM mt_account", rs -> {
+        if (!mine.contains(rs.getLong(1))) out.add(new Account(rs.getLong(1), rs.getString(2), rs.getObject(3, Integer.class), rs.getBigDecimal(4),
+            rs.getBigDecimal(5), rs.getObject(6, LocalDateTime.class)));
+      });
+      return out;
     }
 
     synchronized void put(long login, String group) {

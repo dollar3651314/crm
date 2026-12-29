@@ -6,6 +6,7 @@ import { ApiError, api, errorText } from '../api';
 import {
   OPEN_IN_PROGRESS,
   atLimit,
+  limitOf,
   money,
   mt5PasswordProblem,
   needsMarginConfirm,
@@ -22,7 +23,7 @@ import {
   type OpenOrder,
   type OpenResult,
 } from '../accounts';
-import { LEVERAGE_MAX, LEVERAGE_MIN, MT5_ACCOUNT_LIMIT, MT5_PASSWORD_MAX, MT5_PASSWORD_MIN, SUPPORT_EMAIL } from '../config/limits';
+import { LEVERAGE_MAX, LEVERAGE_MIN, MT5_ACCOUNT_LIMIT_DEFAULT, MT5_PASSWORD_MAX, MT5_PASSWORD_MIN, SUPPORT_EMAIL } from '../config/limits';
 import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
 import { LoadError } from './common';
@@ -32,7 +33,8 @@ import { serverTimeText } from './KycPage';
 export function accError(t: ReturnType<typeof useTranslation>['t'], e: unknown): string {
   if (e instanceof ApiError) {
     const key = `acc.err.${e.code}`;
-    const vars = { supportEmail: SUPPORT_EMAIL, limit: MT5_ACCOUNT_LIMIT, min: MT5_PASSWORD_MIN, max: MT5_PASSWORD_MAX, levMin: LEVERAGE_MIN, levMax: LEVERAGE_MAX };
+    const limit = typeof e.extra.limit === 'number' ? e.extra.limit : MT5_ACCOUNT_LIMIT_DEFAULT; // 后台可改，开户被拒时后端带当前上限
+    const vars = { supportEmail: SUPPORT_EMAIL, limit, min: MT5_PASSWORD_MIN, max: MT5_PASSWORD_MAX, levMin: LEVERAGE_MIN, levMax: LEVERAGE_MAX };
     if (t(key, { defaultValue: '' })) return t(key, vars);
   }
   return errorText(t, e);
@@ -102,7 +104,7 @@ function Verified() {
   return (
     <div className="acc-page">
       <h1>{t('acc.title')}</h1>
-      <p className="acc-sub">{t('acc.sub', { limit: MT5_ACCOUNT_LIMIT })}</p>
+      <p className="acc-sub">{t('acc.sub', { limit: limitOf(view) })}</p>
       {error ? <LoadError error={error} onRetry={reload} /> : null}
       {view.paused && (
         <Alert type="warning" showIcon className="acc-alert" message={t('acc.paused')} description={t('acc.pausedDesc')} data-testid="acc-paused" />
@@ -126,7 +128,7 @@ function Verified() {
       ))}
       <div className="acc-bar">
         <span className="acc-count" data-testid="acc-count">
-          {t('acc.count', { used, limit: MT5_ACCOUNT_LIMIT })}
+          {t('acc.count', { used, limit: limitOf(view) })}
         </span>
         <span className="acc-bar-btns">
           <Button onClick={() => void reload()} loading={loading} data-testid="acc-refresh">
@@ -137,7 +139,7 @@ function Verified() {
           </Button>
         </span>
       </div>
-      {limit && <Alert type="warning" showIcon className="acc-alert" message={t('acc.limit', { limit: MT5_ACCOUNT_LIMIT })} data-testid="acc-limit" />}
+      {limit && <Alert type="warning" showIcon className="acc-alert" message={t('acc.limit', { limit: limitOf(view) })} data-testid="acc-limit" />}
 
       {view.accounts.length === 0 ? (
         <Card className="acc-empty" data-testid="acc-none">
@@ -241,10 +243,12 @@ function AccountCard({
             )}
             <dt>{t('acc.balance')}</dt>
             <dd className="num" data-testid="acc-balance">
-              {money(a.balance)}
+              {a.unsynced ? <span className="acct-muted">{t('acc.unsynced')}</span> : money(a.balance)}
             </dd>
             <dt>{t('acc.credit')}</dt>
-            <dd className="num">{money(a.credit)}</dd>
+            <dd className="num" data-testid="acc-credit">
+              {a.unsynced ? <span className="acct-muted">{t('acc.unsynced')}</span> : money(a.credit)}
+            </dd>
             <dt>{t('acc.equity')}</dt>
             <dd className="num" data-testid="acc-equity">
               {money(a.equity)}

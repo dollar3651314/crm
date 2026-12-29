@@ -75,15 +75,113 @@ function GoButton({ item, big }: { item: Todo; big?: boolean }) {
   );
 }
 
+interface DashCard {
+  key: string;
+  titleZh: string;
+  titleEn: string;
+  /** 今天的数：金额是两位小数的字符串，注册是整数字符串 */
+  value: string | null;
+  /** 近 7 天合计 */
+  sum7?: string | null;
+  /** 注册卡：近 7 天认证数 */
+  kyc7?: string | null;
+}
+
+interface DashDay {
+  serverDay: string;
+  deposit: string;
+  withdrawal: string;
+  netDeposit: string;
+}
+
 interface Dashboard {
   ready: boolean;
   snapshotAt: string | null;
-  cards: { key: string; titleZh: string; titleEn: string; value: number | null }[];
+  cards: DashCard[];
+  days?: DashDay[];
+}
+
+/** 金额千分位两位小数（"-1234.5" → "-1,234.50"）；不是数字原样给 */
+export function money(v: string | null | undefined): string {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return v;
+  return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** 纵轴上限：最大值向上取到 5,000 的倍数（原型 homeDash），全是 0 时 5,000 */
+export function chartMax(days: DashDay[]): number {
+  const m = Math.max(0, ...days.map((d) => Math.max(Number(d.deposit) || 0, Number(d.withdrawal) || 0)));
+  return Math.ceil(m / 5000) * 5000 || 5000;
 }
 
 /**
- * 经营看板框架（原型 homeDash；第 1 批 D4-b 只做框架）：只给有 ZJ-02 的人。卡片位置、"数字来自日报快照"的说明照原型，
- * 日报还没上线（后端 ready = false、数字都是 null）时每张卡写"日报上线后显示"。原型里的 7 天折线图、"需要关注的资金单"在日报 / 资金批次做。
+ * 近 7 天入金 / 出金折线图（原型 homeDash 的 chart-card，手写 SVG）：图形随卡片拉伸，刻度、日期、圆点用 HTML 叠在上面不变形；
+ * 每天一个透明的悬停区，title 写当天入金、出金、净入金。手机宽度日期隔一个显示一个（.alt 藏起来，7 天时留 4 个，不挤在一起）。
+ */
+function DashChart({ days }: { days: DashDay[] }) {
+  const { t } = useTranslation();
+  if (days.length < 2) return null;
+  const mx = chartMax(days);
+  const n1 = days.length - 1;
+  const X = (i: number) => (100 * i) / n1;
+  const Y = (v: string) => 100 - (100 * Math.max(0, Number(v) || 0)) / mx;
+  const line = (k: 'deposit' | 'withdrawal') => days.map((d, i) => `${i ? 'L' : 'M'}${X(i).toFixed(2)},${Y(d[k]).toFixed(2)}`).join('');
+  const ticks = [0, 1, 2, 3, 4, 5].map((i) => (mx * i) / 5);
+  const tick = (v: number) => (v ? `${v / 1000}k` : '0');
+  return (
+    <div className="card chart-card" data-testid="dash-chart">
+      <div className="card-h">
+        <div>
+          <h2>{t('home.chartTitle')}</h2>
+          <div className="subtle">{t('home.chartNote')}</div>
+        </div>
+        <div className="legend">
+          <span><i className="sw s1" />{t('home.chartDeposit')}</span>
+          <span><i className="sw s2" />{t('home.chartWithdrawal')}</span>
+        </div>
+      </div>
+      <div className="chart">
+        <div className="plot">
+          {ticks.map((v) => (
+            <span className="yl" key={`y${v}`} style={{ top: `${(100 - (100 * v) / mx).toFixed(2)}%` }}>{tick(v)}</span>
+          ))}
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={t('home.chartAria')}>
+            {ticks.map((v) => {
+              const y = (100 - (100 * v) / mx).toFixed(2);
+              return <line className="gl" key={`g${v}`} x1="0" x2="100" y1={y} y2={y} />;
+            })}
+            <path className="a1" d={`${line('deposit')}L100,100L0,100Z`} />
+            <path className="a2" d={`${line('withdrawal')}L100,100L0,100Z`} />
+            <path className="l1" d={line('deposit')} />
+            <path className="l2" d={line('withdrawal')} />
+            {days.map((d, i) => {
+              const x0 = Math.max(0, X(i) - 50 / n1);
+              const x1 = Math.min(100, X(i) + 50 / n1);
+              return (
+                <rect className="hit" key={`h${d.serverDay}`} x={x0.toFixed(2)} y="0" width={(x1 - x0).toFixed(2)} height="100" data-testid="dash-day">
+                  <title>{t('home.chartTip', { day: d.serverDay, d: money(d.deposit), w: money(d.withdrawal), n: money(d.netDeposit) })}</title>
+                </rect>
+              );
+            })}
+          </svg>
+          {days.map((d, i) => (
+            <span key={`p${d.serverDay}`}>
+              <i className="dot d1" style={{ left: `${X(i).toFixed(2)}%`, top: `${Y(d.deposit).toFixed(2)}%` }} />
+              <i className="dot d2" style={{ left: `${X(i).toFixed(2)}%`, top: `${Y(d.withdrawal).toFixed(2)}%` }} />
+              <span className={`xl${i === n1 ? ' end' : i ? '' : ' start'}${i % 2 && i !== n1 ? ' alt' : ''}`} style={{ left: `${X(i).toFixed(2)}%` }}>{d.serverDay.slice(5)}</span>
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 经营看板（原型 homeDash；第 1 批 D4-b 做框架，crm-proto-gap#1 第 3 项接上日报）：只给有 ZJ-02 的人。
+ * 4 张卡是今天的入金、出金、净入金、新注册，下面一行"近 7 天"合计（注册卡另带近 7 天认证数）；再下面近 7 天入金 / 出金折线图。
+ * 数字和"日报"页同一口径、同一数据范围。原型右边"需要关注的资金单"这次没做（见项目索引第 9 节）。
  */
 function DashboardFrame() {
   const { t, i18n } = useTranslation();
@@ -99,7 +197,14 @@ function DashboardFrame() {
       live = false;
     };
   }, [t]);
-  const unit = (key: string) => (key === 'registrations' ? t('home.unitPeople') : t('home.unitUsd'));
+  const people = (key: string) => key === 'registrations';
+  const unit = (key: string) => (people(key) ? t('home.unitPeople') : t('home.unitUsd'));
+  const num = (c: DashCard, v: string | null | undefined) => (v === null || v === undefined ? '—' : people(c.key) ? Number(v).toLocaleString('en-US') : money(v));
+  const sub = (c: DashCard) => {
+    if (!d?.ready) return t('home.dashWaiting');
+    if (c.sum7 === undefined || c.sum7 === null) return '';
+    return c.kyc7 !== undefined && c.kyc7 !== null ? t('home.dash7Kyc', { v: num(c, c.sum7), k: Number(c.kyc7).toLocaleString('en-US') }) : t('home.dash7', { v: num(c, c.sum7) });
+  };
   return (
     <section className="dash" aria-label={t('home.dash')} data-testid="home-dash">
       <div className="dash-h">
@@ -112,18 +217,21 @@ function DashboardFrame() {
       {error ? (
         <Alert type="error" showIcon message={`${t('home.dashFailed')}：${error}`} />
       ) : (
-        <div className="kpis">
-          {(d?.cards ?? []).map((c) => (
-            <div className="kpi" key={c.key} data-testid={`dash-${c.key}`}>
-              <div className="k">{zh ? c.titleZh : c.titleEn}</div>
-              <div className="v">
-                {d?.ready && c.value !== null ? c.value.toLocaleString('en-US', c.key === 'registrations' ? {} : { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
-                <small>{unit(c.key)}</small>
+        <>
+          <div className="kpis">
+            {(d?.cards ?? []).map((c) => (
+              <div className="kpi" key={c.key} data-testid={`dash-${c.key}`}>
+                <div className="k">{zh ? c.titleZh : c.titleEn}</div>
+                <div className="v">
+                  {d?.ready ? num(c, c.value) : '—'}
+                  <small>{unit(c.key)}</small>
+                </div>
+                <div className="d" data-testid={`dash-${c.key}-7d`}>{sub(c)}</div>
               </div>
-              <div className="d">{d?.ready ? '' : t('home.dashWaiting')}</div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+          {d?.ready && d.days && <DashChart days={d.days} />}
+        </>
       )}
     </section>
   );

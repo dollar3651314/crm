@@ -84,8 +84,8 @@ public final class TemplateMailer {
 
   /** 能用 {@link #sendTracked} 发给指定地址的模板（只有提醒邮箱的测试邮件，第 1 批 D4-c） */
   static final java.util.Set<TemplateKey> TRACKED = java.util.EnumSet.of(TemplateKey.ALERT_TEST);
-  /** 能用 {@link #alertAlso} 在安全提醒收件人之外再发给几个地址的模板（只有"提醒收件人被改"，技术方案 4.9：同时发给改之前的收件人） */
-  static final java.util.Set<TemplateKey> ALSO = java.util.EnumSet.of(TemplateKey.ALERT_CHANGED);
+  /** 能用 {@link #alertAlso} 在安全提醒收件人之外再发给几个地址的模板（"提醒收件人被改"，技术方案 4.9：同时发给改之前的收件人；"系统参数被改"同时发给全部在职超管，#225 审查 🟡1） */
+  static final java.util.Set<TemplateKey> ALSO = java.util.EnumSet.of(TemplateKey.ALERT_CHANGED, TemplateKey.PARAM_CHANGED);
 
   /**
    * 按模板发给一个指定地址，返回发件箱那封信的 id（第 1 批 D4-c：提醒邮箱的测试邮件，页面按这个 id 取发件箱的最终状态）。

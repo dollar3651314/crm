@@ -153,6 +153,8 @@ crm:
       grace-seconds: 10
       min-bytes-per-second: 10240
   # 注册：不接受注册的国家/地区（ISO 两位，逗号分隔；R-01-04）和默认销售（没有推广链接、国家规则也没配时用）
+  # crm-proto-gap#1 第 4 项起不接受国家、审批领取分钟数在后台"设置 › 系统参数"改，后台的值为准；这里的变量只在第一次启动时导入后台一次
+  # （crm.params.import-env，默认 true），后台还没有值时也退回这里
   registration:
     excluded-countries: ${CRM_EXCLUDED_COUNTRIES:}
     default-sales-id: ${CRM_DEFAULT_SALES_ID:0}
