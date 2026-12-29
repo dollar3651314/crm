@@ -282,7 +282,10 @@ class TemplateSeedTest {
     // 客户邮件模板确实在 V6 之后的迁移里（不是又塞回 V6）
     assertThat(s.stream().filter(x -> x.key().startsWith("CUST_")).map(Seed::file).distinct())
         .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql", "V21__mt_open_notice.sql", "V28__withdraw.sql", "V39__settlement.sql", "V40__commission_withdraw.sql", "V42__ib_application.sql", "V49__transfer_unfreeze.sql",
-            "V54__customer_note_address_block.sql");
+            "V54__customer_note_address_block.sql", "V65__deposit_received_mail.sql");
+    // crm-proto-gap#1：入金到账邮件 CUST_DEPOSIT_RECEIVED（E-11）只在 V65 里插、中英各一行
+    assertThat(s.stream().filter(x -> x.file().equals("V65__deposit_received_mail.sql")).map(x -> x.key() + "/" + x.lang()))
+        .containsExactly("CUST_DEPOSIT_RECEIVED/zh", "CUST_DEPOSIT_RECEIVED/en");
     // B6-6：划转退回站内信 CUST_TRANSFER_RETURNED（E-44）只在 V49 里插、中英各一行
     assertThat(s.stream().filter(x -> x.file().equals("V49__transfer_unfreeze.sql")).map(x -> x.key() + "/" + x.lang()))
         .containsExactly("CUST_TRANSFER_RETURNED/zh", "CUST_TRANSFER_RETURNED/en");

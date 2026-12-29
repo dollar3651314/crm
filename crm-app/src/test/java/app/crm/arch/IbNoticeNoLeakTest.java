@@ -119,7 +119,9 @@ class IbNoticeNoLeakTest {
       "KycService.java|\"E-07\"|customerId", "SELF");
 
   /** 能写 customer_notice 表的文件 → 写站内信的方法名（addNotice 是 Customers 接口，哪个文件调都算） */
-  static final Map<String, String> WRITERS = Map.of("CustomerRepo.java", "addNotice", "PortalAuthService.java", "customerNotice", "KycService.java", "notice");
+  // crm-proto-gap#1：CustomerNoticeService 的 inboxSql 是门户「消息」页读自己的站内信、标已读（只改 read_at，不写标题正文）
+  static final Map<String, String> WRITERS = Map.of("CustomerRepo.java", "addNotice", "PortalAuthService.java", "customerNotice", "KycService.java", "notice",
+      "CustomerNoticeService.java", "inboxSql");
 
   /** 只把 "CUSTOMER_NOTICE" 当模板收件人类别标记用的文件（不是表名；单独一个常量才放过） */
   static final Set<String> MARKER_FILES = Set.of("TemplateKey.java", "Templates.java", "TemplateMailer.java");

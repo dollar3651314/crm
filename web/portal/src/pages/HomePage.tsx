@@ -7,6 +7,7 @@ import type { AccountsView } from '../accounts';
 import { SUPPORT_EMAIL } from '../config/limits';
 import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
+import { useUnread } from '../notices';
 import { LoadError, Wrap } from './common';
 import { ManagerLine } from './MePage';
 
@@ -49,6 +50,7 @@ export function HomePage() {
   const nav = useNavigate();
   const { state } = useSession();
   const { view, error, reload } = useKyc();
+  const unread = useUnread().count;
   if (state.kind !== 'in') return null;
   const me = state.me;
   if (error) return <LoadError error={error} onRetry={reload} />;
@@ -77,6 +79,16 @@ export function HomePage() {
         data-testid="kyc-state"
         className="home-kyc"
       />
+      {unread > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          className="home-unread"
+          message={t('msg.homeUnread', { n: unread })}
+          action={<Button size="small" onClick={() => nav('/messages')} data-testid="home-messages">{t('msg.goRead')}</Button>}
+          data-testid="home-unread"
+        />
+      )}
       <div className="home-cards">
         <Card size="small" title={t('home.wallet')}>
           <div className="big-num" data-testid="wallet">

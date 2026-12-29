@@ -209,6 +209,7 @@ class TopUpMakeupTest extends ApprovalTestSupport {
     assertThat(((Number) done.get("handle_fund_tx_id")).longValue()).isEqualTo(fund);
     assertThat(((Number) done.get("handled_by")).longValue()).isEqualTo(f1.id());
     assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event LIKE 'E-11%'", c)).as("客户收到入账通知").isEqualTo(1);
+    assertThat(depositMails(c)).as("crm-proto-gap#1 第 2 项：补单入账也发 E-11 入账邮件，一封").isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT event_mt5_utc FROM perf_event WHERE customer_id = ? AND event_type = 'DEPOSIT'", LocalDateTime.class, c))
         .as("业绩入金事件按 TopUP 到账时刻（7.7）").isEqualTo(LocalDateTime.ofInstant(arrivedAt, ZoneOffset.UTC));
     assertThat(jdbc.queryForObject("SELECT ftd_deposit_id FROM customer WHERE id = ?", Long.class, c)).as("首次入金").isEqualTo(fund);
@@ -233,11 +234,17 @@ class TopUpMakeupTest extends ApprovalTestSupport {
     assertThat(balance(c)).as("钱包仍 100.00").isEqualByComparingTo("100.00");
     assertThat(deposits(c)).isEqualTo(1);
     assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event LIKE 'E-11%'", c)).as("客户不再收到通知").isEqualTo(1);
+    assertThat(depositMails(c)).as("#222 审查 🟡1：迟到回调走\"已去重\"，不再发入账邮件，仍只一封").isEqualTo(1);
 
     // 重跑对账：这笔已入账，一致、不再记差异
     ReconOps.Batch again = recon.runTopUpDeposits(day);
     assertThat(again.diffs()).isZero();
     assertThat(again.matched()).isGreaterThanOrEqualTo(1);
+  }
+
+  /** 这位客户收到的入金到账邮件（E-11，crm-proto-gap#1 第 2 项） */
+  long depositMails(long customerId) {
+    return count("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = (SELECT email FROM customer WHERE id = ?) AND kind = 'CUST_DEPOSIT_RECEIVED'", customerId);
   }
 
   long diffAudits(long diffId) {
