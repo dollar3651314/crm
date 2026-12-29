@@ -92,6 +92,8 @@ public class PortalAccountsController {
     }).toList());
     m.put("paused", open.paused());
     m.put("serverName", open.serverName());
+    // crm-proto-gap#1 第 4 项：每人最多几个交易账号在后台"系统参数"改，页面按这个数显示名额、灰按钮（不再写死 5）
+    m.put("accountLimit", open.accountLimit());
     return m;
   }
 

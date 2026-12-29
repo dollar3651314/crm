@@ -166,6 +166,22 @@ test('AC-03-05 后端回 ACCOUNT_LIMIT（另一个页面刚开了一个）：弹
   await waitFor(() => expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/portal/accounts').length).toBeGreaterThanOrEqual(2));
 });
 
+test('crm-proto-gap#1 第 4 项：上限按接口回的 accountLimit（后台改成 3），开户被拒按错误里的 limit', async () => {
+  const three = [1, 2, 3].map((i) => ACC(5100040 + i));
+  expect(atLimit({ ...VIEW({ accounts: three }).body, accountLimit: 3 })).toBe(true);
+  expect(atLimit({ ...VIEW({ accounts: three }).body, accountLimit: 0 })).toBe(false); // 读不懂按默认 5
+  backend({
+    'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100041)], accountLimit: 3 }),
+    'POST /api/portal/accounts': { status: 409, body: { code: 'ACCOUNT_LIMIT', message: 'x', limit: 3 } },
+  });
+  renderAt();
+  await waitFor(() => expect(screen.getByTestId('acc-count')).toHaveTextContent('已开 1 / 3'));
+  await userEvent.click(screen.getByTestId('acc-open'));
+  const dlg = await screen.findByRole('dialog');
+  await userEvent.click(within(dlg).getByTestId('open-submit'));
+  expect(await within(dlg).findByTestId('open-error')).toHaveTextContent('已经有 3 个真实账号（含正在开的），不能再开');
+});
+
 test('AC-03-06 开户开关关：显示"开户暂停中"，按钮灰，不发开户请求', async () => {
   const calls = backend({ 'GET /api/portal/accounts': VIEW({ paused: true }) });
   renderAt();

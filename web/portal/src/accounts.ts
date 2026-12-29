@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import { MT5_ACCOUNT_LIMIT, MT5_PASSWORD_MAX, MT5_PASSWORD_MIN } from './config/limits';
+import { MT5_ACCOUNT_LIMIT_DEFAULT, MT5_PASSWORD_MAX, MT5_PASSWORD_MIN } from './config/limits';
 
 // 门户交易账号页的数据（第 2 批 B2-3 / B2-4 / CU-08 的门户接口，后端 tradeacct.web.PortalAccountsController、PortalLeverageController）。
 // 字段照后端原样：门户回应里没有 MT5 组名、开户单号、改杠杆单号、自增 id（编号泄露契约测试管着），前端也不拼这些。
@@ -55,6 +55,8 @@ export interface AccountsView {
   paused: boolean;
   /** MT5 服务器名（配置项）；没配是 null，页面不显示这一行 */
   serverName: string | null;
+  /** 每人最多几个交易账号（后台系统参数，crm-proto-gap#1 第 4 项）；老回应没有时按默认 5 */
+  accountLimit?: number;
 }
 
 /** 改杠杆单状态：PENDING 待审、APPROVED 已通过待发、SENDING 发送中、UNKNOWN 不明、MANUAL 待人工、DONE、REFUSED、REJECTED、WITHDRAWN */
@@ -100,8 +102,13 @@ export function slotsInUse(v: AccountsView): number {
   return v.accounts.filter((a) => a.status === 'ACTIVE').length + v.orders.filter((o) => OPEN_IN_PROGRESS.includes(o.status)).length;
 }
 
+/** 当前的账号上限（接口回的；没有按默认） */
+export function limitOf(v: AccountsView): number {
+  return typeof v.accountLimit === 'number' && v.accountLimit > 0 ? v.accountLimit : MT5_ACCOUNT_LIMIT_DEFAULT;
+}
+
 export function atLimit(v: AccountsView): boolean {
-  return slotsInUse(v) >= MT5_ACCOUNT_LIMIT;
+  return slotsInUse(v) >= limitOf(v);
 }
 
 /**
@@ -178,7 +185,7 @@ export function useAccounts() {
         api<{ orders: LeverageOrder[] }>('/api/portal/leverage'),
       ]);
       if (!alive.current) return;
-      setView({ accounts: v.accounts ?? [], orders: v.orders ?? [], paused: Boolean(v.paused), serverName: v.serverName || null });
+      setView({ accounts: v.accounts ?? [], orders: v.orders ?? [], paused: Boolean(v.paused), serverName: v.serverName || null, accountLimit: typeof v.accountLimit === 'number' ? v.accountLimit : undefined });
       setTypes(t.items ?? []);
       setLev(l.orders ?? []);
       setError(null);

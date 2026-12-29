@@ -93,7 +93,7 @@ public class MtOpenService {
   /** 每个客户最多几个交易账号（D-Q14；crm-proto-gap#1 第 4 项起在后台"系统参数"改，默认 5，1～20） */
   private final app.crm.common.param.SystemParams systemParams;
 
-  int accountLimit() {
+  public int accountLimit() {
     return systemParams.accountLimit();
   }
 
@@ -187,7 +187,8 @@ public class MtOpenService {
   }
 
   private BizException accountLimitError() {
-    return new BizException(409, "ACCOUNT_LIMIT", "每个客户最多 " + accountLimit() + " 个交易账号（含正在开的）");
+    int n = accountLimit();
+    return new BizException(409, "ACCOUNT_LIMIT", "每个客户最多 " + n + " 个交易账号（含正在开的）", java.util.Map.of("limit", n));
   }
 
   /** 事务二之外：调 MT5，再按结果落库（每段落一个短事务） */
