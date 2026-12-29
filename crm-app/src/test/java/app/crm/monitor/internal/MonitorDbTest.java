@@ -72,6 +72,8 @@ class MonitorDbTest {
   @Autowired ApiExceptionHandler handler;
   @Autowired MailFailTodoSource mailTodo;
   @Autowired JdbcTemplate jdbc;
+  @Autowired org.springframework.core.env.Environment env;
+  @Autowired org.springframework.transaction.PlatformTransactionManager txm;
 
   LocalDateTime savedCursor;
 
@@ -469,6 +471,152 @@ class MonitorDbTest {
     }
     assertThat(alertsOf(MonitorService.T_SIG)).hasSize(1);
     assertThat(mails()).as("安全类 2 个 + 验签失败类 1 个，各一封").isEqualTo(3);
+  }
+
+  @Test
+  @DisplayName("crm-keyedalerts-deadlock#1：同一件事处理掉以后几个实例同时再判（唯一索引上留着打了删除标记的旧 K）——40 轮 × 8 个实例，每轮正好一条待处理、"
+      + "谁都不报错（以前查重拿共享锁、再插同一个空位互相等，判死锁）；这一小时只发一组信")
+  void reRaiseAfterAckNoDeadlock() throws Exception {
+    for (int i = 0; i < 5; i++) counts.hit(MonitorCounts.TOPUP_SIG_FAIL);
+    int n = 8;
+    ExecutorService pool = Executors.newFixedThreadPool(n);
+    // 另一个连接拿住一个旧快照：清理线程（purge）清不掉删除标记的旧 K（线上有长事务、purge 跟不上时就是这样），每轮都一定撞上
+    try (java.sql.Connection hold = jdbc.getDataSource().getConnection()) {
+      hold.setAutoCommit(false);
+      try (java.sql.Statement st = hold.createStatement()) {
+        st.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+      }
+      for (int round = 0; round < 40; round++) {
+        // 处理掉（open_key_u 变空，唯一索引上留下删除标记的 K）
+        jdbc.update("UPDATE mt_alert SET status = 'ACK', ack_by = 1 WHERE category = ? AND status = 'OPEN'", MonitorService.T_SIG);
+        CyclicBarrier go = new CyclicBarrier(n);
+        List<Future<?>> fs = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+          MonitorService other = new MonitorService(rules, counts, gateway, rebate, funds, mail, effective, clock);
+          fs.add(pool.submit(() -> {
+            go.await();
+            other.checkSigFails();
+            return null;
+          }));
+        }
+        for (Future<?> f : fs) f.get();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ? AND status = 'OPEN'", Long.class, MonitorService.T_SIG))
+            .as("第 %d 轮：正好一条待处理", round).isEqualTo(1);
+      }
+      hold.rollback();
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(alertsOf(MonitorService.T_SIG)).hasSize(40);
+    assertThat(mails()).as("同一小时只发第一组（安全类 2 个 + 验签失败类 1 个）").isEqualTo(3);
+  }
+
+  @Test
+  @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+  @DisplayName("crm-keyedalerts-deadlock#1 定点复现：另一个连接先对删除标记的旧 K 拿共享锁、再插 K，和写提醒互相等插入意向锁 → MySQL 回滚写提醒那一方；"
+      + "写提醒死锁后重来，看到对方已提交的 K，按\"已有一条待处理\"返回，不报错；只留一条待处理")
+  void deadlockLoserRetries(org.springframework.boot.test.system.CapturedOutput out) throws Exception {
+    String key = "MON:MON_DLTEST:X";
+    java.time.LocalDateTime at = java.time.LocalDateTime.ofInstant(T0, ZoneOffset.UTC);
+    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, open_key) VALUES ('HIGH', 'MON_DLTEST', 't', 't', 'b', 'b',"
+        + " 'OPEN', ?, ?)", at, key);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try (java.sql.Connection hold = app.crm.testsupport.LockWaits.connect(env); java.sql.Connection a = app.crm.testsupport.LockWaits.connect(env)) {
+      // 先拿住旧快照、再处理掉：清理线程清不掉这条删除标记的 K
+      hold.setAutoCommit(false);
+      try (java.sql.Statement st = hold.createStatement()) {
+        st.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+      }
+      jdbc.update("UPDATE mt_alert SET status = 'ACK', ack_by = 1 WHERE open_key = ?", key);
+      a.setAutoCommit(false);
+      try (java.sql.PreparedStatement ps = a.prepareStatement("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at)"
+          + " VALUES ('MEDIUM', 'MON_DLTEST', 'j', 'j', 'j', 'j', 'ACK', ?)")) {
+        // 对方先写 10 行别的：事务比写提醒那一方"重"，判死锁时 MySQL 回滚写提醒的那一方（回滚代价小的）
+        for (int i = 0; i < 10; i++) {
+          ps.setObject(1, at);
+          ps.executeUpdate();
+        }
+      }
+      try (java.sql.PreparedStatement ps = a.prepareStatement("SELECT id FROM mt_alert WHERE open_key_u = ? FOR SHARE")) {
+        ps.setString(1, key);
+        ps.executeQuery().close();
+      }
+      long aThread = app.crm.testsupport.LockWaits.threadId(a);
+      Future<Boolean> f = pool.submit(() -> alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, "MON_DLTEST", key, "死锁复现", "deadlock repro", "b", "b"),
+          Set.of(), false, null));
+      app.crm.testsupport.LockWaits.await(env, aThread, () -> app.crm.testsupport.LockWaits.waitingFor(env, aThread), 1, List.of(f), "写提醒（等对方的共享间隙锁）");
+      assertThat(f.isDone()).as("写提醒真的在等对方的共享锁").isFalse();
+      try (java.sql.PreparedStatement ps = a.prepareStatement("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, open_key)"
+          + " VALUES ('HIGH', 'MON_DLTEST', 'a', 'a', 'a', 'a', 'OPEN', ?, ?)")) {
+        ps.setObject(1, at);
+        ps.setString(2, key);
+        ps.executeUpdate();
+      }
+      a.commit();
+      assertThat(f.get(30, java.util.concurrent.TimeUnit.SECONDS)).as("重来时看到对方已提交的 K：已有一条待处理").isFalse();
+      hold.rollback();
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(out.getAll()).as("真的撞上死锁、重来过").contains("写提醒遇到死锁（同一 open_key 几个实例同时插），第 1 次重来");
+    assertThat(jdbc.queryForList("SELECT title_zh FROM mt_alert WHERE open_key_u = ?", String.class, key)).containsExactly("a");
+  }
+
+  @Test
+  @DisplayName("crm-keyedalerts-deadlock#1：在调用方事务里写提醒撞上同样的死锁——不在这里重来（MySQL 已回滚调用方整个事务，重来会让调用方后面的写在一个新事务里提交），照常抛给调用方；调用方后面那行没写")
+  void deadlockInCallerTxIsNotRetried() throws Exception {
+    String key = "MON:MON_DLTEST:X";
+    java.time.LocalDateTime at = java.time.LocalDateTime.ofInstant(T0, ZoneOffset.UTC);
+    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, open_key) VALUES ('HIGH', 'MON_DLTEST', 't', 't', 'b', 'b',"
+        + " 'OPEN', ?, ?)", at, key);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try (java.sql.Connection hold = app.crm.testsupport.LockWaits.connect(env); java.sql.Connection a = app.crm.testsupport.LockWaits.connect(env)) {
+      // 先拿住旧快照、再处理掉：清理线程清不掉这条删除标记的 K
+      hold.setAutoCommit(false);
+      try (java.sql.Statement st = hold.createStatement()) {
+        st.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+      }
+      jdbc.update("UPDATE mt_alert SET status = 'ACK', ack_by = 1 WHERE open_key = ?", key);
+      a.setAutoCommit(false);
+      try (java.sql.PreparedStatement ps = a.prepareStatement("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at)"
+          + " VALUES ('MEDIUM', 'MON_DLTEST', 'j', 'j', 'j', 'j', 'ACK', ?)")) {
+        // 对方先写 10 行别的：事务比写提醒那一方"重"，判死锁时 MySQL 回滚写提醒的那一方（回滚代价小的）
+        for (int i = 0; i < 10; i++) {
+          ps.setObject(1, at);
+          ps.executeUpdate();
+        }
+      }
+      try (java.sql.PreparedStatement ps = a.prepareStatement("SELECT id FROM mt_alert WHERE open_key_u = ? FOR SHARE")) {
+        ps.setString(1, key);
+        ps.executeQuery().close();
+      }
+      long aThread = app.crm.testsupport.LockWaits.threadId(a);
+      org.springframework.transaction.support.TransactionTemplate callerTx = new org.springframework.transaction.support.TransactionTemplate(txm);
+      // 调用方事务里第一句就是写提醒（前面先写别的会改变等锁的位置，本机试过就撞不成死锁）；调用方在它后面还写一行
+      Future<Boolean> f = pool.submit(() -> callerTx.execute(s -> {
+        boolean r = alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, "MON_DLTEST", key, "死锁复现", "deadlock repro", "b", "b"), Set.of(), false, null);
+        jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES ('MEDIUM', 'MON_DLTEST', 'caller', 'c', 'c', 'c',"
+            + " 'ACK', ?)", at);
+        return r;
+      }));
+      app.crm.testsupport.LockWaits.await(env, aThread, () -> app.crm.testsupport.LockWaits.waitingFor(env, aThread), 1, List.of(f), "写提醒（等对方的共享间隙锁）");
+      assertThat(f.isDone()).as("写提醒真的在等对方的共享锁").isFalse();
+      try (java.sql.PreparedStatement ps = a.prepareStatement("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, open_key)"
+          + " VALUES ('HIGH', 'MON_DLTEST', 'a', 'a', 'a', 'a', 'OPEN', ?, ?)")) {
+        ps.setObject(1, at);
+        ps.setString(2, key);
+        ps.executeUpdate();
+      }
+      a.commit();
+      assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> f.get(30, java.util.concurrent.TimeUnit.SECONDS)))
+          .as("死锁照常抛给调用方").hasRootCauseInstanceOf(java.sql.SQLException.class)
+          .rootCause().extracting(t -> ((java.sql.SQLException) t).getErrorCode()).isEqualTo(1213);
+      hold.rollback();
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE title_zh = 'caller'", Long.class)).as("调用方整个事务回滚了").isZero();
+    assertThat(jdbc.queryForList("SELECT title_zh FROM mt_alert WHERE open_key_u = ?", String.class, key)).containsExactly("a");
   }
 
   @Test

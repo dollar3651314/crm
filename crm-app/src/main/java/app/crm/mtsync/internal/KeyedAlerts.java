@@ -56,8 +56,9 @@ class KeyedAlerts implements MtAlerts {
     if (a.openKey() == null || a.openKey().isBlank() || a.openKey().length() > 160) throw new IllegalArgumentException("openKey 必填、最多 160 个字符");
     if (a.category() == null || a.category().isBlank() || a.category().length() > 16) throw new IllegalArgumentException("category 必填、最多 16 个字符");
     LocalDateTime now = ClockConfig.utc(clock);
-    // 撞唯一键时 MySQL 只回滚这一句；不经 @Transactional 代理，异常不会把调用方的事务标成只能回滚
-    Long id = insert(a, now);
+    // 撞唯一键时 MySQL 只回滚这一句；不经 @Transactional 代理，异常不会把调用方的事务标成只能回滚。
+    // 不在事务里时这一句自己提交，死锁可以重来（crm-keyedalerts-deadlock#1，见 deadlockRetry）
+    Long id = deadlockRetry(() -> insert(a, now));
     if (id == null) return false;
     log.warn("提醒（{} / {}）：{}", a.category(), a.openKey(), a.titleZh());
     if (a.level() == Level.MEDIUM) {
@@ -75,7 +76,8 @@ class KeyedAlerts implements MtAlerts {
     if (a.category() == null || a.category().isBlank() || a.category().length() > 16) throw new IllegalArgumentException("category 必填、最多 16 个字符");
     LocalDateTime now = ClockConfig.utc(clock);
     // #113 审查 🟡2：写行 → 拿名额 → 排发件箱 → 记 mailed_at 同一个事务；发件箱写不进去整个回滚，名额不白用（第一句是插入，没有先读）
-    Boolean raised = tx.execute(s -> {
+    // crm-keyedalerts-deadlock#1：整个事务死锁就重来（只死锁、有上限，见 deadlockRetry）
+    Boolean raised = deadlockRetry(() -> tx.execute(s -> {
       Long id = insert(a, now);
       if (id == null) return null;
       log.warn("监控提醒（{} / {}）：{}", a.category(), a.openKey(), a.titleZh());
@@ -89,17 +91,20 @@ class KeyedAlerts implements MtAlerts {
         log.info("监控提醒 {}：这一小时已经发过信，这条先只记", a.openKey());
       }
       return true;
-    });
+    }));
     if (raised == null && mailQuota != null) {
       // 已有一条待处理的：它当初没拿到名额（mailed_at 空，只记没发）→ 另起一个事务先认领（条件更新，第一句），再拿这一小时的名额，拿到就补发；拿不到撤回认领。
       // 不放在上面插入失败的那个事务里：插重了的那句已拿着这行唯一索引的共享锁，多个实例同时再去更新同一行会互相等成死锁（MonitorDbTest 8 线程那条测出来的）
-      tx.executeWithoutResult(s -> {
-        if (jdbc.update("UPDATE mt_alert SET mailed_at = ? WHERE open_key_u = ? AND mailed_at IS NULL", now, a.openKey()) != 1) return;
-        if (mailQuota.getAsBoolean()) {
-          mail(a, categories, security);
-        } else {
-          s.setRollbackOnly();
-        }
+      deadlockRetry(() -> {
+        tx.executeWithoutResult(s -> {
+          if (jdbc.update("UPDATE mt_alert SET mailed_at = ? WHERE open_key_u = ? AND mailed_at IS NULL", now, a.openKey()) != 1) return;
+          if (mailQuota.getAsBoolean()) {
+            mail(a, categories, security);
+          } else {
+            s.setRollbackOnly();
+          }
+        });
+        return null;
       });
     }
     return Boolean.TRUE.equals(raised);
@@ -111,7 +116,7 @@ class KeyedAlerts implements MtAlerts {
     if (a.category() == null || a.category().isBlank() || a.category().length() > 16) throw new IllegalArgumentException("category 必填、最多 16 个字符");
     LocalDateTime now = ClockConfig.utc(clock);
     // 第一句是拿名额的插入（唯一键挡重复），没有先读；名额、行、发件箱同一事务（#113 审查 🟡2）
-    Boolean raised = tx.execute(s -> {
+    Boolean raised = deadlockRetry(() -> tx.execute(s -> {
       if (!dayQuota.getAsBoolean()) return false;
       Long id = insert(a, now);
       if (id == null) return false;
@@ -119,8 +124,56 @@ class KeyedAlerts implements MtAlerts {
       mail(a, categories, security);
       jdbc.update("UPDATE mt_alert SET mailed_at = ? WHERE id = ?", now, id);
       return true;
-    });
+    }));
     return Boolean.TRUE.equals(raised);
+  }
+
+  /** 自己开的事务遇到死锁最多试几次（crm-keyedalerts-deadlock#1；8 个实例同时插、清理线程挡住时本机 3 次不够：被判输的几方同时重来又撞在一起） */
+  static final int DEADLOCK_TRIES = 5;
+  /** 重来前随机等这么久（毫秒，上下限）：错开同时被判输的几方，让赢的一方先插进去提交，重来的看到已提交的 K 就只是"已有" */
+  static final int BACKOFF_MIN_MS = 10;
+  static final int BACKOFF_MAX_MS = 60;
+  /** MySQL 的死锁错误码（等锁超时 1205 不算，照常抛） */
+  static final int MYSQL_DEADLOCK = 1213;
+
+  /**
+   * 死锁整个事务重来，最多 {@link #DEADLOCK_TRIES} 次（crm-keyedalerts-deadlock#1，#224 CI 的 MonitorDbTest.twoInstancesOneAlert）。
+   * <p><b>为什么会死锁</b>：提醒处理掉（ACK / 自动关）时 {@code open_key_u} 从 K 变成空，唯一索引上留下一条打了删除标记的 K，清理线程（purge）
+   * 清掉之前一直在。这时几个实例同时插同一个 K：查重时各自对这些删除标记的 K 和后面的空位拿到共享的 next-key 锁（共享锁互不冲突，都拿到了），
+   * 再要插进这个空位（插入意向锁）就互相等对方的共享锁，MySQL 判一方死锁、回滚它整个事务（本机拿住一个旧快照挡住 purge 复现：
+   * 等锁的一方在这条唯一索引上持有 39 个 S 行锁——删除标记的 K 和最后一个空位，在等同一个空位的 X 插入意向锁）。这不是加锁顺序不一致，调不了顺序：
+   * 两边只有这一句、锁的是同一段。
+   * <p><b>为什么重来是对的</b>：只在这里自己开事务（或不在事务里）时才重来；这几个事务第一句就是写提醒（或拿名额），回滚掉的只有自己这一轮，
+   * 表、名额、发件箱都没留下；赢的一方已经提交了 K，重来时查重看到它，按"已有一条待处理的"走（返回 false / 补发判断），结果和没撞上一样。
+   * 只认 1213，有上限（{@link #DEADLOCK_TRIES} 次、每次随机等 {@link #BACKOFF_MIN_MS}～{@link #BACKOFF_MAX_MS} 毫秒，最坏多等约 0.25 秒），
+   * 试满了照常抛（下一轮监控再判）。
+   * <p>在调用方事务里调用（拉成交记"同一 deal 号内容不同"、账号同步）时死锁回滚的是调用方整个事务，这里不能重来，照常抛给调用方；
+   * 这些调用方同一时间只有一个（租约 / 同步锁），不会几个实例同时插同一个 K。
+   */
+  private <T> T deadlockRetry(java.util.function.Supplier<T> work) {
+    if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) return work.get();
+    for (int i = 1; ; i++) {
+      try {
+        return work.get();
+      } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+        if (i >= DEADLOCK_TRIES || mysqlError(e) != MYSQL_DEADLOCK) throw e;
+        log.info("写提醒遇到死锁（同一 open_key 几个实例同时插），第 {} 次重来", i);
+        try {
+          Thread.sleep(java.util.concurrent.ThreadLocalRandom.current().nextInt(BACKOFF_MIN_MS, BACKOFF_MAX_MS + 1));
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          throw e;
+        }
+      }
+    }
+  }
+
+  /** 异常链上 MySQL 的错误码；找不到回 0 */
+  static int mysqlError(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof java.sql.SQLException q) return q.getErrorCode();
+    }
+    return 0;
   }
 
   private void mail(Alert a, java.util.Set<AlertCategory> categories, boolean security) {
