@@ -23,7 +23,8 @@
     "invite": "推广链接",
     "ibClients": "名下客户",
     "ibRates": "我每手拿多少",
-    "messages": "消息"
+    "messages": "消息",
+    "ib": "IB"
   },
   "commission": {
     "title": "佣金",
@@ -684,6 +685,14 @@
     "transferHint": "钱包和 MT5 之间转",
     "withdrawHint": "提到链上地址",
     "recordsHint": "入金、出金、划转、调整"
+  },
+  "ibHub": {
+    "title": "IB",
+    "backHome": "回总览",
+    "commissionHint": "佣金钱包、明细、提佣",
+    "inviteHint": "推广链接和推广码，复制发给客户",
+    "ibClientsHint": "名下的交易账号和成交",
+    "ibRatesHint": "每个品种每手返多少"
   },
   "msg": {
     "title": "消息",
