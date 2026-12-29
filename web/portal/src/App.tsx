@@ -25,6 +25,7 @@ import { CommissionPage } from './pages/CommissionPage';
 import { InvitePage } from './pages/InvitePage';
 import { IbClientsPage } from './pages/IbClientsPage';
 import { IbRatesPage } from './pages/IbRatesPage';
+import { IbHubPage, IB_PATHS } from './pages/IbHubPage';
 import { MoneyPage } from './pages/MoneyPage';
 import { RecordsPage } from './pages/RecordsPage';
 import { MessagesPage } from './pages/MessagesPage';
@@ -44,6 +45,9 @@ const TAB_ICONS: Record<string, ReactNode> = {
       <path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z" />
       <path d="m8.5 12 2.5 2.5 4.5-5" />
     </>
+  ),
+  ib: (
+    <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />
   ),
   messages: (
     <>
@@ -101,7 +105,7 @@ const MONEY_PATHS = ['/money', '/deposit', '/transfer', '/withdraw', '/records']
  * wideOnly=true 的只在宽屏导航显示（按钮）；topOnly=true 的只在宽屏导航显示（链接，入金）；tabOnly=true 的只在手机底部标签栏显示。
  * crm-funds-list#1 F（原型 外部门户.html 的标签栏"资金"）：手机底部的"入金"换成"资金"（/money：入金、划转、出金、资金记录四个入口），
  * 在这几页时"资金"高亮；宽屏顶栏照旧列入金、划转、出金，并加"资金记录"。（原来给"后续批次"占位的 soon 项已经没有了，占位写法一并删掉） */
-const NAV_ITEMS: { to: string; key: string; end?: boolean; wideOnly?: boolean; topOnly?: boolean; tabOnly?: boolean; ibOnly?: boolean }[] = [
+const NAV_ITEMS: { to: string; key: string; end?: boolean; wideOnly?: boolean; topOnly?: boolean; tabOnly?: boolean; ibOnly?: boolean; notIbOnly?: boolean }[] = [
   { to: '/', key: 'home', end: true },
   // crm-proto-gap#1 第 2 项：手机底部第 2 项从"认证"换成"消息"（原型标签栏 总览 / 资金 / 账户 / 消息 / 我的）；认证在宽屏顶栏照旧，手机从首页、我的进
   { to: '/kyc', key: 'kyc', topOnly: true },
@@ -118,7 +122,9 @@ const NAV_ITEMS: { to: string; key: string; end?: boolean; wideOnly?: boolean; t
   // 第 5 批 B5-10：IB 门户·名下客户、我每手拿多少，只给 IB 显示
   { to: '/ib/clients', key: 'ibClients', wideOnly: true, ibOnly: true },
   { to: '/ib/rates', key: 'ibRates', wideOnly: true, ibOnly: true },
-  { to: '/messages', key: 'messages', tabOnly: true },
+  // crm-proto-gap#1 第 5 项（原型 tabbar）：手机底部第 4 格 IB 显示"IB"（入口页：佣金、推广链接、名下客户、我每手拿多少），别人显示"消息"；IB 从顶栏铃铛进消息
+  { to: '/ib', key: 'ib', tabOnly: true, ibOnly: true },
+  { to: '/messages', key: 'messages', tabOnly: true, notIbOnly: true },
   { to: '/me', key: 'me' },
 ];
 
@@ -146,7 +152,7 @@ function Shell({ children }: { children: ReactNode }) {
   const zh = i18n.language.startsWith('zh');
   const signedIn = state.kind === 'in';
   const isIb = state.kind === 'in' && state.me.isIb === true;
-  const navItems = NAV_ITEMS.filter((n) => !n.ibOnly || isIb);
+  const navItems = NAV_ITEMS.filter((n) => (!n.ibOnly || isIb) && (!n.notIbOnly || !isIb));
   const unread = useUnread().count;
   const switchLang = () => {
     const next = zh ? 'en' : 'zh-CN';
@@ -193,7 +199,7 @@ function Shell({ children }: { children: ReactNode }) {
         <nav className="tabbar" aria-label={t('nav.tabLabel')} data-testid="tabbar">
           {navItems.filter((n) => !n.wideOnly && !n.topOnly).map((n) => (
             <NavLink key={n.key} to={n.to} end={n.end}
-              className={({ isActive }) => (isActive || (n.key === 'money' && MONEY_PATHS.includes(loc.pathname)) ? 'active' : undefined)}>
+              className={({ isActive }) => (isActive || (n.key === 'money' && MONEY_PATHS.includes(loc.pathname)) || (n.key === 'ib' && IB_PATHS.includes(loc.pathname)) ? 'active' : undefined)}>
               <svg className="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 {TAB_ICONS[n.key]}
               </svg>
@@ -385,6 +391,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <IbRatesPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/ib"
+            element={
+              <Guard>
+                <IbHubPage />
               </Guard>
             }
           />
