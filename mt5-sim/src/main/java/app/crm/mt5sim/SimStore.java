@@ -144,10 +144,22 @@ public class SimStore {
     }
   }
 
+  /** 新建文件、权限 0600；文件系统不认 POSIX 权限（非 Linux）时照常建 */
+  private static FileChannel open600(Path p) throws IOException {
+    java.util.Set<StandardOpenOption> opts = java.util.EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+    try {
+      return FileChannel.open(p, opts, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+    } catch (UnsupportedOperationException e) {
+      return FileChannel.open(p, opts);
+    }
+  }
+
   /** 原子写：tmp → fsync → 原子改名 → 刷目录 */
   void write() throws IOException {
     Path tmp = dir.resolve(FILE + ".tmp");
-    try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+    // 只给模拟器自己读写（0600，crm-demo-env-review#4 🟡1：里面有演示客户的名字、邮件内容）：先删掉上次可能留下的 tmp，新建时就带权限（改名后正式文件也是 0600）
+    Files.deleteIfExists(tmp);
+    try (FileChannel ch = open600(tmp)) {
       // 关生成器时不能连带关掉通道（后面还要 fsync）
       OutputStream out = new java.io.FilterOutputStream(new java.io.BufferedOutputStream(Channels.newOutputStream(ch), 1 << 16)) {
         @Override

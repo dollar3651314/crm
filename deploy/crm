@@ -1445,20 +1445,30 @@ demo_refuse_production() { # $1 命令名，$2 经办人
 sim_crm_accounts() {
   printf '%s\n' "SELECT login, IFNULL(NULLIF(group_name, ''), '-'), IFNULL(leverage, '-'), balance, credit FROM mt_account ORDER BY login;" | crm_mysql -N -B
 }
-# 模拟器里没有的登录号（标准输入：sim_crm_accounts 的输出）；一行一个。没有账号就不问模拟器
+# crm 见过的最大成交号 / 持仓号 / 资金单 deal 号（只读；crm-demo-env-review#4 🔴1：模拟器丢了数据从 1 重新数，新成交会和这些号撞上，
+# crm 按"已入过"静默跳过、不算佣）；一个数，没有就是 0
+sim_deal_floor() {
+  printf '%s\n' "SELECT GREATEST(IFNULL((SELECT MAX(deal) FROM deal_copy), 0), IFNULL((SELECT MAX(position_id) FROM deal_copy), 0), IFNULL((SELECT MAX(CAST(mt5_deal AS UNSIGNED)) FROM fund_tx WHERE mt5_deal REGEXP '^[0-9]{1,19}\$'), 0));" | crm_mysql -N -B
+}
+# 模拟器里没有的登录号（标准输入：sim_crm_accounts 的输出；$1 = sim_deal_floor）；一行一个。
+# 模拟器的成交号、单号落在 crm 见过的号里（下一笔会撞号）时最后再打一行 @@behind。没有账号就不问模拟器
 sim_missing_logins() {
   local rows body out code res
   rows="$(cat)"
   [ -n "$rows" ] || return 0
-  body="$(printf '%s\n' "$rows" | python3 -c 'import json, sys; print(json.dumps({"logins": [int(l.split("\t")[0]) for l in sys.stdin.read().splitlines() if l.strip()]}))')"
+  body="$(printf '%s\n' "$rows" | python3 -c 'import json, sys; print(json.dumps({"logins": [int(l.split("\t")[0]) for l in sys.stdin.read().splitlines() if l.strip()], "dealFloor": int(sys.argv[1] or 0)}))' "${1:-0}")"
   out="$(sim_call POST /sim/demo/missing "$body")" || return 4
   { read -r code; read -r res; } < <(ops_json <<< "$out")
   [ "$code" = 200 ] || { say "✗ 问不了模拟器缺哪些账号（$code）：$(restore_refusal "$res")"; return 1; }
-  python3 -c 'import json, sys; [print(x) for x in (json.loads(sys.argv[1]).get("answer") or {}).get("missing") or []]' "$res"
+  python3 -c '
+import json, sys
+a = json.loads(sys.argv[1]).get("answer") or {}
+for x in a.get("missing") or []: print(x)
+if a.get("behind"): print("@@behind")' "$res"
 }
 sim_restore_usage() { say "用法：sudo crm sim-restore [--confirm]（不带 --confirm 只列出要补哪些）"; exit 2; }
 cmd_sim_restore() {
-  local confirm=0 rows missing n plan out code res
+  local confirm=0 rows missing n plan out code res floor behind=0
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm sim-restore …）"; exit 2; }
   case "$#:${1:-}" in
     0:) ;;
@@ -1469,9 +1479,12 @@ cmd_sim_restore() {
   demo_refuse_production sim-restore ""
   rows="$(sim_crm_accounts)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
   [ -n "$rows" ] || { say "crm 里还没有 MT5 账号，不用补"; exit 0; }
-  missing="$(sim_missing_logins <<< "$rows")" || exit $?
+  floor="$(sim_deal_floor)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+  [[ "$floor" =~ ^[0-9]{1,19}$ ]] || floor=0
+  missing="$(sim_missing_logins "$floor" <<< "$rows")" || exit $?
+  if grep -qx '@@behind' <<< "$missing"; then behind=1; missing="$(grep -vx '@@behind' <<< "$missing")" || true; fi
   n="$(printf '%s' "$rows" | grep -c .)" || true
-  if [ -z "$missing" ]; then say "✓ 模拟器里账号是齐的（crm 有 $n 个 MT5 账号，模拟器里都有），不用补"; exit 0; fi
+  if [ -z "$missing" ] && [ "$behind" = 0 ]; then say "✓ 模拟器里账号是齐的（crm 有 $n 个 MT5 账号，模拟器里都有），成交号也接得上，不用补"; exit 0; fi
   # 要补的（按 crm 的镜像）；组、杠杆不明的补不了，单列
   plan="$(python3 -c '
 import json, sys
@@ -1482,22 +1495,25 @@ for l in sys.argv[1].splitlines():
     if len(f) < 5 or int(f[0]) not in miss: continue
     if f[1] == "-" or f[2] == "-": bad.append(f[0]); continue
     ok.append({"login": int(f[0]), "group": f[1], "leverage": int(f[2]), "balance": f[3], "credit": f[4], "name": "restored"})
-print(json.dumps({"accounts": ok}, ensure_ascii=False))
+print(json.dumps({"accounts": ok, "dealFloor": int(sys.argv[3])}, ensure_ascii=False))
 print(" ".join(bad))
-for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login"], a["group"], a["leverage"], a["balance"], a["credit"]))' "$rows" "$missing")"
+for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login"], a["group"], a["leverage"], a["balance"], a["credit"]))' "$rows" "$missing" "$floor")"
   local body bad list
   body="$(sed -n 1p <<< "$plan")"
   bad="$(sed -n 2p <<< "$plan")"
   list="$(sed -n '3,$p' <<< "$plan")"
-  say "模拟器里少了 crm 有的 $(wc -w <<< "$missing") 个 MT5 账号（crm 一共 $n 个；mt5-sim 换版本前没落盘或数据卷被删过）。按 crm 的镜像补回："
-  [ -z "$list" ] || say "$list"
-  [ -z "$bad" ] || say "  补不了（crm 镜像里组或杠杆不明，先在后台\"MT5\"页立即同步或找研发）：$bad"
+  if [ -n "$missing" ]; then
+    say "模拟器里少了 crm 有的 $(wc -w <<< "$missing") 个 MT5 账号（crm 一共 $n 个；mt5-sim 换版本前没落盘或数据卷被删过）。按 crm 的镜像补回："
+    [ -z "$list" ] || say "$list"
+    [ -z "$bad" ] || say "  补不了（crm 镜像里组或杠杆不明，先在后台\"MT5\"页立即同步或找研发）：$bad"
+  fi
+  [ "$behind" = 0 ] || say "模拟器的成交号从头数了（crm 已经见过的最大成交号 / 持仓号是 $floor）：不改的话新成交会和旧号撞上，crm 当成已入过、静默跳过、不算佣金。会把模拟器的成交号、单号抬到 $floor 之后。"
   if [ "$confirm" != 1 ]; then
     say "补回来的只有账号和余额、信用：以前的成交、持仓补不回来；MT5 密码是随机的（谁都不知道），客户要在门户\"账户\"页改 MT5 密码。"
     say "确认就加 --confirm 再执行一次：sudo crm sim-restore --confirm"
     exit 2
   fi
-  [ -n "$list" ] || { say "✗ 没有能补的账号"; exit 1; }
+  [ -n "$list" ] || [ "$behind" = 1 ] || { say "✗ 没有能补的账号"; exit 1; }
   out="$(sim_call POST /sim/demo/restore-accounts "$body")" || exit 4
   { read -r code; read -r res; } < <(ops_json <<< "$out")
   if [ "$code" != 200 ]; then say "✗ 没有补（模拟器回 $code）：$(restore_refusal "$res")"; exit 1; fi
@@ -1506,7 +1522,8 @@ import json, sys
 a = json.loads(sys.argv[1]).get("answer") or {}
 print("✓ 已补回 %d 个账号：%s" % (len(a.get("added") or []), " ".join(str(x) for x in a.get("added") or [])))
 if a.get("skipped"): print("  这期间模拟器里已经有了、没动：%s" % " ".join(str(x) for x in a["skipped"]))
-print("crm 下一次账号同步（每 10 分钟，或后台\"MT5\"页立即同步）余额对得上、不报差异；以前的成交、持仓补不回来，MT5 密码要客户在门户重设。")' "$res"
+if sys.argv[2] == "1": print("✓ 成交号接上了：模拟器下一笔成交号从 %s 起（crm 见过的最大是 %s）" % (a.get("nextDeal"), sys.argv[3]))
+print("crm 下一次账号同步（每 10 分钟，或后台\"MT5\"页立即同步）余额对得上、不报差异；以前的成交、持仓补不回来，MT5 密码要客户在门户重设。")' "$res" "$behind" "$floor"
   [ -z "$bad" ] || exit 1
 }
 demo_seed_usage() { say "用法：sudo crm demo-seed --operator <姓名> [--confirm] [--resume]（--resume = 上次灌到一半断了，接着灌）"; exit 2; }
@@ -1570,9 +1587,22 @@ cmd_demo_seed() {
   fi
   again="sudo crm demo-seed --operator $op --resume --confirm"
   # ⓪ 灌数前先看模拟器里的账号齐不齐（crm-demo-env#5：mt5-sim 换版本丢过数据时，接着灌会在空模拟器里开新号、旧账号对不上）
-  local rows missing
+  local rows missing floor
   rows="$(sim_crm_accounts)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
-  missing="$(sim_missing_logins <<< "$rows")" || exit $?
+  floor=0
+  if [ -n "$rows" ]; then
+    floor="$(sim_deal_floor)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+    [[ "$floor" =~ ^[0-9]{1,19}$ ]] || floor=0
+  fi
+  missing="$(sim_missing_logins "$floor" <<< "$rows")" || exit $?
+  if grep -qx '@@behind' <<< "$missing"; then
+    missing="$(grep -vx '@@behind' <<< "$missing")" || true
+    if [ -z "$missing" ]; then
+      say "✗ 没有灌：MT5 模拟器的成交号从头数了（crm 已经见过到 $floor 号；mt5-sim 换版本前没落盘或数据卷被删过），接着灌的成交会和旧号撞上、crm 静默跳过不算佣。"
+      say "  先接上再灌：sudo crm sim-restore（看要做什么）→ sudo crm sim-restore --confirm → 再执行本命令"
+      exit 1
+    fi
+  fi
   if [ -n "$missing" ]; then
     say "✗ 没有灌：MT5 模拟器里少了 crm 有的 $(wc -w <<< "$missing") 个账号（$(paste -sd ' ' <<< "$missing")；mt5-sim 换版本前没落盘或数据卷被删过）。"
     say "  先补回来再灌：sudo crm sim-restore（看要补哪些）→ sudo crm sim-restore --confirm → 再执行本命令"

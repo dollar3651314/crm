@@ -724,6 +724,17 @@ jobs:
           CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
           CRM_DEMO_JUNIT: junit-demo-persist.xml
         run: npx playwright test -c playwright.demo.config.ts demo-persist.spec.ts
+      # crm-demo-env-review#4 🔴1：mt5-sim 数据卷丢了（删掉状态文件再起来，成交号从 1 数）→ crm sim-restore 补账号、把成交号接到 crm 见过的最大号之后 →
+      # demo-trade 的成交号不和旧号撞 → 上级 IB 出佣金（以前撞号的成交 crm 静默跳过、不算佣）。等算佣要 2～3 分钟；放最后：模拟器的假邮件、TopUP 记录跟着清空
+      - name: 模拟器卷丢了 → crm sim-restore 补账号、接上成交号 → 造成交 → 佣金出来
+        working-directory: e2e
+        env:
+          CRM_E2E_INFERRED_REQUIRED: "1"
+          CRM_E2E_COMPOSE_PROJECT: crm
+          CRM_E2E_INFERRED_FILE: reports/inferred-hits-demo-restore.txt
+          CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
+          CRM_DEMO_JUNIT: junit-demo-restore.xml
+        run: npx playwright test -c playwright.demo.config.ts demo-restore.spec.ts
       # 和 e2e job 的"整套日志里没有密钥和证件号"同一个扫描：这一套各容器的全部日志（上一步 docker restart 的 mt5-sim 是同一个容器，重启前的日志还在），另加模拟器密钥和 crm demo-seed 生成的演示密码、2FA 密钥
       - name: 整套日志里没有密钥和演示密码
         if: always()

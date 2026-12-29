@@ -69,5 +69,15 @@ class SimStoreAppTest {
     assertThat(acc.path("Balance").asDouble()).isEqualTo(3086.5);
     assertThat(c.api("/api/user/get", "login", have).path("answer").path("Leverage").asInt()).as("已经在的不动").isEqualTo(100);
     assertThat(c.sim("/sim/demo/missing", "logins", List.of(have, 8000007L)).path("answer").path("missing").toString()).isEqualTo("[]");
+    // crm-demo-env-review#4 🔴1：带 crm 见过的最大成交号 → behind；不带 = false；dealFloor 不对 → 400、号不动；空账号列表只抬号
+    assertThat(c.sim("/sim/demo/missing", "logins", List.of(have), "dealFloor", 900).path("answer").path("behind").asBoolean()).isTrue();
+    assertThat(c.sim("/sim/demo/missing", "logins", List.of(have)).path("answer").path("behind").asBoolean()).isFalse();
+    assertThatThrownBy(() -> c.sim("/sim/demo/restore-accounts", "accounts", List.of(), "dealFloor", "x")).hasMessageContaining("HTTP 400");
+    assertThatThrownBy(() -> c.sim("/sim/demo/restore-accounts", "accounts", List.of(), "dealFloor", -5)).hasMessageContaining("HTTP 400");
+    assertThat(sim.countersBehind(900)).isTrue();
+    JsonNode up = c.sim("/sim/demo/restore-accounts", "accounts", List.of(), "dealFloor", 900).path("answer");
+    assertThat(up.path("nextDeal").asLong()).isEqualTo(901);
+    assertThat(up.path("added").toString()).isEqualTo("[]");
+    assertThat(c.sim("/sim/demo/missing", "logins", List.of(have), "dealFloor", 900).path("answer").path("behind").asBoolean()).isFalse();
   }
 }

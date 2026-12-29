@@ -208,4 +208,83 @@ class SimStoreTest {
         new Mt5Sim.AccountSpec(8000021L, "real\\standard", 0, 1, 0, "")))).isInstanceOf(Mt5Error.class).hasMessageContaining("8000021");
     assertThat(sim.hasLogin(8000020L)).isFalse();
   }
+
+  /**
+   * crm-demo-env-review#4 🔴1 复现：丢数据前成交号到了 5、持仓号到了 4；新模拟器从 1 数，补回账号后再成交会重用 crm 已入过的号（crm 静默跳过、不算佣）。
+   * 补账号时带上 crm 见过的最大号 → 之后的成交号、持仓号都在它之上；只抬不降；负数拒绝且什么都不改。
+   */
+  @Test
+  void 丢了数据从1数_补账号带crm见过的最大号_新成交号和持仓号都在它之上() {
+    Mt5Sim old = newSim();
+    old.userAdd(8000007L, "real\\standard", 200, "C7", "", "Main1234", "Inv12345");
+    old.balance(8000007L, Model.DEAL_BALANCE, 1000, "DEP", false, "gateway");
+    old.demoTrade(8000007L, "EURUSD", 0.1, 5, 0);
+    Map<String, Object> second = old.demoTrade(8000007L, "EURUSD", 0.1, 5, 0);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> closed = (Map<String, Object>) second.get("closed");
+    long crmMaxDeal = ((Number) closed.get("dealOut")).longValue();
+    long crmMaxPos = ((Number) closed.get("position")).longValue();
+    long floor = Math.max(crmMaxDeal, crmMaxPos);
+
+    // 没带 floor：照旧从 1 数（这就是审查探针里撞号的样子）
+    Mt5Sim naive = newSim();
+    naive.restoreAccounts(List.of(new Mt5Sim.AccountSpec(8000007L, "real\\standard", 200, 1000, 0, "C7")));
+    @SuppressWarnings("unchecked")
+    long reused = ((Number) ((Map<String, Object>) naive.demoTrade(8000007L, "EURUSD", 0.1, 5, 0).get("closed")).get("dealIn")).longValue();
+    assertThat(reused).as("不抬号就会重用 crm 见过的号").isLessThanOrEqualTo(crmMaxDeal);
+
+    Mt5Sim sim = newSim();
+    assertThat(sim.countersBehind(floor)).as("新模拟器的号落在 crm 见过的号里").isTrue();
+    assertThat(sim.countersBehind(0)).as("0 = 不比").isFalse();
+    assertThatThrownBy(() -> sim.restoreAccounts(List.of(new Mt5Sim.AccountSpec(8000007L, "real\\standard", 200, 1000, 0, "C7")), -1))
+        .isInstanceOf(Mt5Error.class).hasMessageContaining("dealFloor");
+    assertThat(sim.hasLogin(8000007L)).as("拒绝时一个账号都不补").isFalse();
+    assertThat(sim.countersBehind(floor)).as("拒绝时号也不动").isTrue();
+    Map<String, Object> r = sim.restoreAccounts(List.of(new Mt5Sim.AccountSpec(8000007L, "real\\standard", 200, 1000, 0, "C7")), floor);
+    assertThat(r.get("nextDeal")).isEqualTo(floor + 1);
+    assertThat(r.get("nextOrder")).isEqualTo(floor + 1);
+    assertThat(sim.countersBehind(floor)).isFalse();
+    @SuppressWarnings("unchecked")
+    Map<String, Object> now = (Map<String, Object>) sim.demoTrade(8000007L, "EURUSD", 0.1, 5, 0).get("closed");
+    assertThat(((Number) now.get("dealIn")).longValue()).isGreaterThan(crmMaxDeal);
+    assertThat(((Number) now.get("dealOut")).longValue()).isGreaterThan(crmMaxDeal);
+    assertThat(((Number) now.get("position")).longValue()).as("持仓号 = 开仓单号，也不撞").isGreaterThan(crmMaxPos);
+    long dep = ((Number) sim.balance(8000007L, Model.DEAL_BALANCE, 1, "X", false, "gateway").get("ticket")).longValue();
+    assertThat(dep).as("余额成交的号也在上面").isGreaterThan(floor);
+    // 只抬不降：再带一个小的 floor、只抬号（空账号列表）
+    Map<String, Object> again = sim.restoreAccounts(List.of(), 1);
+    assertThat(((Number) again.get("nextDeal")).longValue()).isEqualTo(dep + 1);
+    assertThat(again.get("added")).isEqualTo(List.of());
+
+    // 成交号已经在上面、单号（持仓号）还落在里面，也算落后：抬的是两个号
+    Mt5Sim half = newSim();
+    half.userAdd(8000007L, "real\\standard", 200, "C7", "", "Main1234", "Inv12345");
+    half.insertDeal(new Mt5Sim.DealSpec(floor + 10, 8000007L, null, null, null, null, null, null, null, null, null, null, null, null));
+    assertThat(half.countersBehind(floor)).as("单号还在 crm 见过的持仓号里 → 下一笔开仓的持仓号会撞").isTrue();
+    half.restoreAccounts(List.of(), floor);
+    assertThat(half.countersBehind(floor)).isFalse();
+    // 反过来：单号已经在上面、成交号还落在里面（正常操作造不出来，用落盘恢复直接给两个号），也算落后
+    Mt5Sim low = newSim();
+    Mt5Sim.State[] st = new Mt5Sim.State[1];
+    low.writeState(x -> st[0] = x);
+    Mt5Sim.State s0 = st[0];
+    low.restore(new Mt5Sim.State(s0.users(), s0.positions(), s0.deals(), s0.lastPrice(), s0.nextLogin(), 2, floor + 5, s0.maskMode(), s0.batchPaging(),
+        s0.delayedEvents(), s0.symbols(), s0.groups()));
+    assertThat(low.countersBehind(floor)).as("成交号还在 crm 见过的号里 → 下一笔成交号会撞").isTrue();
+    low.restoreAccounts(List.of(), floor);
+    assertThat(low.countersBehind(floor)).isFalse();
+  }
+
+  @Test
+  void 状态文件只有自己能读写_0600_上次留下的宽权限tmp也换掉() throws Exception {
+    Mt5Sim sim = newSim();
+    Files.writeString(dir.resolve(SimStore.FILE + ".tmp"), "半截");
+    Files.setPosixFilePermissions(dir.resolve(SimStore.FILE + ".tmp"), java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+    SimStore store = new SimStore(dir, sim, null, null);
+    store.start();
+    sim.userAdd(8000001L, "real\\standard", 200, "A", "", "Main1234", "Inv12345");
+    store.stop();
+    assertThat(java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(dir.resolve(SimStore.FILE)))).isEqualTo("rw-------");
+    assertThat(Files.exists(dir.resolve(SimStore.FILE + ".tmp"))).isFalse();
+  }
 }

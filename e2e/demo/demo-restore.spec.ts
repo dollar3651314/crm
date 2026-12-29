@@ -1,0 +1,52 @@
+import { expect, test } from '../support/fixtures';
+import { sql, wipeSimState } from '../support/backend';
+import { crm, crmStatus, customer } from './demo-support';
+
+// mt5-sim 数据卷丢了以后补回来（crm-demo-env-review#4 🔴1，也补上 🟡2 说的"sim-restore 真机路径没有 e2e"）：
+// 测试服 2026-12-29 08:46 丢过一次数据，模拟器从成交号 1 重新数；只补账号不接成交号的话，新成交会重用 crm deal_copy 里已有的号，
+// crm 当成"已入过"静默跳过、上级 IB 不出佣金，余额却对得上，没有任何提示。
+// 前提：前面几步已经灌好演示数据、造过成交（demo-seed / demo-trade / demo-persist）。
+// 主流程：记下 crm 见过的最大成交号 → 删掉模拟器的状态文件、重启（= 卷丢了）→ crm sim-restore 列出缺的账号和"成交号从头数了"、demo-seed 拦住 →
+// sim-restore --confirm 补账号、接上成交号 → 再查是齐的 → demo-trade 的成交号都在旧号之上 → 上级 IB 的佣金出来。
+
+const LOT_RATE = 5; // 演示返佣方案一级 IB 每手 5.00（mt5-sim DemoSeeder.ibApply）
+
+test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade 成交号不撞 → 上级 IB 出佣金', async () => {
+  test.setTimeout(600_000);
+  const anan = customer('anan');
+  const accountsInCrm = Number(sql('SELECT COUNT(*) FROM mt_account;'));
+  const floor = Number(sql('SELECT GREATEST(IFNULL((SELECT MAX(deal) FROM deal_copy), 0), IFNULL((SELECT MAX(position_id) FROM deal_copy), 0));'));
+  expect(floor, '前面几步造过成交、crm 拉进了 deal_copy').toBeGreaterThan(4);
+
+  // ① 卷丢了：模拟器从空的开始
+  wipeSimState();
+  await expect.poll(() => crmStatus('sim-restore').status, { timeout: 90_000, intervals: [2_000] }).toBe(2);
+  const plan = crmStatus('sim-restore');
+  expect(plan.stdout).toContain(`模拟器里少了 crm 有的 ${accountsInCrm} 个 MT5 账号`);
+  expect(plan.stdout).toMatch(/模拟器的成交号从头数了（crm 已经见过的最大成交号 \/ 持仓号是 \d+）/);
+  // demo-seed 灌之前也拦住（不要演示管理员令牌、不开始灌）
+  const seed = crmStatus('demo-seed', '--operator', 'CI', '--confirm');
+  expect(seed.status, seed.stdout).toBe(1);
+  expect(seed.stdout).toContain('✗ 没有灌：MT5 模拟器里少了 crm 有的');
+  expect(seed.stdout).not.toContain('✓');
+
+  // ② 补回来：账号 + 成交号一起
+  const done = crm('sim-restore', '--confirm');
+  expect(done).toContain(`✓ 已补回 ${accountsInCrm} 个账号`);
+  const next = Number(done.match(/✓ 成交号接上了：模拟器下一笔成交号从 (\d+) 起（crm 见过的最大是 (\d+)）/)?.[1]);
+  expect(next).toBeGreaterThan(floor);
+  expect(crm('sim-restore')).toContain(`✓ 模拟器里账号是齐的（crm 有 ${accountsInCrm} 个 MT5 账号，模拟器里都有），成交号也接得上`);
+
+  // ③ 造成交：开仓、平仓、持仓的号都在 crm 见过的号之上；上级 IB 出佣金（0.10 手 × 5.00）
+  const out = crm('demo-trade', anan.customerNo, '--lots', '0.10', '--profit', '3.00', '--hold-lots', '0');
+  const m = out.match(/已平仓：.*（成交号 (\d+)、(\d+)）/);
+  expect(m, out).toBeTruthy();
+  const [dealIn, dealOut] = [Number(m?.[1]), Number(m?.[2])];
+  expect(dealIn).toBeGreaterThan(floor);
+  expect(dealOut).toBeGreaterThan(floor);
+  await expect
+    .poll(() => sql(`SELECT COUNT(*) FROM commission_item WHERE deal = ${dealOut};`), { timeout: 300_000, intervals: [5_000] })
+    .toBe('1');
+  expect(Number(sql(`SELECT amount FROM commission_item WHERE deal = ${dealOut};`))).toBeCloseTo(0.1 * LOT_RATE, 2);
+  expect(sql(`SELECT login FROM deal_copy WHERE deal = ${dealOut};`), 'crm 入的是这笔新成交（不是旧号上的别的成交）').toBe(sql(`SELECT login FROM mt_account a JOIN customer c ON c.id = a.customer_id WHERE c.customer_no = '${anan.customerNo}' ORDER BY a.login LIMIT 1;`));
+});

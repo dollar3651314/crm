@@ -59,7 +59,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
       // 第 8 批 B8-2：进 mysql 容器 cat binlog 回 binlogdata；SHOW BINARY LOGS 回 binlogs、@@server_uuid 回 uuid；opts.binlogFail 让回放 binlog 那次失败
       `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
-      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM mt_account ORDER BY login'*) cat "${bin}/simaccounts" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
+      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM mt_account ORDER BY login'*) cat "${bin}/simaccounts" ;; *'FROM deal_copy'*) cat "${bin}/dealfloor" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
       `case "$in" in *'restore.sql'*) [ -f "${bin}/mysqlfail" ] && exit 1 ;; esac; exit 0 ;; esac\n` +
       // 第 8 批 B8-2：证件卷（compose run crm-app）：打包回 kyc，解包把标准输入记到 kycin
       `case "$*" in compose*' run '*'-cf - .'*) cat "${bin}/kyc"; exit 0 ;; compose*' run '*'tar -xf'*) cat > "${bin}/kycin"; exit 0 ;; esac\n` +
@@ -91,6 +91,8 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'demoaccounts'), opts.demoAccounts ?? '');
   // crm-demo-env#5：crm sim-restore / demo-seed 前置检查读的 crm 账号镜像（登录号 \t 组 \t 杠杆 \t 余额 \t 信用）；默认没有账号
   writeFileSync(join(bin, 'simaccounts'), opts.simAccounts ?? '');
+  // crm-demo-env-review#4 🔴1：crm 见过的最大成交号 / 持仓号（sim-restore、demo-seed 前置检查只读查）；默认 0
+  writeFileSync(join(bin, 'dealfloor'), opts.dealFloor ?? '0\n');
   if (opts.appProfiles !== null) writeFileSync(join(bin, 'appenv'), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${opts.appProfiles ?? 'staging,test'}\nTZ=UTC\n`);
   if (opts.noApp) writeFileSync(join(bin, 'noapp'), '');
   if (opts.logs !== undefined) writeFileSync(join(bin, 'logs'), opts.logs);
@@ -4403,7 +4405,7 @@ test('crm-demo-env#5 crm sim-restore：只读查 crm 镜像 → 问模拟器缺�
   assert.match(r.stdout, /补不了（crm 镜像里组或杠杆不明.*）：8000010/);
   assert.match(r.stdout, /确认就加 --confirm/);
   assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing'], '不带 --confirm 不补');
-  assert.deepEqual(JSON.parse(df.sim.calls()[0].split('\t')[1]), { logins: [8000007, 8000008, 8000009, 8000010] });
+  assert.deepEqual(JSON.parse(df.sim.calls()[0].split('\t')[1]), { logins: [8000007, 8000008, 8000009, 8000010], dealFloor: 0 });
   assert.ok(d.mysqlIn().some((q) => /^SELECT login, .* FROM mt_account ORDER BY login;$/.test(q)), '只读 SELECT');
 
   d = fakeDocker('', resolved(), { simAccounts: MIRROR });
@@ -4445,7 +4447,64 @@ test('crm-demo-env#5 crm sim-restore：只读查 crm 镜像 → 问模拟器缺�
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /✗ 没有补（模拟器回 400）：账号 8000007 的组/);
   assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing', 'POST /sim/demo/restore-accounts'], '模拟器拒了不重试');
-  assert.equal(d.calls().match(/exec -T mysql/g)?.length, 1, '只查了一次库（只读）');
+  // crm-demo-env-review#4 🔴1 起多查一次 crm 见过的最大成交号：两次都只是一句 SELECT（只读）
+  assert.equal(d.calls().match(/exec -T mysql/g)?.length, 2, '查了两次库：账号镜像 + 最大成交号');
+  assert.ok(d.mysqlIn().every((q) => /^SELECT [^;]*;\n?$/.test(q)), '都是只读的一句 SELECT：' + d.mysqlIn().join(' | '));
+});
+
+test('crm-demo-env-review#4 🔴1 crm sim-restore：模拟器的成交号从头数了（账号齐、或也缺账号）→ 列出、--confirm 才把成交号抬到 crm 见过的最大号之后；demo-seed 灌前也拦', () => {
+  const two = MIRROR.split('\n').slice(0, 2).join('\n') + '\n';
+  const behind = (...logins) => http(200, { retcode: '0 Done', answer: { missing: logins, behind: true } });
+  // 账号齐、号落后：不带 --confirm 只说明、退出 2，不抬号
+  let d = fakeDocker('', resolved(), { simAccounts: two, dealFloor: '1207\n' });
+  let df = demoFake({ missing: behind() });
+  let r = demoRun(['sim-restore'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /模拟器的成交号从头数了（crm 已经见过的最大成交号 \/ 持仓号是 1207）/);
+  assert.doesNotMatch(r.stdout, /模拟器里少了/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing'], '不带 --confirm 不抬号');
+  assert.equal(JSON.parse(df.sim.calls()[0].split('\t')[1]).dealFloor, 1207, '把 crm 见过的最大号交给模拟器比');
+  assert.ok(d.mysqlIn().some((q) => /FROM deal_copy/.test(q) && /FROM fund_tx/.test(q) && /^SELECT GREATEST\(/.test(q)), '最大号是只读查的（成交、持仓、资金单）');
+  // --confirm：只抬号（账号列表为空）
+  d = fakeDocker('', resolved(), { simAccounts: two, dealFloor: '1207\n' });
+  df = demoFake({ missing: behind(), restore: http(200, { retcode: '0 Done', answer: { added: [], skipped: [], nextDeal: 1208, nextOrder: 1208 } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /✓ 成交号接上了：模拟器下一笔成交号从 1208 起（crm 见过的最大是 1207）/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing', 'POST /sim/demo/restore-accounts']);
+  assert.deepEqual(JSON.parse(df.sim.calls()[1].split('\t')[1]), { accounts: [], dealFloor: 1207 });
+  // 也缺账号：补账号和抬号是同一次请求
+  d = fakeDocker('', resolved(), { simAccounts: two, dealFloor: '88\n' });
+  df = demoFake({ missing: behind(8000008), restore: http(200, { retcode: '0 Done', answer: { added: [8000008], skipped: [], nextDeal: 89, nextOrder: 89 } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✓ 已补回 1 个账号：8000008/);
+  assert.match(r.stdout, /✓ 成交号接上了/);
+  const body = JSON.parse(df.sim.calls()[1].split('\t')[1]);
+  assert.equal(body.dealFloor, 88);
+  assert.deepEqual(body.accounts.map((a) => a.login), [8000008]);
+  // 号接得上（模拟器说不落后）→ 不抬、不打"接上了"
+  d = fakeDocker('', resolved(), { simAccounts: two, dealFloor: '88\n' });
+  df = demoFake({ missing: http(200, { retcode: '0 Done', answer: { missing: [], behind: false } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /成交号也接得上，不用补/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing']);
+  // 最大号查出来是空（新库、没有成交）→ 按 0 交给模拟器（= 不比）
+  d = fakeDocker('', resolved(), { simAccounts: two, dealFloor: '' });
+  df = demoFake({ missing: http(200, { retcode: '0 Done', answer: { missing: [], behind: false } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(JSON.parse(df.sim.calls()[0].split('\t')[1]).dealFloor, 0);
+  // demo-seed：账号齐、号落后 → 停下、提示先 sim-restore、不要演示管理员令牌、不开始灌
+  d = fakeDocker('', resolved(), { simAccounts: two, dealFloor: '1207\n' });
+  df = demoFake({ missing: behind() });
+  r = demoRun(['demo-seed', '--operator', 'Amos', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /✗ 没有灌：MT5 模拟器的成交号从头数了（crm 已经见过到 1207 号/);
+  assert.match(r.stdout, /先接上再灌：sudo crm sim-restore/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing'], '不开始灌');
+  assert.equal(df.ops.calls().length, 0, '不要演示管理员令牌');
 });
 
 test('crm-demo-env#5 crm sim-restore 拒绝：生产机（四种判定）记"拒绝·服务器命令"、不查库不进模拟器；参数不对 → 2；非 root → 2', () => {

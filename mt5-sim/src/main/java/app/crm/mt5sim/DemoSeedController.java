@@ -94,7 +94,9 @@ public class DemoSeedController {
   public ResponseEntity<Map<String, Object>> missing(@RequestBody Map<String, Object> b) {
     try {
       java.util.List<Long> logins = ((java.util.List<?>) b.get("logins")).stream().map(x -> Long.parseLong(String.valueOf(x))).toList();
-      return ResponseEntity.ok(WebApiController.ok(Map.of("missing", sim.missingLogins(logins))));
+      // crm-demo-env-review#4 🔴1：dealFloor = crm 见过的最大成交号 / 持仓号（可不带）→ behind = 模拟器下一笔会和它们撞号
+      long floor = b.get("dealFloor") == null ? 0 : Long.parseLong(String.valueOf(b.get("dealFloor")));
+      return ResponseEntity.ok(WebApiController.ok(Map.of("missing", sim.missingLogins(logins), "behind", sim.countersBehind(floor))));
     } catch (RuntimeException e) {
       return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "logins 要是登录号数组"));
     }
@@ -102,12 +104,15 @@ public class DemoSeedController {
 
   /**
    * 按 crm 的镜像补回模拟器里没有的账号（crm-demo-env#5，{@code crm sim-restore}）：{accounts: [{login, group, leverage, balance, credit, name}]}
-   * → {added, skipped}；已在模拟器里的不动。参数不对 400、一个都不补
+   * → {added, skipped, nextDeal, nextOrder}；已在模拟器里的不动。可带 dealFloor（crm 见过的最大成交号 / 持仓号）：把成交号、单号抬到它之上
+   * （crm-demo-env-review#4 🔴1；accounts 可以是空数组 = 只抬号）。参数不对 400、一个都不补
    */
   @PostMapping("/restore-accounts")
   public ResponseEntity<Map<String, Object>> restoreAccounts(@RequestBody Map<String, Object> b) {
     java.util.List<Mt5Sim.AccountSpec> specs = new java.util.ArrayList<>();
+    long floor;
     try {
+      floor = b.get("dealFloor") == null ? 0 : Long.parseLong(String.valueOf(b.get("dealFloor")));
       for (Object o : (java.util.List<?>) b.get("accounts")) {
         Map<?, ?> a = (Map<?, ?>) o;
         specs.add(new Mt5Sim.AccountSpec(Long.parseLong(String.valueOf(a.get("login"))), String.valueOf(a.get("group")),
@@ -115,10 +120,10 @@ public class DemoSeedController {
             Double.parseDouble(String.valueOf(a.get("credit"))), a.get("name") == null ? "" : String.valueOf(a.get("name"))));
       }
     } catch (RuntimeException e) {
-      return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "accounts 要是 [{login, group, leverage, balance, credit, name}]"));
+      return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "accounts 要是 [{login, group, leverage, balance, credit, name}]，dealFloor 要是整数"));
     }
     try {
-      return ResponseEntity.ok(WebApiController.ok(sim.restoreAccounts(specs)));
+      return ResponseEntity.ok(WebApiController.ok(sim.restoreAccounts(specs, floor)));
     } catch (Mt5Error e) {
       return ResponseEntity.badRequest().body(Map.of("retcode", e.retcode(), "message", e.getMessage()));
     }

@@ -120,6 +120,16 @@ public class Mt5Sim {
    * 余额直接写、不造入金成交（不然 crm 对账会多出一笔不认识的余额成交）。回 {added: [...], skipped: [...]}
    */
   public synchronized Map<String, Object> restoreAccounts(List<AccountSpec> specs) {
+    return restoreAccounts(specs, 0);
+  }
+
+  /**
+   * 同上，再把成交号、单号（持仓号 = 开仓单号）抬到 crm 见过的最大号之上（crm-demo-env-review#4 🔴1）：模拟器丢了数据从 1 重新数，
+   * 新成交会和 crm deal_copy 里已有的号撞上，crm 按"已入过"静默跳过、不算佣。floor = crm 见过的最大成交号 / 持仓号 / 资金单 deal 号；只抬不降，0 = 不动。
+   * 回 {added, skipped, nextDeal, nextOrder}
+   */
+  public synchronized Map<String, Object> restoreAccounts(List<AccountSpec> specs, long floor) {
+    if (floor < 0) throw new Mt5Error(Mt5Error.PARAMS, "dealFloor 不能是负数");
     for (AccountSpec a : specs) {
       if (a.login() <= 0 || a.group() == null || a.group().isBlank() || a.leverage() < 1 || a.leverage() > 1000 || !Double.isFinite(a.balance())
           || !Double.isFinite(a.credit())) {
@@ -152,7 +162,14 @@ public class Mt5Sim {
       added.add(u.login);
     }
     while (users.containsKey(nextLogin)) nextLogin++;
-    return Map.of("added", added, "skipped", skipped);
+    if (floor >= nextDeal) nextDeal = floor + 1;
+    if (floor >= nextOrder) nextOrder = floor + 1;
+    return Map.of("added", added, "skipped", skipped, "nextDeal", nextDeal, "nextOrder", nextOrder);
+  }
+
+  /** 成交号、单号是不是落在 crm 见过的号里（下一笔会撞号）：floor 见上；0 = 不比 */
+  public synchronized boolean countersBehind(long floor) {
+    return floor > 0 && (nextDeal <= floor || nextOrder <= floor);
   }
 
   /** 这些登录号里模拟器没有的（灌数前的前置检查用） */
