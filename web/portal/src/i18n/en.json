@@ -12,11 +12,13 @@
     "me": "Me",
     "accounts": "Accounts",
     "deposit": "Deposit",
+    "money": "Funds",
     "transferSoon": "Transfer",
     "transfer": "Transfer",
     "withdrawSoon": "Withdraw",
     "tabLabel": "Bottom menu",
     "withdraw": "Withdraw",
+    "records": "Records",
     "commission": "Commission",
     "invite": "Invite sub-IBs",
     "ibClients": "My clients",
@@ -205,7 +207,8 @@
     "waitHint": "The status updates after on-chain confirmations. Please do not send again.",
     "recentTitle": "Recent deposits",
     "recentEmpty": "No deposits yet",
-    "recentHint": "Your latest deposit appears here after on-chain confirmation (list opens next batch).",
+    "recentAll": "View all",
+    "recentError": "Recent deposits could not be loaded. Refresh later or open Records.",
     "kycTitle": "Complete verification before depositing",
     "kycHint": "Finish identity verification first; the dedicated address appears once approved.",
     "goKyc": "Verify now",
@@ -550,8 +553,6 @@
       "WAIT_PAYMENT": "Payment processing",
       "REFUNDED": "Refunded to wallet",
       "WITHDRAWN": "Withdrawn",
-      "REJECTED": "Rejected",
-      "WITHDRAWN": "Withdrawn",
       "REJECTED": "Rejected"
     },
     "unknown": "The withdrawal result is unknown. Do not submit it again; check back later."
@@ -625,5 +626,54 @@
     "noMatch": "No results match the filters",
     "clear": "Clear filters",
     "emptySpan": "Only records in the selected period are shown (dates above); choose a longer period under \"Date range\" to see older ones"
+  },
+  "rec": {
+    "title": "Records",
+    "sub": "Your deposits, withdrawals, transfers and manual adjustments, newest first. Times are server time.",
+    "kind": "Type",
+    "allKinds": "All types",
+    "stateLabel": "Status",
+    "allStates": "All statuses",
+    "kind_DEPOSIT": "Deposit",
+    "kind_WITHDRAW": "Withdrawal",
+    "kind_TRANSFER": "Transfer",
+    "kind_ADJUSTMENT": "Adjustment",
+    "type": {
+      "DEPOSIT": "Deposit",
+      "WITHDRAW": "Withdrawal",
+      "WALLET_TO_MT5": "Wallet → MT5",
+      "MT5_TO_WALLET": "MT5 → Wallet",
+      "TRANSFER_PARENT": "Account transfer",
+      "ADJUSTMENT": "Manual adjustment",
+      "MT5_BALANCE": "MT5 balance adjustment"
+    },
+    "state": {
+      "DONE": "Completed",
+      "IN_PROGRESS": "Processing",
+      "PARTIAL": "Partly completed",
+      "FAILED": "Failed",
+      "CANCELLED": "Withdrawn",
+      "REVERSED": "Reversed"
+    },
+    "count": "Count",
+    "depositSum": "Deposits",
+    "withdrawSum": "Withdrawals",
+    "net": "Net deposits",
+    "netHint": "Deposits exclude reversed ones; withdrawals count completed and processing ones; net = deposits − withdrawals, excluding transfers and adjustments.",
+    "truncated": "Too many records in this period; showing the latest {{n}}. Narrow the date range to see older ones.",
+    "empty": "No fund records in this period",
+    "time": "Time",
+    "amount": "Amount (USDT)",
+    "detail": "Details",
+    "loginTo": "{{from}} → {{to}}",
+    "toMt5": "To MT5 {{login}}",
+    "fromMt5": "From MT5 {{login}}"
+  },
+  "money": {
+    "title": "Funds",
+    "depositHint": "Top up USDT to your wallet",
+    "transferHint": "Move between wallet and MT5",
+    "withdrawHint": "Withdraw to an on-chain address",
+    "recordsHint": "Deposits, withdrawals, transfers, adjustments"
   }
 }

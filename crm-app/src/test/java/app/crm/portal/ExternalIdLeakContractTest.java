@@ -614,6 +614,28 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     err("GET /api/portal/ib/rates", null, getAs("/api/portal/ib/rates")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/rates", a, getAs("/api/portal/ib/rates", sessionA3)).andExpect(status().isNotFound());
 
+    // crm-funds-list#1 门户资金记录（L16）：入金、人工调整（原因里故意带一个单号）、MT5 余额调整各放一张，加上前面的划转、互转、出金，
+    // 回应里出现单号、自增 id 就红；人工调整的原因摘要里的单号要换成"（单号）"，MT5 余额调整不写原因（S-Q25）
+    // 造的三张单用本类的时钟时刻（资金记录默认近 30 天按服务器日筛），扫完删掉（存量名单只许变短）
+    int recSeq = 100_000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(800_000);
+    java.time.LocalDateTime recAt = java.time.LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, provider, provider_event_id, paid_amount, to_chain, server_day, created_at, updated_at)"
+        + " VALUES (?, 'DEPOSIT', 'RECEIVED', ?, 30.00, 'MAIN', 'TOPUP', ?, 30.00, 'TRC20', '2026-12-18', ?, ?)", "DEP-261218-" + recSeq, ib, "leak-evt-" + recSeq, recAt, recAt);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, adj_direction, adj_source, actual_amount, reason, server_day, created_at, updated_at)"
+        + " VALUES (?, 'ADJUSTMENT', 'DONE', ?, 5.00, 'MAIN', 'ADD', 'NORMAL', 5.00, ?, '2026-12-18', ?, ?)",
+        "ADJ-261218-" + recSeq, ib, "补回入金 DEP-261218-" + recSeq + " 的差额", recAt, recAt);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, mt5_deal, source, reason, server_day, created_at, updated_at)"
+        + " VALUES (?, 'MT5_BALANCE', 'DONE', ?, 7.00, '9100', 'SUBTRACT', '后台内部原因：MT5 后台改了余额', '2026-12-18', ?, ?)",
+        "MTA-261218-" + recSeq, ib, recAt, recAt);
+    call("GET /api/portal/fund-records", ib, getAs("/api/portal/fund-records", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[?(@.type == 'ADJUSTMENT')].note").value("补回入金 （单号） 的差额"))
+        .andExpect(jsonPath("$.items[?(@.type == 'MT5_BALANCE')].amount").value("-7.00"))
+        .andExpect(jsonPath("$.items[?(@.type == 'MT5_BALANCE')].note").value(org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
+    err("GET /api/portal/fund-records", null, getAs("/api/portal/fund-records")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/fund-records", ib, getAs("/api/portal/fund-records?span=99d", sessionIb)).andExpect(status().isBadRequest());
+    assertThat(jdbc.update("DELETE FROM fund_tx WHERE tx_no IN (?, ?, ?)", "DEP-261218-" + recSeq, "ADJ-261218-" + recSeq, "MTA-261218-" + recSeq))
+        .as("资金记录造的三张单扫完删掉").isEqualTo(3);
+
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
     assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();
