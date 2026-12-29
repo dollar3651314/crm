@@ -195,7 +195,7 @@ public class AdminMtController {
     }
     args.add(sz + 1);
     List<Map<String, Object>> rows = jdbc.query("SELECT a.login, a.customer_id, a.group_name, a.leverage, a.balance, a.credit, a.status, a.opened_at,"
-        + " c.customer_no, c.name, a.account_type_code" + where + " ORDER BY a.login DESC LIMIT ?", (rs, i) -> {
+        + " c.customer_no, c.name, a.account_type_code, a.missing_since" + where + " ORDER BY a.login DESC LIMIT ?", (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("login", rs.getLong(1));
       m.put("customerId", rs.getObject(2));
@@ -204,8 +204,12 @@ public class AdminMtController {
       m.put("group", rs.getString(3));
       m.put("typeCode", rs.getString(11));
       m.put("leverage", (Integer) rs.getObject(4));
-      m.put("balance", rs.getBigDecimal(5));
-      m.put("credit", rs.getBigDecimal(6));
+      // crm-mt5-sync-guard#1：同步时在 MT5 找不到 → 余额、信用不给旧快照，unsynced = true（页面显示"未同步 / 取不到"），missingSince = 从什么时候起
+      java.sql.Timestamp gone = rs.getTimestamp(12);
+      m.put("balance", gone == null ? rs.getBigDecimal(5) : null);
+      m.put("credit", gone == null ? rs.getBigDecimal(6) : null);
+      m.put("unsynced", gone != null);
+      m.put("missingSince", gone == null ? null : gone.toLocalDateTime());
       m.put("status", rs.getString(7));
       m.put("openedAt", rs.getTimestamp(8) == null ? null : rs.getTimestamp(8).toLocalDateTime());
       return m;

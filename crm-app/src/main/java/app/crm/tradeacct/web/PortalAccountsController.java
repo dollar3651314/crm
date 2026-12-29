@@ -63,8 +63,11 @@ public class PortalAccountsController {
       o.put("typeNameZh", t == null ? null : t.nameZh());
       o.put("typeNameEn", t == null ? null : t.nameEn());
       o.put("leverage", a.get("leverage"));
-      o.put("balance", a.get("balance"));
-      o.put("credit", a.get("credit"));
+      // crm-mt5-sync-guard#1：同步时在 MT5 找不到 → 余额、信用不给旧快照（null），unsynced = true，页面显示"未同步 / 取不到"
+      boolean unsynced = a.get("missingSince") != null;
+      o.put("balance", unsynced ? null : a.get("balance"));
+      o.put("credit", unsynced ? null : a.get("credit"));
+      o.put("unsynced", unsynced);
       o.put("status", a.get("status"));
       o.put("openedAt", a.get("openedAt"));
       MtLiveService.Live l = "ACTIVE".equals(a.get("status")) ? live.of(((Number) a.get("login")).longValue()) : null;
@@ -92,6 +95,8 @@ public class PortalAccountsController {
     }).toList());
     m.put("paused", open.paused());
     m.put("serverName", open.serverName());
+    // crm-proto-gap#1 第 4 项：每人最多几个交易账号在后台"系统参数"改，页面按这个数显示名额、灰按钮（不再写死 5）
+    m.put("accountLimit", open.accountLimit());
     return m;
   }
 

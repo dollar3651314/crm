@@ -221,7 +221,7 @@ class HomeTodoTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("看板框架：没有 ZJ-02 是 403；有 ZJ-02 拿到 4 张卡（位置固定、数字全是 null、还没就绪），超管也能看")
+  @DisplayName("看板：没有 ZJ-02 是 403；有 ZJ-02 拿到 4 张卡（位置固定；crm-proto-gap#1 起接上日报：就绪、数字不是 null、带近 7 天）、近 7 天每天的数，超管也能看")
   void 看板只给ZJ02() throws Exception {
     Who blind = who(role("todo_no_zj", "KH-01", "XT-01", "XT-04", "SP-01"), "没日报权限");
     getAs("/api/admin/home/dashboard", OFFICE_IP, blind.c()).andExpect(status().isForbidden());
@@ -229,11 +229,15 @@ class HomeTodoTest extends ApprovalTestSupport {
     Who can = who(role("todo_zj", "ZJ-02"), "看日报的");
     JsonNode b = body(getAs("/api/admin/home/dashboard", OFFICE_IP, can.c()).andExpect(status().isOk()));
     assertThat(b.get("source").asString()).isEqualTo("DAILY_REPORT");
-    assertThat(b.get("ready").asBoolean()).isFalse();
-    assertThat(b.get("snapshotAt").isNull()).isTrue();
+    assertThat(b.get("ready").asBoolean()).isTrue();
+    assertThat(b.get("snapshotAt").isNull()).isFalse();
+    assertThat(b.get("days")).hasSize(7);
     assertThat(b.get("cards").valueStream().map(c -> c.get("key").asString()).toList()).containsExactly("deposit", "withdrawal", "netDeposit", "registrations");
     assertThat(b.get("cards").valueStream().map(c -> c.get("titleZh").asString()).toList()).containsExactly("今天入金", "今天出金", "今天净入金", "今天新注册");
-    for (JsonNode c : b.get("cards")) assertThat(c.get("value").isNull()).as(c.get("key").asString()).isTrue();
+    for (JsonNode c : b.get("cards")) {
+      assertThat(c.get("value").isNull()).as(c.get("key").asString()).isFalse();
+      assertThat(c.get("sum7").isNull()).as(c.get("key").asString()).isFalse();
+    }
     assertThat(sources(todos(can))).as("只有 ZJ-02 的人没有待办").isEmpty();
 
     getAs("/api/admin/home/dashboard", OFFICE_IP, who("sa", "超管看看板").c()).andExpect(status().isOk());

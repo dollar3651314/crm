@@ -66,6 +66,10 @@ public enum TemplateKey {
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
   ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
       List.of("operator", "action", "category", "email"), List.of()),
+  // crm-proto-gap#1 第 4 项 #225 审查 🟡1：后台"系统参数"里钱和风控相关的三项（N13 单笔大额门槛、当天累计每档、不接受的国家）被改，
+  // 像"提醒收件人被改"一样发安全提醒：SECURITY_ALERT_EMAILS + 全部在职超管（{@link TemplateMailer#alertAlso}）；只读，V67 种子
+  PARAM_CHANGED("PARAM_CHANGED", Audience.SECURITY, "安全提醒：系统参数被改", "Security alert: system parameter changed",
+      List.of("operator", "param", "before", "after", "reason"), List.of()),
   // B147（说明书 32 的 E-40"时钟偏差异常、暂停算佣 → 提醒邮箱：高级，立即发"；技术方案 10.5 末段）：发给"设置 › 提醒邮箱"里"MT5 异常"那一类（{@link TemplateMailer#alertList}）。
   // 只读（audience 归 SECURITY 只为不能改，真实收件人见 recipients()）；V36 种子
   CLOCK_ALERT("CLOCK_ALERT", Audience.SECURITY, "提醒：MT5 时钟异常", "Alert: MT5 clock problem", List.of("level", "what", "detail"), List.of()),
@@ -122,6 +126,7 @@ public enum TemplateKey {
    *   <li>{@code ALERT_NEW}：刚加进"设置 › 提醒邮箱"的那个地址（测试邮件"已加入 crm 提醒"，{@link TemplateMailer#sendTracked}）；</li>
    *   <li>{@code ALERT_LIST}：提醒邮箱里某一类现在的收件人（时钟告警发"MT5 异常"那一类，{@link TemplateMailer#alertList}）；</li>
    *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
+   *   <li>{@code SECURITY_AND_SA}：安全提醒邮箱 + 全部在职超管（"系统参数被改"，#225 审查 🟡1）；</li>
    *   <li>{@code CUSTOMER_NOTICE}：客户本人的站内信，不发邮件（B6-6 的 E-44，{@link Templates#renderNotice}）；</li>
    *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
    * </ul>
@@ -130,6 +135,7 @@ public enum TemplateKey {
     return switch (this) {
       case ALERT_TEST -> "ALERT_NEW";
       case ALERT_CHANGED -> "SECURITY_AND_ALERT";
+      case PARAM_CHANGED -> "SECURITY_AND_SA";
       case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT, RECON_DIFF, FUND_ALERT -> "ALERT_LIST";
       case CUST_TRANSFER_RETURNED -> "CUSTOMER_NOTICE";
       default -> audience.name();
@@ -193,7 +199,10 @@ public enum TemplateKey {
       Map.entry("match", List.of("120", "120")),
       Map.entry("diff", List.of("2", "2")),
       Map.entry("chain", List.of("TRC20", "TRC20")),
-      Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")));
+      Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")),
+      Map.entry("param", List.of("N13 单笔大额门槛", "N13 single large-amount threshold")),
+      Map.entry("before", List.of("5000.00", "5000.00")),
+      Map.entry("after", List.of("8000.00", "8000.00")));
 
   public final String kind;
   public final Audience audience;

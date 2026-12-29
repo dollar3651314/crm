@@ -39,6 +39,7 @@ class RebateSymbolGoneDbTest extends RebateTestSupport {
   static final class FakeDir implements MtDirectory {
     volatile List<Group> groups = List.of();
     volatile List<Symbol> symbols = List.of();
+    volatile List<Account> accounts = List.of();
 
     @Override
     public List<Group> groups() {
@@ -52,7 +53,7 @@ class RebateSymbolGoneDbTest extends RebateTestSupport {
 
     @Override
     public List<Account> accounts() {
-      return List.of();
+      return accounts;
     }
   }
 
@@ -83,6 +84,9 @@ class RebateSymbolGoneDbTest extends RebateTestSupport {
       syms.add(new MtDirectory.Symbol(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4)));
     }, gone);
     dir.symbols = syms;
+    // crm-mt5-sync-guard#1：MT5 给的是全部账号——照库里现有的原样给（不变），否则"crm 有、MT5 一个没给"整轮按账号数异常作废
+    dir.accounts = jdbc.query("SELECT login, group_name, leverage, balance, credit, opened_at FROM mt_account", (rs, i) -> new MtDirectory.Account(rs.getLong(1),
+        rs.getString(2), rs.getObject(3, Integer.class), rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getObject(6, LocalDateTime.class)));
     // 被删的那个上次同步时刻要早于这一轮（别的用例可能把它的同步时刻写得比用例时钟还晚）
     jdbc.update("UPDATE mt_symbol SET synced_at = ? WHERE symbol = ?", LocalDateTime.of(2026, 12, 1, 0, 0), gone);
     long before = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM mt_sync_run", Long.class);

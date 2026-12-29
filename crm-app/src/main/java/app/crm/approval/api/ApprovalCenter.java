@@ -28,7 +28,6 @@ import java.util.Set;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
@@ -89,12 +88,30 @@ public class ApprovalCenter {
   private final ApplicationEventPublisher events;
   private final Map<String, ApprovalTypeHandler> handlers = new HashMap<>();
   private final boolean production;
-  private final int claimMinutes;
+  /** 领取多少分钟自动放回：crm-proto-gap#1 第 4 项起后台"系统参数"为准（{@link app.crm.common.param.SystemParams#claimMinutes()}），没有退回 CRM_APPROVAL_CLAIM_MINUTES */
+  private final java.util.function.IntSupplier claimMinutesSource;
   private final TransactionTemplate tx;
   private final EffectiveTime effectiveTime;
 
+  @org.springframework.beans.factory.annotation.Autowired
   public ApprovalCenter(ApprovalRepo repo, Audit audit, Clock clock, DocNoAllocator docNo, ApplicationEventPublisher events, List<ApprovalTypeHandler> handlers,
-      Environment env, PlatformTransactionManager txm, @Value("${crm.approval.claim-minutes:30}") int claimMinutes, EffectiveTime effectiveTime) {
+      Environment env, PlatformTransactionManager txm, app.crm.common.param.SystemParams params, EffectiveTime effectiveTime) {
+    this(repo, audit, clock, docNo, events, handlers, env, txm, params::claimMinutes, effectiveTime);
+  }
+
+  /** 单元测试用：固定分钟数 */
+  ApprovalCenter(ApprovalRepo repo, Audit audit, Clock clock, DocNoAllocator docNo, ApplicationEventPublisher events, List<ApprovalTypeHandler> handlers,
+      Environment env, PlatformTransactionManager txm, int claimMinutes, EffectiveTime effectiveTime) {
+    this(repo, audit, clock, docNo, events, handlers, env, txm, checked(claimMinutes), effectiveTime);
+  }
+
+  private static java.util.function.IntSupplier checked(int claimMinutes) {
+    if (claimMinutes < 1) throw new IllegalStateException("crm.approval.claim-minutes 至少 1 分钟");
+    return () -> claimMinutes;
+  }
+
+  private ApprovalCenter(ApprovalRepo repo, Audit audit, Clock clock, DocNoAllocator docNo, ApplicationEventPublisher events, List<ApprovalTypeHandler> handlers,
+      Environment env, PlatformTransactionManager txm, java.util.function.IntSupplier claimMinutes, EffectiveTime effectiveTime) {
     this.repo = repo;
     this.effectiveTime = effectiveTime;
     this.audit = audit;
@@ -102,8 +119,7 @@ public class ApprovalCenter {
     this.docNo = docNo;
     this.events = events;
     this.production = ProductionGuard.isProduction(env);
-    if (claimMinutes < 1) throw new IllegalStateException("crm.approval.claim-minutes 至少 1 分钟");
-    this.claimMinutes = claimMinutes;
+    this.claimMinutesSource = claimMinutes;
     this.tx = new TransactionTemplate(txm);
     for (ApprovalTypeHandler h : handlers) {
       if (this.handlers.put(h.type(), h) != null) throw new IllegalStateException("审批类型处理器重复：" + h.type());
@@ -111,7 +127,7 @@ public class ApprovalCenter {
   }
 
   public int claimMinutes() {
-    return claimMinutes;
+    return claimMinutesSource.getAsInt();
   }
 
   LocalDateTime now() {
@@ -186,7 +202,7 @@ public class ApprovalCenter {
 
   /** 领取是否已过期：领取时刻 + 30 分钟 ≤ 现在（正好到点算过期） */
   boolean expired(Approval a, LocalDateTime now) {
-    return Approval.CLAIMED.equals(a.status()) && a.claimedAt() != null && !now.isBefore(a.claimedAt().plusMinutes(claimMinutes));
+    return Approval.CLAIMED.equals(a.status()) && a.claimedAt() != null && !now.isBefore(a.claimedAt().plusMinutes(claimMinutes()));
   }
 
   /** 一种类型：配置 + 处理器；没有处理器（例如生产里的测试类型）、停用了的都当不存在 */
@@ -532,7 +548,8 @@ public class ApprovalCenter {
    */
   public int releaseExpired() {
     LocalDateTime now = now();
-    LocalDateTime cutoff = now.minusMinutes(claimMinutes);
+    int minutes = claimMinutes();
+    LocalDateTime cutoff = now.minusMinutes(minutes);
     int n = 0;
     int failed = 0;
     for (long id : repo.expiredClaims(cutoff, 200)) {
@@ -557,7 +574,7 @@ public class ApprovalCenter {
       if (Boolean.TRUE.equals(done)) n++;
     }
     if (failed > 0) log.warn("这一轮定时释放有 {} 张出错", failed);
-    if (n > 0) log.info("定时释放了 {} 张领取满 {} 分钟的审批单", n, claimMinutes);
+    if (n > 0) log.info("定时释放了 {} 张领取满 {} 分钟的审批单", n, minutes);
     return n;
   }
 
@@ -1017,7 +1034,7 @@ public class ApprovalCenter {
     out.put("rows", rows);
     out.put("types", typeList);
     out.put("limit", LIST_MAX);
-    out.put("claimMinutes", claimMinutes);
+    out.put("claimMinutes", claimMinutes());
     out.put("canCreateTest", !production && kind("TEST") != null && r.has(Reviewer.VIEW_PERM));
     // 这份列表按哪一刻算的剩余时间、橙红（服务器时间）：页面不自动刷新，写"截至 HH:MM"（PR #17 测试审查 🟢4）
     out.put("now", wall(now));
@@ -1075,8 +1092,8 @@ public class ApprovalCenter {
       hist.add(x);
     }
     m.put("history", hist);
-    m.put("claimMinutes", claimMinutes);
-    if (a.claimedAt() != null && Boolean.TRUE.equals(m.get("claimedByMe"))) m.put("claimUntil", wall(a.claimedAt().plusMinutes(claimMinutes)));
+    m.put("claimMinutes", claimMinutes());
+    if (a.claimedAt() != null && Boolean.TRUE.equals(m.get("claimedByMe"))) m.put("claimUntil", wall(a.claimedAt().plusMinutes(claimMinutes())));
     m.put("isTest", k.row().testOnly());
     // R-16-10：会产生生效时刻的类型在夏令时结束那一小时"通过"变灰（后端 approve 同样拒）
     m.put("dstLocked", dstLocked(k));

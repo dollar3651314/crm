@@ -23,7 +23,8 @@
     "invite": "推广链接",
     "ibClients": "名下客户",
     "ibRates": "我每手拿多少",
-    "messages": "消息"
+    "messages": "消息",
+    "ib": "IB"
   },
   "commission": {
     "title": "佣金",
@@ -335,6 +336,7 @@
   },
   "acc": {
     "title": "MT5 交易账号",
+    "unsynced": "未同步 / 取不到",
     "sub": "开户、改杠杆、改 MT5 密码；每人最多 {{limit}} 个真实账号。",
     "needKyc": "认证通过后才能开户",
     "needKycDesc": "一般 24 小时内审完，结果会发邮件和站内信。",
@@ -684,6 +686,14 @@
     "transferHint": "钱包和 MT5 之间转",
     "withdrawHint": "提到链上地址",
     "recordsHint": "入金、出金、划转、调整"
+  },
+  "ibHub": {
+    "title": "IB",
+    "backHome": "回总览",
+    "commissionHint": "佣金钱包、明细、提佣",
+    "inviteHint": "推广链接和推广码，复制发给客户",
+    "ibClientsHint": "名下的交易账号和成交",
+    "ibRatesHint": "每个品种每手返多少"
   },
   "msg": {
     "title": "消息",
