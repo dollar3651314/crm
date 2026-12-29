@@ -45,7 +45,15 @@ public class FundRecordsService {
 
   /** 一行资金记录（给门户看的形状） */
   record Rec(String kind, String type, String status, String state, BigDecimal amount, Long login, Long toLogin, String chain,
-      String note, LocalDateTime createdAt) {}
+      String note, LocalDateTime createdAt, String paid) {
+    Rec(String kind, String type, String status, String state, BigDecimal amount, Long login, Long toLogin, String chain, String note, LocalDateTime createdAt) {
+      this(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, null);
+    }
+
+    Rec withPaid(String p) {
+      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, p);
+    }
+  }
 
   public Map<String, Object> list(long customerId, String span, String from, String to, String kind, String state) {
     if (kind != null && !kind.isBlank() && !KINDS.contains(kind)) {
@@ -61,13 +69,13 @@ public class FundRecordsService {
     args.add(MAX_ROWS + 1);
     // 走 idx_fund_tx_customer (customer_id, id)：一位客户的资金单不多，按时间筛、在内存里分类
     List<Rec> all = jdbc.query("SELECT f.type, f.status, f.amount, f.login, f.to_login, f.to_chain, f.reversed, f.wallet_kind,"
-            + " f.adj_direction, f.actual_amount, f.source, f.reason, f.created_at"
+            + " f.adj_direction, f.actual_amount, f.source, f.reason, f.created_at, f.paid_raw"
             + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN " + TYPES + range.sql("f.created_at")
             + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?",
         (rs, i) -> toRec(rs.getString("type"), rs.getString("status"), rs.getBigDecimal("amount"), rs.getObject("login", Long.class),
             rs.getObject("to_login", Long.class), rs.getString("to_chain"), rs.getBoolean("reversed"), rs.getString("wallet_kind"),
             rs.getString("adj_direction"), rs.getBigDecimal("actual_amount"), rs.getString("source"), rs.getString("reason"),
-            rs.getObject("created_at", LocalDateTime.class)),
+            rs.getObject("created_at", LocalDateTime.class), rs.getString("paid_raw")),
         args.toArray());
     boolean tooMany = all.size() > MAX_ROWS;
     if (tooMany) all = all.subList(0, MAX_ROWS);
@@ -121,7 +129,31 @@ public class FundRecordsService {
     m.put("chain", r.chain());
     m.put("note", r.note());
     m.put("createdAt", r.createdAt());
+    // crm-usdt-wording#1：入金的"实付"（TopUP 原始精度，和入金邮件、站内信、后台"实付"同一个数）；和入账一样时不给
+    if (r.paid() != null) m.put("paidAmount", r.paid());
     return m;
+  }
+
+  /** 同 {@link #toRec(String, String, BigDecimal, Long, Long, String, boolean, String, String, BigDecimal, String, String, LocalDateTime)}，入金另带实付 */
+  static Rec toRec(String type, String status, BigDecimal amount, Long login, Long toLogin, String chain, boolean reversed,
+      String walletKind, String adjDirection, BigDecimal actual, String source, String reason, LocalDateTime at, String paidRaw) {
+    Rec r = toRec(type, status, amount, login, toLogin, chain, reversed, walletKind, adjDirection, actual, source, reason, at);
+    if (r == null || !"DEPOSIT".equals(r.kind())) return r;
+    return r.withPaid(paidDiffers(paidRaw, r.amount()));
+  }
+
+  /**
+   * crm-usdt-wording#1：TopUP 给的原始金额和入账金额不一样（入账按两位小数四舍五入）时回原始金额的写法，一样或读不懂回 null。
+   * 门户"金额"列仍是入账金额（钱包实际加的、统计卡按它合计），实付只作附注，客户能把它和入金邮件对上
+   */
+  static String paidDiffers(String raw, BigDecimal credited) {
+    if (raw == null || raw.isBlank() || credited == null) return null;
+    try {
+      BigDecimal v = new BigDecimal(raw.strip());
+      return v.signum() > 0 && v.compareTo(credited) != 0 ? v.toPlainString() : null;
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   /** 资金单 → 门户的一行；不给客户看的（没完成的人工调整、佣金钱包的调整）返回 null */
