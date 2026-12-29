@@ -131,7 +131,14 @@
     "核对证件密钥": { "zh": "核对证件密钥（crm verify-keys）", "en": "Verify document keys (crm verify-keys)" },
     "写入证件密钥": { "zh": "写入证件密钥（crm set-doc-keys）", "en": "Write document keys (crm set-doc-keys)" },
     "后台 IP 白名单·添加": { "zh": "后台 IP 白名单·添加（crm admin-ip add）", "en": "Admin IP allowlist: add (crm admin-ip add)" },
-    "后台 IP 白名单·删除": { "zh": "后台 IP 白名单·删除（crm admin-ip remove）", "en": "Admin IP allowlist: remove (crm admin-ip remove)" }
+    "后台 IP 白名单·删除": { "zh": "后台 IP 白名单·删除（crm admin-ip remove）", "en": "Admin IP allowlist: remove (crm admin-ip remove)" },
+    "发起以本轮为新基线": { "zh": "发起以本轮为新基线（MT5 同步）", "en": "Request new MT5 sync baseline" },
+    "确认以本轮为新基线": { "zh": "确认以本轮为新基线（MT5 同步）", "en": "Confirm new MT5 sync baseline" },
+    "驳回以本轮为新基线": { "zh": "驳回以本轮为新基线（MT5 同步）", "en": "Reject new MT5 sync baseline" },
+    "撤回以本轮为新基线": { "zh": "撤回以本轮为新基线（MT5 同步）", "en": "Withdraw new MT5 sync baseline" },
+    "按新基线通过同步": { "zh": "按新基线通过 MT5 同步", "en": "MT5 sync passed on new baseline" },
+    "新基线作废": { "zh": "新基线作废", "en": "New baseline expired" },
+    "取消新基线": { "zh": "取消新基线", "en": "Cancel new baseline" }
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
@@ -168,7 +175,8 @@
     "restore_state": { "zh": "恢复数据状态", "en": "Restore state" },
     "server": { "zh": "服务器", "en": "Server" },
     "sim_mailbox": { "zh": "模拟邮箱（仅测试环境）", "en": "Mock mailbox (test env only)" },
-    "restore_orphan_import": { "zh": "恢复后付款清单", "en": "Post-restore payout list" }
+    "restore_orphan_import": { "zh": "恢复后付款清单", "en": "Post-restore payout list" },
+    "mt_sync_baseline": { "zh": "MT5 同步基线", "en": "MT5 sync baseline" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },
@@ -249,7 +257,14 @@
     "notRecordedBefore": { "zh": "上一条之后 1 分钟内又被拒、没单独记的次数", "en": "Further denials within 1 minute after the previous entry (not logged separately)" },
     "notRecordedTargets": { "zh": "这几次涉及的对象编号", "en": "Object IDs in those denials" },
     "reversed": { "zh": "已冲正", "en": "Reversed" },
-    "mt5Deal": { "zh": "MT5 成交号", "en": "MT5 deal" }
+    "mt5Deal": { "zh": "MT5 成交号", "en": "MT5 deal" },
+    "syncRun": { "zh": "同步批次", "en": "Sync run" },
+    "pulled": { "zh": "本轮拉到的账号数", "en": "Accounts pulled" },
+    "lastOk": { "zh": "上次成功账号数", "en": "Last successful count" },
+    "missing": { "zh": "MT5 没有的账号数", "en": "Accounts missing in MT5" },
+    "failedError": { "zh": "作废原因", "en": "Failure reason" },
+    "anomaly": { "zh": "本轮异常", "en": "Anomaly this run" },
+    "expireNote": { "zh": "作废说明", "en": "Why expired" }
   },
   "values": {
     "staff.status": {
@@ -274,6 +289,15 @@
       "APPROVED": { "zh": "已通过", "en": "Approved" },
       "REJECTED": { "zh": "已驳回", "en": "Rejected" },
       "WITHDRAWN": { "zh": "已撤回", "en": "Withdrawn" }
+    },
+    "mt_sync_baseline.status": {
+      "PENDING": { "zh": "等确认", "en": "Awaiting confirmation" },
+      "CONFIRMED": { "zh": "已确认、等下一轮同步", "en": "Confirmed, waiting for next sync" },
+      "USED": { "zh": "已用（按新基线通过）", "en": "Used" },
+      "EXPIRED": { "zh": "已作废", "en": "Expired" },
+      "REJECTED": { "zh": "已驳回", "en": "Rejected" },
+      "WITHDRAWN": { "zh": "已撤回", "en": "Withdrawn" },
+      "CANCELLED": { "zh": "已取消（超管）", "en": "Cancelled (super admin)" }
     },
     "approval.why": {
       "TIMEOUT": { "zh": "超时释放", "en": "timed out" },

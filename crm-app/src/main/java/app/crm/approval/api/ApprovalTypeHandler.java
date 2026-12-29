@@ -107,4 +107,12 @@ public interface ApprovalTypeHandler {
   default boolean producesEffectiveTime() {
     return false;
   }
+
+  /**
+   * 能不能由系统撤回（{@link ApprovalCenter#withdrawBySystem}，crm-sync-baseline#3）：只给没有业务单要锁、业务对象由调用方自己作废的类型打开。
+   * 系统撤回不调 lockSubject / onWithdrawn。默认不能
+   */
+  default boolean systemWithdrawable() {
+    return false;
+  }
 }
