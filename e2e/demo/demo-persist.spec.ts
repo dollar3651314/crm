@@ -83,7 +83,11 @@ test('mt5-sim 重启后数据还在：账号、余额、持仓、成交、假邮
   expect(to, `账户类型的杠杆档位里有别的档（现在 1:${lev}，档位 ${tiers}）`).toBeTruthy();
   const ap = await page.request.post('/api/portal/leverage', { data: { login: acc.login, leverage: to, reason: '' } });
   expect(ap.status(), await ap.text()).toBe(200);
-  expect((await ap.json()).direct, '档位内直接改、不走审批').toBe(true);
-  const orderNo = String((await ap.json()).orderNo);
-  await expect.poll(() => sql(`SELECT status FROM mt_leverage_order WHERE order_no = '${orderNo}';`), { timeout: 30_000 }).toBe('DONE');
+  // 门户只回前后杠杆和状态（不回单号）：档位内直接改是 PROCESSING
+  expect((await ap.json()).status, '档位内直接改、不走审批').toBe('PROCESSING');
+  await expect
+    .poll(() => sql(`SELECT status FROM mt_leverage_order WHERE login = ${acc.login} AND to_leverage = ${to} ORDER BY id DESC LIMIT 1;`), { timeout: 30_000 })
+    .toBe('DONE');
+  // MT5（模拟器）回了成功才是 DONE，crm 镜像同时改成新杠杆
+  await expect.poll(() => sql(`SELECT leverage FROM mt_account WHERE login = ${acc.login};`), { timeout: 30_000 }).toBe(String(to));
 });
