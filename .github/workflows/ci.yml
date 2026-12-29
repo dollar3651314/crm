@@ -182,6 +182,8 @@ jobs:
         run: node scripts/check-shrink-only.mjs --base-ref origin/$BASE_REF
       - name: 测试里按 actor_id / initiator_id 找行要带类型列（客户 id 和员工 id 两套自增会撞号，同类第 3 次，C165 ③）
         run: node scripts/check-test-sql-type.mjs
+      - name: 测试 SQL 给关联号 ref_no 排序要转成数字（"成交号:IB id"按字符串排时 IB id 跨位数顺序会乱；ReconMt5Test 同类第 2 次，C165 ③）
+        run: node scripts/check-test-refno-order.mjs
       - name: 加锁读按非唯一列找行、表上有两个以上能用的二级索引时要 FORCE INDEX（不钉死优化器随统计信息换索引，两个事务走不同的索引就死锁；#223，《锁顺序不一致对调操作死锁》已升机器检查又犯，C165 ③）；例外名单和目标分支比只许变短
         env:
           # 基准 = PR 的目标分支；push 事件和所在分支比（同上）
