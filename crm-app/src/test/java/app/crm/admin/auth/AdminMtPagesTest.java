@@ -168,8 +168,32 @@ class AdminMtPagesTest extends AdminTestSupport {
     assertThat(found.get("list").toString()).contains("!" + TAG + "A", "!" + TAG + "B");
   }
 
+  /** crm-mt5-sync-guard#1 后台 MT5 账号列表：同步时 MT5 里找不到的账号余额、信用回 null、unsynced=true、带 missingSince（不把旧快照当真）；正常账号照常回余额、unsynced=false */
+  private void accountsUnsynced(Cookie c) throws Exception {
+    long gone = 979_000_001L;
+    long ok = 979_000_002L;
+    try {
+      jdbc.update("INSERT INTO mt_account (login, group_name, leverage, balance, credit, status, synced_at, missing_since) VALUES (?, 'real\\standard', 100, 321.00, 5.00, 'ACTIVE', ?, ?)",
+          gone, at(1), at(2));
+      jdbc.update("INSERT INTO mt_account (login, group_name, leverage, balance, credit, status, synced_at) VALUES (?, 'real\\standard', 100, 654.00, 0.00, 'ACTIVE', ?)", ok, at(1));
+      JsonNode g = body(getAs("/api/admin/mt/accounts?login=" + gone, OFFICE_IP, c).andExpect(status().isOk())).get("items").get(0);
+      assertThat(g.get("login").asLong()).isEqualTo(gone);
+      assertThat(g.get("balance").isNull()).as("不回旧余额").isTrue();
+      assertThat(g.get("credit").isNull()).isTrue();
+      assertThat(g.get("unsynced").asBoolean()).isTrue();
+      assertThat(g.get("missingSince").asString()).startsWith("2099-01-01T00:00:02");
+      JsonNode o = body(getAs("/api/admin/mt/accounts?login=" + ok, OFFICE_IP, c).andExpect(status().isOk())).get("items").get(0);
+      assertThat(o.get("balance").decimalValue()).isEqualByComparingTo("654.00");
+      assertThat(o.get("unsynced").asBoolean()).isFalse();
+      assertThat(o.get("missingSince").isNull()).isTrue();
+    } finally {
+      jdbc.update("DELETE FROM mt_account WHERE login IN (?, ?)", gone, ok);
+    }
+  }
+
   @Test
-  @DisplayName("后台 MT5 按登录号筛变更记录只回这个号的；同步记录、组、品种两页接得上；概览回一个对象（几项计数和最近一次同步）")
+  @DisplayName("后台 MT5 按登录号筛变更记录只回这个号的；同步记录、组、品种两页接得上；概览回一个对象（几项计数和最近一次同步）；"
+      + "（crm-mt5-sync-guard#1）账号列表里 MT5 找不到的账号余额回 null、unsynced=true")
   void mtListsPage2() throws Exception {
     Staff op = staff("op", "MT5页面运营二");
     Cookie c = login(op, OFFICE_IP);
@@ -208,6 +232,8 @@ class AdminMtPagesTest extends AdminTestSupport {
     assertThat(ov.has("items")).as("概览不是一页").isFalse();
     assertThat(ov.get("groups").asLong()).isEqualTo(jdbc.queryForObject("SELECT COUNT(*) FROM mt_group", Long.class));
     assertThat(ov.get("lastSync").get("id").asLong()).isEqualTo(jdbc.queryForObject("SELECT MAX(id) FROM mt_sync_run", Long.class));
+
+    accountsUnsynced(c);
   }
 
   @Test
