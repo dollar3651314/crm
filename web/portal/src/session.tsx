@@ -17,14 +17,17 @@ export interface Me {
   isIb?: boolean;
 }
 
-export type SessionState = { kind: 'loading' } | { kind: 'anon'; why?: 'logout' | 'expired' } | { kind: 'error'; error: unknown } | { kind: 'in'; me: Me; fresh?: boolean };
+/** 退出原因：主动退出、会话过期、改了登录密码（服务器已撤销全部会话，crm-proto-gap#1） */
+export type SignOutWhy = 'logout' | 'expired' | 'passwordChanged';
+
+export type SessionState = { kind: 'loading' } | { kind: 'anon'; why?: SignOutWhy } | { kind: 'error'; error: unknown } | { kind: 'in'; me: Me; fresh?: boolean };
 
 interface Session {
   state: SessionState;
   /** 重新读 /me。登录、注册页传 signin：刚登录的那一刻"只给没登录的人看"的页面不自动跳首页，由页面自己换页 */
   refresh: (why?: 'signin') => Promise<void>;
   /** 退出（logout）或会话过期（expired）：守卫据此决定去登录页时带不带原页、提不提示过期 */
-  signedOut: (why: 'logout' | 'expired') => void;
+  signedOut: (why: SignOutWhy) => void;
 }
 
 const Ctx = createContext<Session>({ state: { kind: 'loading' }, refresh: async () => {}, signedOut: () => {} });
@@ -42,7 +45,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
-  const signedOut = useCallback((why: 'logout' | 'expired') => setState({ kind: 'anon', why }), []);
+  const signedOut = useCallback((why: SignOutWhy) => setState({ kind: 'anon', why }), []);
   return <Ctx.Provider value={{ state, refresh, signedOut }}>{children}</Ctx.Provider>;
 }
 

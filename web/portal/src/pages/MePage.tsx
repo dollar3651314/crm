@@ -9,6 +9,7 @@ import { countryName } from '../lib/countries';
 import { kycState, useKyc } from '../kyc';
 import { useSession, type Me } from '../session';
 import { useThemeMode, type ThemeChoice } from '../themeMode';
+import { ChangePassword } from './ChangePassword';
 import { Wrap } from './common';
 
 /** 客户经理：已分配显示销售姓名和工作邮箱；待分配"正在为你安排客户经理"（方案 3.5、Amos 12-08） */
@@ -22,7 +23,7 @@ export function ManagerLine({ me }: { me: Me }) {
   );
 }
 
-/** 我的（方案 3.6、界面清单 P15）：客户号分段 + 复制、资料、推荐人（只读）、客户经理；语言、主题；退出 */
+/** 我的（方案 3.6、界面清单 P15）：客户号分段 + 复制、资料、推荐人（只读）、客户经理；安全（改登录密码，crm-proto-gap#1）；语言、主题；退出 */
 export function MePage() {
   const { t, i18n } = useTranslation();
   const { message } = AntApp.useApp();
@@ -83,6 +84,10 @@ export function MePage() {
           </Wrap>
         </Descriptions.Item>
       </Descriptions>
+      <section className="me-security" aria-labelledby="me-security-h" data-testid="me-security">
+        <h2 id="me-security-h">{t('me.security')}</h2>
+        <ChangePassword email={me.email} onDone={() => signedOut('passwordChanged')} />
+      </section>
       <div className="me-prefs">
         <div className="pref-row">
           <span className="pref-label">{t('me.language')}</span>
