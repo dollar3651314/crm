@@ -226,7 +226,7 @@ function Mt({ me, tab, tabs }: { me: Me | null; tab: string; tabs: string[] }) {
       <MtTabs tab={tab} tabs={tabs} alerts={sync.overview ? sync.overview.openHigh + sync.overview.openMedium : undefined} mailLink={mt01 && can(me, 'XT-04')} />
       {tab === '' && <OverviewTab s={sync} />}
       {tab === 'accounts' && <AccountsTab />}
-      {tab === 'sync' && <RunsTab version={sync.version} />}
+      {tab === 'sync' && <RunsTab version={sync.version} superAdmin={!!me?.superAdmin} />}
       {tab === 'alerts' && <AlertsTab me={me} onChanged={sync.reload} version={sync.version} />}
       {tab === 'changes' && <ChangesTab version={sync.version} />}
       {tab === 'groups' && <GroupsTab version={sync.version} />}
@@ -476,7 +476,79 @@ function AccountsTab() {
 
 const PLAIN: ListState = { sort: 'desc', size: 10 };
 
-function RunsTab({ version }: { version: number }) {
+/** crm-sync-baseline#1：GET /api/admin/mt/sync-baseline */
+export interface SyncBaselineView {
+  canInitiate: boolean;
+  latest: null | {
+    id: number;
+    status: 'PENDING' | 'CONFIRMED' | 'USED' | 'EXPIRED' | 'REJECTED' | 'WITHDRAWN';
+    reason: string;
+    failedError: string | null;
+    initiator: string | null;
+    initiatedAt: string;
+    approvalNo: string | null;
+    confirmer: string | null;
+    confirmedAt: string | null;
+    finishedAt: string | null;
+    usedRun: number | null;
+  };
+}
+
+/**
+ * crm-sync-baseline#1"确认账号变少、以本轮为新基线"：最近一轮同步因为"账号比上次少了一半以上"作废时出现；超管写原因发起 → 审批中心有调账审核（ZJ-08）的同事确认
+ * （项目地图第 92 条：超管也可以自己确认）→ 下一轮同步照 MT5 实际数通过。读不到就不显示（不挡同步记录）
+ */
+function BaselineCard({ version, superAdmin }: { version: number; superAdmin: boolean }) {
+  const { t } = useTranslation();
+  const [v, setV] = useState<SyncBaselineView | null>(null);
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState('');
+  const load = useCallback(() => {
+    api<SyncBaselineView>('/api/admin/mt/sync-baseline').then(setV, () => setV(null));
+  }, []);
+  useEffect(load, [load, version]);
+  if (!v || (!v.canInitiate && !v.latest)) return null;
+  const l = v.latest;
+  return (
+    <div className="card" data-testid="mt-baseline" style={{ marginBottom: 12 }}>
+      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 8 }} data-testid="mt-baseline-done" />}
+      {v.canInitiate && (
+        <Alert type="warning" showIcon message={t('mt.baseline.needTitle')} description={t('mt.baseline.needDesc')} style={{ marginBottom: 8 }}
+          action={superAdmin ? <Button danger onClick={() => setOpen(true)} data-testid="mt-baseline-start">{t('mt.baseline.start')}</Button> : undefined} />
+      )}
+      {v.canInitiate && !superAdmin && <div className="subtle" data-testid="mt-baseline-sa-only">{t('mt.baseline.saOnly')}</div>}
+      {l && (
+        <div data-testid="mt-baseline-latest">
+          <b>{t('mt.baseline.latest')}</b>
+          <Tag color={l.status === 'USED' ? 'green' : l.status === 'PENDING' || l.status === 'CONFIRMED' ? 'orange' : 'default'} style={{ marginLeft: 8 }}>
+            {t(`mt.baseline.st.${l.status}`)}
+          </Tag>
+          <div className="subtle">
+            {t('mt.baseline.by', { who: l.initiator ?? '—', at: at(l.initiatedAt), no: l.approvalNo ?? '—' })}
+            {l.confirmer && <> · {t('mt.baseline.confirmedBy', { who: l.confirmer, at: at(l.confirmedAt) })}</>}
+          </div>
+          <div className="subtle">{t('mt.baseline.reason')}：{l.reason}</div>
+        </div>
+      )}
+      <ReasonModal
+        open={open}
+        title={t('mt.baseline.start')}
+        warn={t('mt.baseline.warn')}
+        okText={t('mt.baseline.ok')}
+        onCancel={() => setOpen(false)}
+        onOk={async (reason) => {
+          const r = await api<{ approvalNo: string }>('/api/admin/mt/sync-baseline', { reason });
+          setDone(t('mt.baseline.started', { no: r.approvalNo }));
+          setOpen(false);
+          load();
+          refreshHome();
+        }}
+      />
+    </div>
+  );
+}
+
+function RunsTab({ version, superAdmin }: { version: number; superAdmin: boolean }) {
   const { t } = useTranslation();
   const url = (f: ListState, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
@@ -486,6 +558,7 @@ function RunsTab({ version }: { version: number }) {
   const result = (r: SyncRun) => <St ns="result" v={r.result} color={{ OK: 'green', FAILED: 'red', RUNNING: 'cyan' }} />;
   return (
     <section className="card">
+      <BaselineCard version={version} superAdmin={superAdmin} />
       <p className="hint">{t('mt.runs.hint')}</p>
       <DataList<SyncRun, object, ListState>
         key={version}

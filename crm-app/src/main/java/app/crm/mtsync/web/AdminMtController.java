@@ -11,6 +11,7 @@ import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
 import app.crm.common.web.Paging;
 import app.crm.mtsync.api.MtSync;
+import app.crm.mtsync.internal.MtBaselineService;
 import app.crm.mtsync.internal.MtSyncService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
@@ -41,8 +42,10 @@ public class AdminMtController {
   private final JdbcTemplate jdbc;
   private final Audit audit;
   private final Clock clock;
+  private final MtBaselineService baselines;
 
-  public AdminMtController(MtSync sync, MtSyncService service, JdbcTemplate jdbc, Audit audit, Clock clock) {
+  public AdminMtController(MtSync sync, MtSyncService service, JdbcTemplate jdbc, Audit audit, Clock clock, MtBaselineService baselines) {
+    this.baselines = baselines;
     this.sync = sync;
     this.service = service;
     this.jdbc = jdbc;
@@ -348,6 +351,22 @@ public class AdminMtController {
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_alert", String.valueOf(id), "确认 MT5 提醒无需处理",
         Map.of("status", "OPEN"), Map.of("status", "IGNORED"), Map.of(), ClientIp.of(req), reason, false));
     return Map.of("ok", true);
+  }
+
+  /** crm-sync-baseline#1：同步记录页上"确认账号变少、以本轮为新基线"那一块：能不能发起、最近一条基线（一个对象，不是列表） */
+  @NoDataScope("MT5 同步基线：平台运维用，不按客户数据范围")
+  @GetMapping("/sync-baseline")
+  @RequiresPermission("MT-01")
+  public Map<String, Object> baseline() {
+    return baselines.view();
+  }
+
+  /** crm-sync-baseline#1：超管发起"以本轮为新基线"（写原因），建审批中心 MT_BASELINE 单；不是超管 403 + 越权访问 */
+  @NoDataScope("MT5 同步基线：平台运维用，不按客户数据范围")
+  @PostMapping("/sync-baseline")
+  @RequiresPermission("MT-01")
+  public Map<String, Object> startBaseline(@RequestBody(required = false) Map<String, String> body, HttpServletRequest req) {
+    return baselines.initiate(AdminContext.of(req), body == null ? null : body.get("reason"));
   }
 
   /** 同步记录：每次同步一行（定时 / 手动、开始结束、条数、结果）；谁点的"立即同步"记在变更记录里（kind = SYNC，R-08-11） */

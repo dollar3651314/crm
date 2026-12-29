@@ -29,6 +29,7 @@ const where = () => screen.getByTestId('where').textContent;
 
 /** 运营：看 MT5、立即同步、处理提醒 */
 const OP = { ...ME, name: '运营甲', perms: ['MT-01', 'MT-02', 'MT-03'] };
+const SA_ME = { ...ME, staffId: 1, name: 'SA1', superAdmin: true };
 /** 客服：看开户单 / 改杠杆单、人工核对（没有 MT-01） */
 const CS = { ...ME, name: '客服乙', perms: ['SP-01', 'SP-03', 'SP-04', 'SP-09'] };
 
@@ -740,3 +741,44 @@ it('L9 提醒：后端回 olderOpen=2 → 上方"另有 2 条待处理提醒早�
   expect(screen.queryByTestId('older-open')).toBeNull();
   expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部');
 }, 25_000);
+
+test('crm-sync-baseline#1 同步记录：最近一轮"少了一半"作废时出现"以本轮为新基线"；超管写原因、勾确认发 POST {reason}，提示去审批中心确认、显示等确认；不是超管只写"只有超管能发起"、没有按钮', async () => {
+  let started = false;
+  const BASE = '/api/admin/mt/sync-baseline';
+  const latest = { id: 3, status: 'PENDING', reason: 'MT5 清理了测试账号', failedError: '账号数异常：本轮拉到 3 个账号，比上次成功的 8 个少了一半以上', initiator: 'SA1',
+    initiatedAt: '2026-12-29T08:00:00', approvalNo: 'APR-20261229-0001', confirmer: null, confirmedAt: null, finishedAt: null, usedRun: null };
+  const routes = (): Record<string, Handler> => ({
+    [OVERVIEW]: () => json(overview(run({ result: 'FAILED' }))),
+    '/api/admin/mt/sync-runs?size=10': () => json(page([run({ result: 'FAILED', error: '账号数异常：本轮拉到 3 个账号，比上次成功的 8 个少了一半以上' })])),
+    [BASE]: (init) => {
+      if (init?.method === 'POST') {
+        started = true;
+        return json({ id: 3, approvalNo: 'APR-20261229-0001', status: 'PENDING' });
+      }
+      return json(started ? { canInitiate: false, latest } : { canInitiate: true, latest: null });
+    },
+  });
+  const f = loggedIn(routes(), { ...SA_ME, perms: ['MT-01', 'MT-02'] });
+  const r = renderAt('/mt5/sync');
+  const card = await screen.findByTestId('mt-baseline', {}, LONG);
+  expect(card).toHaveTextContent('最近一轮同步因为"账号比上次少了一半以上"作废了');
+  const user = setupUser();
+  await user.click(within(card).getByTestId('mt-baseline-start'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('确认 MT5 那边确实删了这些账号');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'MT5 清理了测试账号');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '发起确认' }));
+  expect(await screen.findByTestId('mt-baseline-done', {}, LONG)).toHaveTextContent('已发起，审批单 APR-20261229-0001');
+  expect(bodyOf(f, BASE)).toEqual([{ reason: 'MT5 清理了测试账号' }]);
+  expect(await screen.findByTestId('mt-baseline-latest', {}, LONG)).toHaveTextContent('等确认');
+  expect(screen.queryByTestId('mt-baseline-start')).toBeNull();
+  r.unmount();
+
+  started = false;
+  loggedIn(routes(), OP);
+  renderAt('/mt5/sync');
+  const card2 = await screen.findByTestId('mt-baseline', {}, LONG);
+  expect(within(card2).getByTestId('mt-baseline-sa-only')).toHaveTextContent('只有超管能发起');
+  expect(within(card2).queryByTestId('mt-baseline-start')).toBeNull();
+});

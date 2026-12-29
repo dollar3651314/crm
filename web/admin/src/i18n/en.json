@@ -1390,6 +1390,27 @@
       "ACTIVE": "Active",
       "DISABLED": "Disabled in MT5"
     },
+    "baseline": {
+      "needTitle": "The last sync was discarded: over half the accounts are gone since the last successful run",
+      "needDesc": "Check MT5 first: if the gateway or server settings are wrong, fix them and the next sync recovers by itself. If MT5 really deleted these accounts, a super admin can request \"Accept fewer accounts, use this run as the new baseline\"; once someone with adjustment review permission confirms it in the approval center (a super admin may confirm it alone), the next sync passes with the actual MT5 count and missing accounts stay \"not synced\".",
+      "start": "Accept fewer accounts, use this run as the new baseline…",
+      "saOnly": "Only a super admin can request this.",
+      "warn": "Confirm that MT5 really deleted these accounts. This creates an approval in the approval center for someone with adjustment review permission (a super admin may confirm it alone; it is then marked \"done by an admin alone\" and a high alert is sent). After confirmation the next sync is no longer discarded for having fewer accounts. Every step is logged as high-risk and sends a security alert.",
+      "ok": "Request",
+      "started": "Requested (approval {{no}}). Ask someone with adjustment review permission to confirm it in the approval center.",
+      "latest": "Latest baseline",
+      "by": "Requested by {{who}} at {{at}} · approval {{no}}",
+      "confirmedBy": "confirmed by {{who}} at {{at}}",
+      "reason": "Reason",
+      "st": {
+        "PENDING": "Awaiting confirmation",
+        "CONFIRMED": "Confirmed, waiting for the next sync",
+        "USED": "Used: that run passed on the new baseline",
+        "EXPIRED": "Expired: the next run was normal",
+        "REJECTED": "Rejected",
+        "WITHDRAWN": "Withdrawn"
+      }
+    },
     "runs": {
       "hint": "One row per sync. If it breaks midway the whole run is discarded and the mirror stays as it was (failed); the next round starts over.",
       "started": "Started",
