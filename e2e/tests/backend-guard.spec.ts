@@ -129,3 +129,29 @@ test('crm-e2e-redis137#2：resetRateLimits 一次清完 rl:* vc:* lg:* promo:* �
   }
 });
 
+
+test('crm-e2e-redis137#3（#241 审查 🟡1）：redis 回错误（redis-cli 退出码仍是 0）时 resetRateLimits 要抛错——另起一个禁用了 EVAL 的 redis 当"整套的 redis"，不碰真整套', () => {
+  // 用真整套 redis 容器的同一个镜像（按镜像 ID），起一个带 compose 标签的 redis（项目名是一次性的，不是 crm），启动时把 EVAL 改名禁用：
+  // 它对 EVAL 回 "ERR unknown command"，redis-cli 退出码 0。只把 CRM_E2E_COMPOSE_PROJECT 临时指向它，用完删容器、还原变量
+  const project = `crm-e2e-rediserr-${Date.now()}`;
+  const realId = execFileSync('docker', ['ps', '-q', '-f', `label=com.docker.compose.project=${process.env.CRM_E2E_COMPOSE_PROJECT}`, '-f', 'label=com.docker.compose.service=redis'],
+    { encoding: 'utf8' }).trim().split('\n')[0];
+  expect(realId, '整套的 redis 在跑').toBeTruthy();
+  const image = execFileSync('docker', ['inspect', '--format', '{{.Image}}', realId], { encoding: 'utf8' }).trim();
+  const fake = execFileSync('docker', ['run', '-d', '--pull', 'never', '--memory', '32m', '--label', `com.docker.compose.project=${project}`, '--label', 'com.docker.compose.service=redis',
+    image, 'redis-server', '--save', '', '--appendonly', 'no', '--rename-command', 'EVAL', ''], { encoding: 'utf8' }).trim();
+  const saved = process.env.CRM_E2E_COMPOSE_PROJECT;
+  try {
+    process.env.CRM_E2E_COMPOSE_PROJECT = project;
+    let pong = '';
+    for (let i = 0; i < 50 && pong !== 'PONG'; i++) pong = redisCli(['PING']).stdout.trim();
+    expect(pong).toBe('PONG');
+    const raw = redisCli(['EVAL', 'return 1', '0']);
+    expect(raw.status, '前提：redis-cli 遇到错误回复退出码是 0').toBe(0);
+    expect(raw.stdout).toMatch(/ERR unknown command/);
+    expect(() => resetRateLimits()).toThrow(/resetRateLimits 清 .*失败[\s\S]*ERR unknown command/);
+  } finally {
+    process.env.CRM_E2E_COMPOSE_PROJECT = saved;
+    execFileSync('docker', ['rm', '-f', fake], { stdio: 'ignore' });
+  }
+});
