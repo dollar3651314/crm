@@ -22,6 +22,8 @@ export interface Account {
   leverage: number | null;
   balance: number | string | null;
   credit: number | string | null;
+  /** crm-mt5-sync-guard#1：同步时在 MT5 找不到这个账号 → true，balance、credit 为 null，页面显示"未同步 / 取不到"（不把旧快照当真）；老后端没有这个字段 */
+  unsynced?: boolean;
   /** ACTIVE 正常；别的值都按"已停用"显示 */
   status: string | null;
   /** 开户时间（UTC，按服务器时区显示）；老账号可能没有 */

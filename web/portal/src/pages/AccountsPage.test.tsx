@@ -60,6 +60,21 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+test('crm-mt5-sync-guard#1 同步时 MT5 里找不到的账号（unsynced）：余额、信用写"未同步 / 取不到"，不写旧值；正常账号照常写余额', async () => {
+  backend({
+    'GET /api/portal/accounts': VIEW({ accounts: [ACC(8000007, { balance: null, credit: null, unsynced: true, equity: null, positions: null }), ACC(8000008, { unsynced: false })] as AccountsView['accounts'] }),
+  });
+  renderAt();
+  const gone = await screen.findByTestId('acc-8000007', {}, { timeout: 10000 });
+  expect(within(gone).getByTestId('acc-balance')).toHaveTextContent('未同步 / 取不到');
+  expect(within(gone).getByTestId('acc-credit')).toHaveTextContent('未同步 / 取不到');
+  const ok = screen.getByTestId('acc-8000008');
+  expect(within(ok).getByTestId('acc-balance')).toHaveTextContent('1,234.50');
+  expect(within(ok).getByTestId('acc-credit')).toHaveTextContent('0.00');
+  await i18n.changeLanguage('en');
+  await waitFor(() => expect(within(screen.getByTestId('acc-8000007')).getByTestId('acc-balance')).toHaveTextContent('Not synced / unavailable'));
+});
+
 test('AC-03-04 没认证：引导去认证，不读账号、不发开户请求', async () => {
   const calls = backend({}, { body: { status: 'NONE', canEdit: true } });
   renderAt();

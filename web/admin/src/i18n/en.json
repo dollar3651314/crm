@@ -1371,6 +1371,8 @@
     "goChanges": "View change log",
     "acc": {
       "search": "Search login, customer no. or name",
+      "unsynced": "Not synced / unavailable",
+      "unsyncedSince": "Not found in MT5 by the account sync (since {{at}}); the old balance is no longer shown",
       "login": "Login",
       "group": "Group",
       "customer": "Customer",

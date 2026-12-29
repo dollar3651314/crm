@@ -59,10 +59,23 @@ interface AccountRow {
   group: string | null;
   typeCode: string | null;
   leverage: number | null;
-  balance: number;
-  credit: number;
+  /** crm-mt5-sync-guard#1：同步时在 MT5 找不到的账号 balance、credit 为 null、unsynced = true，显示"未同步 / 取不到"（不把旧快照当真） */
+  balance: number | null;
+  credit: number | null;
+  unsynced?: boolean;
+  missingSince?: string | null;
   status: string;
   openedAt: string | null;
+}
+
+/** 余额"未同步 / 取不到"：同步时 MT5 里找不到这个账号（crm-mt5-sync-guard#1），悬停看从什么时候起 */
+function Unsynced({ since }: { since?: string | null }) {
+  const { t } = useTranslation();
+  return (
+    <Tag color="orange" data-testid="acc-unsynced" title={since ? t('mt.acc.unsyncedSince', { at: at(since) }) : undefined}>
+      {t('mt.acc.unsynced')}
+    </Tag>
+  );
 }
 
 interface AlertRow {
@@ -436,7 +449,10 @@ function AccountsTab() {
             <>
               <div><b className="mono">{r.login}</b> <St ns="accSt" v={r.status} color={{ ACTIVE: 'green', DISABLED: 'red' }} /></div>
               <div className="subtle">{r.customerNo ?? t('mt.acc.noCustomer')} · <span className="mono">{r.group ?? '—'}</span> · 1:{r.leverage ?? '—'}</div>
-              <div>{t('mt.acc.balance')} {money(r.balance)} · {t('mt.acc.credit')} {money(r.credit)}</div>
+              <div>
+                {t('mt.acc.balance')} {r.unsynced ? <Unsynced since={r.missingSince} /> : money(r.balance)} · {t('mt.acc.credit')}{' '}
+                {r.unsynced ? <Unsynced since={r.missingSince} /> : money(r.credit)}
+              </div>
             </>
           ),
         }}
@@ -446,8 +462,8 @@ function AccountsTab() {
           { title: t('mt.acc.group'), dataIndex: 'group', className: 'mono', render: (v: string | null) => v ?? '—' },
           { title: t('mt.acc.type'), dataIndex: 'typeCode', className: 'dl-nowrap', render: (v: string | null) => v ?? '—' },
           { title: t('mt.acc.leverage'), dataIndex: 'leverage', className: 'dl-nowrap', render: (v: number | null) => (v ? `1:${v}` : '—') },
-          { title: t('mt.acc.balance'), dataIndex: 'balance', className: 'num dl-nowrap', render: (v: number) => money(v) },
-          { title: t('mt.acc.credit'), dataIndex: 'credit', className: 'num dl-nowrap', render: (v: number) => money(v) },
+          { title: t('mt.acc.balance'), dataIndex: 'balance', className: 'num dl-nowrap', render: (v: number | null, r: AccountRow) => (r.unsynced ? <Unsynced since={r.missingSince} /> : money(v)) },
+          { title: t('mt.acc.credit'), dataIndex: 'credit', className: 'num dl-nowrap', render: (v: number | null, r: AccountRow) => (r.unsynced ? <Unsynced since={r.missingSince} /> : money(v)) },
           { title: t('mt.acc.status'), dataIndex: 'status', render: (v: string) => <St ns="accSt" v={v} color={{ ACTIVE: 'green', DISABLED: 'red' }} /> },
           { title: t('mt.acc.opened'), dataIndex: 'openedAt', className: 'dl-nowrap', render: (v: string | null) => at(v) },
         ]}

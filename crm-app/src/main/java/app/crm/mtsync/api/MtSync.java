@@ -26,6 +26,6 @@ public interface MtSync {
    */
   void upsertLocalAccount(long login, long customerId, String typeCode, String group, int leverage, java.time.LocalDateTime openedAt);
 
-  /** 某个客户的交易账号（门户“我的交易账号”用；别的模块不直接读 mt_account）。每行有 login、typeCode（我方账号类型码，可空）、group（MT5 组，只给后台和内部用，门户不回）、leverage…… */
+  /** 某个客户的交易账号（门户“我的交易账号”用；别的模块不直接读 mt_account）。每行有 login、typeCode（我方账号类型码，可空）、group（MT5 组，只给后台和内部用，门户不回）、leverage……、missingSince（crm-mt5-sync-guard#1：同步时在 MT5 找不到的起始时刻，平时为空） */
   java.util.List<java.util.Map<String, Object>> accountsOf(long customerId);
 }
