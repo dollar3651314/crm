@@ -695,24 +695,38 @@ public class StaffService {
   /**
    * 演示管理员（crm-demo-env#1，服务器命令 {@code crm demo-seed}，只在测试环境）：给灌演示数据的模拟器一个"已邀请"的超管，返回邀请令牌原值
    * （只交给容器里的服务器命令，由它转给 mt5-sim 里的灌数程序当场激活；不发邮件、不打印链接）。
-   * 已经激活过 → 409 DEMO_ADMIN_ACTIVE（演示数据已经灌过，不重复灌）；还是"已邀请" → 作废它以前的链接、发新的；邮箱被客户或别的员工占了 → 409。
+   * 已经激活过：不带 resume → 409 DEMO_ADMIN_ACTIVE（灌过或灌到一半，要接着灌就加 --resume）；带 resume（crm-demo-env#3，接着灌）→
+   * 下线它的全部会话、作废旧链接、回到"已邀请"并清掉密码和 2FA，发新链接，灌数程序照新链接重新设随机密码、绑 2FA（原来的密码谁也没见过）。
+   * 还是"已邀请" → 作废它以前的链接、发新的；被停用 / 作废了 → 409 DEMO_ADMIN_STATE；邮箱被客户或别的员工占了 → 409。
    * 生产配置下这个方法所在的接口根本不注册（{@code DemoOpsController} 带非生产 profile，ProductionGuard 还会因为它拒绝启动），这里不再判。
    */
   @Transactional
-  public Map<String, Object> demoAdmin(String operator, Map<String, String> identity) {
+  public Map<String, Object> demoAdmin(String operator, Map<String, String> identity, boolean resume) {
     Reset2faService.checkOperator(operator);
     String lc = normEmail(DEMO_ADMIN_EMAIL);
     owners.claim(lc);
     if (owners.owner(lc) == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "演示管理员的邮箱被客户占了");
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
     StaffAuthRepo.Staff existing = repo.byEmail(lc);
-    if (existing != null && !"INVITED".equals(existing.status())) {
-      throw new BizException(409, "DEMO_ADMIN_ACTIVE", "演示数据已经灌过（演示管理员已激活）；要重灌就重建整套（项目地图「灌演示数据」）");
-    }
     if (existing != null && !"sa".equals(existing.roleCode())) throw new BizException(409, "EMAIL_EXISTS", "演示管理员的邮箱被别的员工占了");
+    if (existing != null && "ACTIVE".equals(existing.status()) && !resume) {
+      throw new BizException(409, "DEMO_ADMIN_ACTIVE", "演示数据已经灌过或灌到一半（演示管理员已激活）；要接着灌、重新拿全部演示账号的密码，加 --resume 再执行");
+    }
+    if (existing != null && !"ACTIVE".equals(existing.status()) && !"INVITED".equals(existing.status())) {
+      throw new BizException(409, "DEMO_ADMIN_STATE", "演示管理员被停用或作废了，不能接着灌；要从头来就重建整套（项目地图「灌演示数据」）");
+    }
     long id;
     String action;
-    if (existing != null) {
+    Map<String, Object> before = null;
+    if (existing != null && "ACTIVE".equals(existing.status())) {
+      id = existing.id();
+      LocalDateTime now = now();
+      int sessions = repo.revokeAll(id, now);
+      repo.revokeInvites(id, now);
+      if (!repo.resetDemoAdminToInvited(id, lc)) throw stateChanged();
+      action = "演示管理员·重置（接着灌）";
+      before = Map.of("status", "ACTIVE", "sessionsRevoked", sessions);
+    } else if (existing != null) {
       id = existing.id();
       repo.revokeInvites(id, now());
       action = "演示管理员·重发邀请";
@@ -730,8 +744,8 @@ public class StaffService {
     after.put("name", DEMO_ADMIN_NAME);
     after.put("role", sa.name());
     after.put("status", "INVITED");
-    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
+    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, before, after,
         identity.isEmpty() ? null : identity, null, null, true));
-    return Map.of("staffId", id, "email", DEMO_ADMIN_EMAIL, "token", issueInvite(id));
+    return Map.of("staffId", id, "email", DEMO_ADMIN_EMAIL, "token", issueInvite(id), "resumed", before != null);
   }
 }

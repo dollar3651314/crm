@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Profile(ProductionGuard.NON_PROD)
 @NonProductionOnly
 class DemoOpsController {
-  record DemoAdminReq(String operator, Map<String, String> identity) {}
+  record DemoAdminReq(String operator, Map<String, String> identity, Boolean resume) {}
 
   private final OpsController ops;
   private final StaffService staff;
@@ -41,7 +41,7 @@ class DemoOpsController {
     ops.check(req);
     if (production) throw new BizException(404, "HTTP_404", "没有这个接口");
     try {
-      return staff.demoAdmin(r.operator(), OpsController.identity(r.identity()));
+      return staff.demoAdmin(r.operator(), OpsController.identity(r.identity()), Boolean.TRUE.equals(r.resume()));
     } catch (BizException e) {
       if (OpsController.REFUSED_AUDITED.contains(e.code())) reset.serverRefused("demo-seed", r.operator(), e.getMessage(), OpsController.identity(r.identity()));
       throw e;

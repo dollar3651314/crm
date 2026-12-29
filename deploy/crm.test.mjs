@@ -4119,8 +4119,9 @@ test('crm-demo-env#1 crm demo-seed：测试环境 → 先问 crm-app 要演示�
   const body = JSON.parse(ops[0].split('\t')[1]);
   assert.equal(body.operator, 'Amos');
   assert.equal(body.identity.path, 'ssh-key', '审计要带登录身份');
+  assert.equal(body.resume, false, '不带 --resume：不重置已激活的演示管理员');
   const sim = df.sim.calls();
-  assert.equal(sim[0], 'POST /sim/demo/seed\t{"token": "TOKEN-abc", "email": "demo-admin@demo.example.test"}', '令牌交给模拟器');
+  assert.equal(sim[0], 'POST /sim/demo/seed\t{"token": "TOKEN-abc", "email": "demo-admin@demo.example.test", "resume": false}', '令牌交给模拟器');
   assert.deepEqual(sim.slice(1).map((l) => l.split('\t')[0]), ['GET /sim/demo/seed', 'GET /sim/demo/seed', 'POST /sim/demo/result']);
   assert.match(r.stdout, /03:00:01 演示管理员：设密码、绑 2FA、登录后台/);
   assert.equal(r.stdout.split('03:00:01 演示管理员').length - 1, 1, '同一步只打一次');
@@ -4133,7 +4134,7 @@ test('crm-demo-env#1 crm demo-seed：测试环境 → 先问 crm-app 要演示�
   assert.equal(d.calls().split('\n').filter((l) => l.startsWith('exec -i ')).length, 0, '只经 ops_call / sim_call 进容器');
 });
 
-test('crm-demo-env#1 crm demo-seed：生产机一律拒绝（.env 的 CRM_DEPLOY=production / 有上线标记 / 在跑的 crm-app 是 prod）——记"拒绝·服务器命令"，不要令牌、不进 mt5-sim', () => {
+test('crm-demo-env#1/#3 crm demo-seed（含 --resume）：生产机一律拒绝（.env 的 CRM_DEPLOY=production / 有上线标记 / 在跑的 crm-app 是 prod）——记"拒绝·服务器命令"，不要令牌、不进 mt5-sim', () => {
   const launched = demoHome();
   writeFileSync(join(launched, 'LAUNCHED'), '2026-12-25 Amos\n');
   for (const [why, home, d] of [
@@ -4143,12 +4144,12 @@ test('crm-demo-env#1 crm demo-seed：生产机一律拒绝（.env 的 CRM_DEPLOY
     ['compose 解析出 prod', demoHome(), fakeDocker('', PROD)],
   ]) {
     const df = demoFake();
-    for (const args of [['demo-seed', '--operator', 'Amos', '--confirm'], ['demo-seed', '--operator', 'Amos']]) {
+    for (const args of [['demo-seed', '--operator', 'Amos', '--confirm'], ['demo-seed', '--operator', 'Amos'], ['demo-seed', '--operator', 'Amos', '--resume', '--confirm']]) {
       const r = demoRun(args, d, df, { env: { CRM_HOME: home } });
       assert.equal(r.status, 1, `${why}：${r.stdout}${r.stderr}`);
       assert.match(r.stdout, /拒绝：生产机不能用 crm demo-seed（演示数据和 TopUP 模拟器只给测试环境）/, why);
     }
-    assert.deepEqual(df.ops.calls().map((l) => l.split('\t')[0]), ['/internal/ops/refused', '/internal/ops/refused'], `${why}：只记被拒`);
+    assert.deepEqual(df.ops.calls().map((l) => l.split('\t')[0]), ['/internal/ops/refused', '/internal/ops/refused', '/internal/ops/refused'], `${why}：只记被拒（接着灌 --resume 一样拒，crm-demo-env#3）`);
     assert.equal(JSON.parse(df.ops.calls()[0].split('\t')[1]).command, 'demo-seed');
     assert.deepEqual(df.sim.calls(), [], `${why}：不进 mt5-sim`);
     assert.deepEqual(composeCalls(d).filter((l) => !l.includes(' config ')), [], `${why}：不碰容器`);
@@ -4185,9 +4186,49 @@ test('crm-demo-env#1 crm demo-seed：灌过了（crm-app 回 409）→ 退出 1�
   r = demoRun(['demo-seed', '--operator', 'Amos', '--confirm'], fakeDocker(), df, { env: { CRM_HOME: demoHome() } });
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /✗ 没灌完：提交提现失败：HTTP 409 X/);
+  assert.match(r.stdout, /接着灌就执行 sudo crm demo-seed --operator Amos --resume --confirm/, 'crm-demo-env#3：断了告诉 Amos 怎么接着灌');
   assert.match(r.stdout, /b 提现/);
   assert.ok(!df.sim.calls().some((l) => l.startsWith('POST /sim/demo/result')), '失败了不取结果');
   assert.doesNotMatch(r.stdout, /密码：/);
+});
+
+test('crm-demo-env#3 crm demo-seed --resume：crm-app 和模拟器都带 resume=true（演示管理员重置、已有客户重设密码、补没做完的）→ 打印全部新密码；不带 --confirm 只说明接着灌会做什么；正在灌（模拟器 409）→ 退出 1、不取', () => {
+  const d = fakeDocker();
+  let df = demoFake({ demoAdmin: http(200, { staffId: 7, email: 'demo-admin@demo.example.test', token: 'TOKEN-abc', resumed: true }) });
+  let r = demoRun(['demo-seed', '--operator', 'Amos', '--resume', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const ops = df.ops.calls();
+  assert.equal(ops.length, 1, ops.join('\n'));
+  assert.equal(JSON.parse(ops[0].split('\t')[1]).resume, true);
+  const sim = df.sim.calls();
+  assert.equal(sim[0], 'POST /sim/demo/seed\t{"token": "TOKEN-abc", "email": "demo-admin@demo.example.test", "resume": true}');
+  assert.deepEqual(sim.slice(1).map((l) => l.split('\t')[0]), ['GET /sim/demo/seed', 'GET /sim/demo/seed', 'POST /sim/demo/result']);
+  assert.match(r.stdout, /^ {2}密码：admin-pw-aaaa-aaaa$/m);
+  assert.match(r.stdout, /^ {2}密码：cust-pw-aaaa-aaaa$/m);
+
+  // 不带 --confirm：只说明，退出 2，不要令牌、不进模拟器
+  df = demoFake();
+  r = demoRun(['demo-seed', '--operator', 'Amos', '--resume'], fakeDocker(), df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /接着灌（--resume）：已有的客户和演示管理员不重建/);
+  assert.match(r.stdout, /sudo crm demo-seed --operator Amos --resume --confirm/);
+  assert.deepEqual(df.ops.calls(), []);
+  assert.deepEqual(df.sim.calls(), []);
+
+  // 模拟器正在灌：409 → 退出 1，不等不取
+  df = demoFake({ seed: http(409, { retcode: '409 busy', message: '这个模拟器正在灌演示数据，等它结束再接着灌' }) });
+  r = demoRun(['demo-seed', '--operator', 'Amos', '--resume', '--confirm'], fakeDocker(), df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 模拟器没开始灌（409）：这个模拟器正在灌演示数据/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/seed']);
+  assert.doesNotMatch(r.stdout, /密码：/);
+
+  // crm-app 拒绝（演示管理员停用了）：退出 1，不进模拟器
+  df = demoFake({ demoAdmin: http(409, { code: 'DEMO_ADMIN_STATE', message: '演示管理员被停用或作废了，不能接着灌' }) });
+  r = demoRun(['demo-seed', '--operator', 'Amos', '--resume', '--confirm'], fakeDocker(), df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 没有灌（409）：演示管理员被停用或作废了/);
+  assert.deepEqual(df.sim.calls(), []);
 });
 
 test('crm-demo-env#1 crm topup-sim deposit：进 mt5-sim 容器调 /sim/topup/deposit（参数只经标准输入）；crm-app 收下 → ✓；拒收 → 退出 1；参数不对 → 2、不碰容器；生产机拒绝', () => {
