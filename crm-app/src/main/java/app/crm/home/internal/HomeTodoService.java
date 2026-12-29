@@ -5,6 +5,9 @@ import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
 import app.crm.home.api.TodoItem;
 import app.crm.home.api.TodoSource;
+import app.crm.recon.api.DailyReportRow;
+import app.crm.recon.api.DailyReports;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -23,8 +26,9 @@ import org.springframework.stereotype.Service;
  * 来源里再按更细的权限过滤。按截止时刻升序，没有截止的排最后；同一时刻按来源编号、标题，结果稳定。
  * "超时"由服务器按自己的时钟判（{@code overdue}），前端不用本机时钟。
  *
- * <p>看板：只给有 ZJ-02（日报查看）的人（控制器上卡）。这一批只有框架——4 张卡的位置和"数字来自日报快照"，数字一律 null，
- * 日报上线后接（第 1 批 D4-b"数据接口只放接口定义和测试"）。不查任何业务表。
+ * <p>看板：只给有 ZJ-02（日报查看）的人（控制器上卡）。第 1 批 D4-b 只有框架；crm-proto-gap#1 第 3 项接上日报（{@link DailyReports}）：
+ * 4 张卡是今天的数，下面带近 7 天合计（注册卡另带近 7 天认证数），再给近 7 天每天的入金 / 出金 / 净入金画折线图。
+ * 口径、数据范围（按客户当前归属销售）和"日报"页完全一样，实时算、不建快照。
  */
 @Service
 public class HomeTodoService {
@@ -36,8 +40,10 @@ public class HomeTodoService {
 
   private final List<TodoSource> sources;
   private final Clock clock;
+  private final DailyReports reports;
 
-  HomeTodoService(List<TodoSource> sources, Clock clock) {
+  HomeTodoService(List<TodoSource> sources, Clock clock, DailyReports reports) {
+    this.reports = reports;
     List<TodoSource> l = new ArrayList<>(sources);
     l.sort(Comparator.comparing(TodoSource::source));
     for (TodoSource s : l) if (s.perms() == null || s.perms().isEmpty()) throw new IllegalStateException("待办来源 " + s.source() + " 没写要的权限点");
@@ -80,23 +86,72 @@ public class HomeTodoService {
     return m;
   }
 
-  /** 看板框架：卡片位置和数据来源说明，数字全是 null（日报还没上线） */
-  public Map<String, Object> dashboard() {
+  /**
+   * 看板：今天的 4 个数 + 近 7 天合计 + 近 7 天每天（最早在前，画图用）。金额字符串两位小数，注册数整数。
+   * snapshotAt 是算的时刻（服务器时间），和日报页右上角"数据截至"同一个意思。
+   */
+  public Map<String, Object> dashboard(AdminContext ctx) {
+    DailyReports.Recent recent = reports.recent(ctx, DailyReports.MAX_DAYS);
+    List<DailyReportRow> rows = recent.rows();
+    DailyReportRow today = rows.isEmpty() ? null : rows.get(0);
+    BigDecimal dep = BigDecimal.ZERO;
+    BigDecimal wd = BigDecimal.ZERO;
+    long reg = 0;
+    long kyc = 0;
+    for (DailyReportRow r : rows) {
+      dep = dep.add(new BigDecimal(r.depositTotal()));
+      wd = wd.add(new BigDecimal(r.withdrawTotal()));
+      reg += r.registrations();
+      kyc += r.kycApproved();
+    }
     List<Map<String, Object>> cards = new ArrayList<>();
     for (String[] c : CARDS) {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("key", c[0]);
       m.put("titleZh", c[1]);
       m.put("titleEn", c[2]);
-      m.put("value", null);
+      switch (c[0]) {
+        case "deposit" -> {
+          m.put("value", today == null ? "0.00" : today.depositTotal());
+          m.put("sum7", money(dep));
+        }
+        case "withdrawal" -> {
+          m.put("value", today == null ? "0.00" : today.withdrawTotal());
+          m.put("sum7", money(wd));
+        }
+        case "netDeposit" -> {
+          m.put("value", today == null ? "0.00" : today.netDeposit());
+          m.put("sum7", money(dep.subtract(wd)));
+        }
+        default -> {
+          m.put("value", today == null ? "0" : String.valueOf(today.registrations()));
+          m.put("sum7", String.valueOf(reg));
+          m.put("kyc7", String.valueOf(kyc));
+        }
+      }
       cards.add(m);
+    }
+    List<Map<String, Object>> days = new ArrayList<>();
+    for (int i = rows.size() - 1; i >= 0; i--) {
+      DailyReportRow r = rows.get(i);
+      Map<String, Object> d = new LinkedHashMap<>();
+      d.put("serverDay", r.serverDay());
+      d.put("deposit", r.depositTotal());
+      d.put("withdrawal", r.withdrawTotal());
+      d.put("netDeposit", r.netDeposit());
+      days.add(d);
     }
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("source", "DAILY_REPORT");
-    m.put("ready", false);
-    m.put("snapshotAt", null);
+    m.put("ready", true);
+    m.put("snapshotAt", recent.asOf());
     m.put("cards", cards);
+    m.put("days", days);
     return m;
+  }
+
+  private static String money(BigDecimal v) {
+    return v.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
   }
 
   static String wall(LocalDateTime utc) {

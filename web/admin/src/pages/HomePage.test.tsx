@@ -7,6 +7,7 @@ import { ME, apiError, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { APPROVALS_CHANGED_EVENT } from './ApprovalPage';
 import { ALERTS_CHANGED_EVENT, HOME_REFRESH_MS, hoursLeft, safeLink } from './homeTodos';
+import { chartMax, money } from './HomePage';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -145,6 +146,66 @@ test('D4-b 看板框架只给 ZJ-02：有的看到"经营看板"、数据来源�
   await screen.findByTestId('home-empty', {}, LONG);
   expect(screen.queryByTestId('home-dash')).toBeNull();
   expect(g.mock.calls.some(([u]) => u === DASH)).toBe(false);
+});
+
+const LIVE = {
+  source: 'DAILY_REPORT',
+  ready: true,
+  snapshotAt: '14:30:05',
+  cards: [
+    { key: 'deposit', titleZh: '今天入金', titleEn: 'Deposits today', value: '12500.50', sum7: '40000.00' },
+    { key: 'withdrawal', titleZh: '今天出金', titleEn: 'Withdrawals today', value: '3000.00', sum7: '9000.25' },
+    { key: 'netDeposit', titleZh: '今天净入金', titleEn: 'Net deposits today', value: '9500.50', sum7: '30999.75' },
+    { key: 'registrations', titleZh: '今天新注册', titleEn: 'New registrations today', value: '12', sum7: '1234', kyc7: '56' },
+  ],
+  days: ['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12'].map((d, i) => ({
+    serverDay: d,
+    deposit: i === 6 ? '12500.50' : '1000.00',
+    withdrawal: i === 6 ? '3000.00' : '0.00',
+    netDeposit: i === 6 ? '9500.50' : '1000.00',
+  })),
+};
+
+test('crm-proto-gap#1 看板接上日报：4 张卡今天的数（千分位两位小数、注册整数）、下面"近 7 天"合计（注册带认证数）、数据截至时刻；近 7 天折线图 7 天、悬停看当天入金 / 出金 / 净入金、纵轴到 15k', async () => {
+  loggedIn({ [TODOS]: () => json({ items: [], now: NOW }), [DASH]: () => json(LIVE) }, { ...ME, perms: ['ZJ-02'] });
+  renderAt('/home');
+  const dash = await screen.findByTestId('home-dash', {}, LONG);
+  expect(await within(dash).findByTestId('dash-deposit', {}, LONG)).toHaveTextContent('今天入金12,500.50USD近 7 天 40,000.00');
+  expect(within(dash).getByTestId('dash-withdrawal')).toHaveTextContent('今天出金3,000.00USD近 7 天 9,000.25');
+  expect(within(dash).getByTestId('dash-netDeposit')).toHaveTextContent('今天净入金9,500.50USD近 7 天 30,999.75');
+  expect(within(dash).getByTestId('dash-registrations')).toHaveTextContent('今天新注册12人近 7 天 1,234 · 认证 56');
+  expect(dash).toHaveTextContent('数据截至 14:30:05（服务器时间）');
+  expect(within(dash).queryByText('日报上线后显示')).toBeNull();
+  const chart = within(dash).getByTestId('dash-chart');
+  expect(within(chart).getByRole('heading', { name: '近 7 天入金 / 出金' })).toBeInTheDocument();
+  expect(within(chart).getByRole('img', { name: '近 7 天入金和出金折线图' })).toBeInTheDocument();
+  const hits = within(chart).getAllByTestId('dash-day');
+  expect(hits).toHaveLength(7);
+  expect(hits[6].querySelector('title')?.textContent).toBe('2026-12-12：入金 12,500.50 · 出金 3,000.00 · 净入金 9,500.50（USD）');
+  expect(chart).toHaveTextContent('12-06');
+  expect(chart).toHaveTextContent('12-12');
+  expect(chart).toHaveTextContent('15k');
+});
+
+test('crm-proto-gap#1 看板英文；负的净入金照写负号；只有 1 天数据时不画图', async () => {
+  await i18n.changeLanguage('en');
+  const one = { ...LIVE, cards: LIVE.cards.map((c) => (c.key === 'netDeposit' ? { ...c, value: '-30.00', sum7: '-50.00' } : c)), days: LIVE.days.slice(6) };
+  loggedIn({ [TODOS]: () => json({ items: [], now: NOW }), [DASH]: () => json(one) }, { ...ME, perms: ['ZJ-02'] });
+  renderAt('/home');
+  const dash = await screen.findByTestId('home-dash', {}, LONG);
+  expect(await within(dash).findByTestId('dash-netDeposit', {}, LONG)).toHaveTextContent('Net deposits today-30.00USDLast 7 days -50.00');
+  expect(within(dash).getByTestId('dash-registrations')).toHaveTextContent('Last 7 days 1,234 · verified 56');
+  expect(within(dash).queryByTestId('dash-chart')).toBeNull();
+  await i18n.changeLanguage('zh-CN');
+});
+
+test('crm-proto-gap#1 纵轴上限向上取到 5,000 的倍数，全 0 时 5,000；金额千分位', () => {
+  const d = (dep: string, wd: string) => ({ serverDay: '2026-12-12', deposit: dep, withdrawal: wd, netDeposit: '0' });
+  expect(chartMax([d('0.00', '0.00'), d('0.00', '0.00')])).toBe(5000);
+  expect(chartMax([d('5000.00', '0.00'), d('0.00', '0.00')])).toBe(5000);
+  expect(chartMax([d('100.00', '5000.01')])).toBe(10000);
+  expect(money('-1234.5')).toBe('-1,234.50');
+  expect(money(null)).toBe('—');
 });
 
 test('D4-b 看板在"最该做的事"和"其余待办"之间（原型位置）；看板接口出错只在看板里说，待办照常', async () => {
