@@ -27,6 +27,12 @@ public final class Outcomes {
   /** 资金类命令（trade/balance、user/add、user/update）；查询类其它；批量拉单独给 60 秒 */
   public static final Set<String> FUND = Set.of("trade/balance", "user/add", "user/update");
 
+  /**
+   * 会改 MT5 数据的命令（crm-gateway-fund-replay#1）：资金类 + 改密码。连接层出错时网关不重试它们（见 {@link Mt5Client#execute}），
+   * 每个请求对 MT5 最多发一次。改密码不算资金类（判定照查询类：失败就是失败），只是不重发。
+   */
+  public static final Set<String> WRITE = Set.of("trade/balance", "user/add", "user/update", "user/change_password");
+
   /** 批量拉：读超时 60 秒，一次上万条 */
   public static final Set<String> BATCH = Set.of("deal/get_batch", "user/get_batch", "user/account/get_batch",
       "group/next", "symbol/next", "group/total", "symbol/total", "user/logins", "deal/get_page");
@@ -79,6 +85,20 @@ public final class Outcomes {
     if (c != null && c == 0) return Outcome.DONE;
     if (c != null && fund && REFUSAL_CODES.contains(String.valueOf(c))) return Outcome.REFUSED;
     return fund ? Outcome.UNKNOWN : Outcome.FAILED;
+  }
+
+  /**
+   * 连接层出错（crm-gateway-reconnect#1）：连接没建立（{@link #connectFailed}），或已建立的连接被重置 / 读到 EOF
+   * （HTTP 层的 IOException，且不是读超时）。HTTP 非 200、回包不是 JSON、读超时都不算——那是 MT5 回了话或只是慢。
+   * 只有 {@link Mt5Client} 自己包的传输异常（带 clientGen）才可能算。
+   */
+  static boolean connectionBroken(Mt5Client.Mt5Unknown e) {
+    if (e.clientGen < 0) return false;
+    if (connectFailed(e)) return true;
+    for (Throwable t = e.getCause(); t != null; t = t.getCause()) {
+      if (t instanceof HttpTimeoutException) return false;
+    }
+    return e.getCause() instanceof IOException;
   }
 
   /** HTTP 异常分类：连接还没建立（ConnectException / 连接超时）算没发出 */
