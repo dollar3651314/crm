@@ -351,4 +351,172 @@ class MtSyncDbTest {
       clearUnknownDiffs();
     }
   }
+
+  // ------------------------------------------------------------------ crm-mt5-sync-guard#1 拉到的账号数异常 / 个别账号消失
+
+  /** 先成功同步一轮 n 个账号（8_200_000 + i，余额 100 + i），回登录号 */
+  private List<Long> seedAccounts(int n) {
+    List<Long> logins = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      long l = 8_200_000L + i;
+      dir.accounts.add(acc(l, "real\\standard", 100, (100 + i) + ".00"));
+      logins.add(l);
+    }
+    assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+    return logins;
+  }
+
+  private long count(String sql, Object... args) {
+    return jdbc.queryForObject(sql, Long.class, args);
+  }
+
+  private void clearGuardMails() {
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND (subject LIKE '%MT5 同步账号数异常%' OR subject LIKE '%MT5 里找不到账号%')");
+  }
+
+  private long guardMails(String like) {
+    return count("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = 'alert1@example.test' AND subject LIKE ?", "%" + like + "%");
+  }
+
+  @Test
+  @DisplayName("crm-mt5-sync-guard#1 空列表：crm 有 9 个账号、这轮 MT5 一个都没给 → 这轮\"失败\"、原因\"账号数异常\"（不记成功·账号 0）；余额、组、杠杆一个不改、不记变更；"
+      + "9 个都标\"取不到\"；高级提醒 1 条（MT5 异常 + 安全收件人有信）；再空一轮仍只 1 条提醒；MT5 恢复后同步成功、取不到清掉、余额照新值")
+  void emptyListIsAnomaly() {
+    clearGuardMails();
+    try {
+      List<Long> logins = seedAccounts(9);
+      long changes0 = count("SELECT COUNT(*) FROM mt_change");
+      dir.accounts.clear();
+      MtSync.Run r = sync.sync("SCHEDULE");
+      assertThat(r.result()).isEqualTo("FAILED");
+      assertThat(r.error()).startsWith("账号数异常：本轮从 MT5 拉到 0 个账号，crm 里有 9 个").contains("这一轮作废").contains("8200000、8200001");
+      assertThat(jdbc.queryForObject("SELECT CONCAT(result, ' ', accounts) FROM mt_sync_run WHERE id=?", String.class, r.id())).isEqualTo("FAILED 0");
+      assertThat(count("SELECT COUNT(*) FROM mt_account WHERE balance = 100 + (login - 8200000) AND group_name = 'real\\\\standard' AND leverage = 100")).as("镜像一个不改").isEqualTo(9);
+      assertThat(count("SELECT COUNT(*) FROM mt_change")).as("不记变更").isEqualTo(changes0);
+      assertThat(count("SELECT COUNT(*) FROM mt_account WHERE missing_since IS NOT NULL")).as("9 个都标取不到").isEqualTo(9);
+      assertThat(jdbc.queryForList("SELECT CONCAT(level, ' ', category, ' ', status) FROM mt_alert", String.class)).containsExactly("HIGH SYNC_COUNT OPEN");
+      assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert", String.class)).contains("拉到 0 个账号").contains("crm 里 9 个").contains("未同步 / 取不到");
+      assertThat(count("SELECT COUNT(*) FROM mt_alert WHERE mailed_at IS NOT NULL")).isEqualTo(1);
+      assertThat(guardMails("MT5 同步账号数异常")).as("安全收件人收到高级提醒").isEqualTo(1);
+      assertThat(sync.accountsOf(0L)).isEmpty();
+
+      // 再空一轮：还是失败，提醒还是 1 条（同一件事待处理时只一条），信不重发
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("FAILED");
+      assertThat(count("SELECT COUNT(*) FROM mt_alert")).isEqualTo(1);
+      assertThat(guardMails("MT5 同步账号数异常")).isEqualTo(1);
+
+      // MT5 恢复：成功、取不到清掉、余额是新值
+      for (Long l : logins) dir.accounts.add(acc(l, "real\\standard", 100, "555.00"));
+      MtSync.Run ok = sync.sync("SCHEDULE");
+      assertThat(ok.result()).isEqualTo("OK");
+      assertThat(ok.accounts()).isEqualTo(9);
+      assertThat(count("SELECT COUNT(*) FROM mt_account WHERE missing_since IS NULL AND balance = 555")).isEqualTo(9);
+    } finally {
+      clearGuardMails();
+    }
+  }
+
+  @Test
+  @DisplayName("crm-mt5-sync-guard#1 少一半：上次成功 8 个、这轮只给 3 个（其中一个余额变了）→ 失败、\"账号数异常\"；给了的 3 个余额也不改（整轮作废）；没给的 5 个标取不到、给了的不标；"
+      + "正好一半（8 → 4）不算异常，走个别消失")
+  void halfMissingIsAnomaly() {
+    clearGuardMails();
+    try {
+      List<Long> logins = seedAccounts(8);
+      dir.accounts.clear();
+      dir.accounts.add(acc(logins.get(0), "real\\standard", 100, "999.00"));
+      dir.accounts.add(acc(logins.get(1), "real\\standard", 100, "101.00"));
+      dir.accounts.add(acc(logins.get(2), "real\\standard", 100, "102.00"));
+      MtSync.Run r = sync.sync("SCHEDULE");
+      assertThat(r.result()).isEqualTo("FAILED");
+      assertThat(r.error()).startsWith("账号数异常：本轮拉到 3 个账号，比上次成功的 8 个少了一半以上");
+      assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=?", BigDecimal.class, logins.get(0))).as("整轮作废：给了的也不改").isEqualByComparingTo("100.00");
+      assertThat(jdbc.queryForList("SELECT login FROM mt_account WHERE missing_since IS NOT NULL ORDER BY login", Long.class)).isEqualTo(logins.subList(3, 8));
+      assertThat(jdbc.queryForList("SELECT category FROM mt_alert", String.class)).containsExactly("SYNC_COUNT");
+
+      // 正好一半：4 个 → 不算异常，成功；还没回来的 4 个继续标取不到，上一轮的"账号数异常"提醒里已经列过，不再一个个提醒（只在新标上时提醒一次）
+      dir.accounts.add(acc(logins.get(3), "real\\standard", 100, "103.00"));
+      MtSync.Run half = sync.sync("SCHEDULE");
+      assertThat(half.result()).as("4 * 2 == 8 不算少一半以上").isEqualTo("OK");
+      assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=?", BigDecimal.class, logins.get(0))).isEqualByComparingTo("999.00");
+      assertThat(jdbc.queryForList("SELECT login FROM mt_account WHERE missing_since IS NOT NULL ORDER BY login", Long.class)).isEqualTo(logins.subList(4, 8));
+      assertThat(count("SELECT COUNT(*) FROM mt_alert WHERE category = 'MT5_GONE'")).isZero();
+      assertThat(jdbc.queryForList("SELECT category FROM mt_alert", String.class)).containsExactly("SYNC_COUNT");
+      // 第 5 个这轮也没了（之前在）：新标上 → 单独提醒 1 条
+      dir.accounts.removeIf(a -> a.login() == logins.get(3));
+      dir.accounts.add(acc(logins.get(4), "real\\standard", 100, "104.00"));
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      assertThat(jdbc.queryForList("SELECT title_zh FROM mt_alert WHERE category = 'MT5_GONE'", String.class)).containsExactly("MT5 里找不到账号 " + logins.get(3));
+    } finally {
+      clearGuardMails();
+    }
+  }
+
+  @Test
+  @DisplayName("crm-mt5-sync-guard#1 个别账号消失（超出要求，阈值以下）：8 个里少 1 个 → 这轮成功、别的照常更新；消失的标取不到、余额快照留着；高级提醒 1 条（安全收件人有信）；"
+      + "下一轮还没有 → 提醒还是 1 条、起始时刻不变；再出现 → 清掉；账号很少（上次 3 个）只剩 1 个也不算整轮异常")
+  void singleAccountGoneIsMarkedNotAnomaly() {
+    clearGuardMails();
+    try {
+      List<Long> logins = seedAccounts(8);
+      long gone = logins.get(5);
+      dir.accounts.removeIf(a -> a.login() == gone);
+      dir.accounts.set(0, acc(logins.get(0), "real\\standard", 100, "777.00"));
+      MtSync.Run r = sync.sync("SCHEDULE");
+      assertThat(r.result()).isEqualTo("OK");
+      assertThat(r.accounts()).isEqualTo(7);
+      assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=?", BigDecimal.class, logins.get(0))).isEqualByComparingTo("777.00");
+      assertThat(jdbc.queryForList("SELECT login FROM mt_account WHERE missing_since IS NOT NULL", Long.class)).containsExactly(gone);
+      assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=?", BigDecimal.class, gone)).as("快照留着（不删）").isEqualByComparingTo("105.00");
+      assertThat(jdbc.queryForList("SELECT CONCAT(level, ' ', category, ' ', status, ' ', title_zh) FROM mt_alert", String.class))
+          .containsExactly("HIGH MT5_GONE OPEN MT5 里找不到账号 " + gone);
+      assertThat(guardMails("MT5 里找不到账号 " + gone)).isEqualTo(1);
+      LocalDateTime since = jdbc.queryForObject("SELECT missing_since FROM mt_account WHERE login=?", LocalDateTime.class, gone);
+
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      assertThat(count("SELECT COUNT(*) FROM mt_alert")).as("同一个账号待处理时只一条").isEqualTo(1);
+      assertThat(guardMails("MT5 里找不到账号 " + gone)).isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT missing_since FROM mt_account WHERE login=?", LocalDateTime.class, gone)).as("起始时刻不变").isEqualTo(since);
+
+      dir.accounts.add(acc(gone, "real\\standard", 100, "333.00"));
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      assertThat(count("SELECT COUNT(*) FROM mt_account WHERE missing_since IS NOT NULL")).as("再出现就清掉").isZero();
+      assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=?", BigDecimal.class, gone)).isEqualByComparingTo("333.00");
+    } finally {
+      clearGuardMails();
+    }
+  }
+
+  @Test
+  @DisplayName("crm-mt5-sync-guard#1 账号很少：上次成功 3 个、这轮只剩 1 个 → 不算整轮异常（少于 4 个不判少一半），成功、另 2 个标取不到")
+  void fewAccountsNotHalfRule() {
+    clearGuardMails();
+    try {
+      List<Long> logins = seedAccounts(3);
+      dir.accounts.removeIf(a -> a.login() != logins.get(0));
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      assertThat(jdbc.queryForList("SELECT login FROM mt_account WHERE missing_since IS NOT NULL ORDER BY login", Long.class)).isEqualTo(logins.subList(1, 3));
+      assertThat(count("SELECT COUNT(*) FROM mt_alert WHERE category = 'SYNC_COUNT'")).isZero();
+    } finally {
+      clearGuardMails();
+    }
+  }
+
+  @Test
+  @DisplayName("crm-mt5-sync-guard#1 accountsOf 带 missingSince：同步时找不到的账号有值，正常的是 null（门户、后台据此显示\"未同步 / 取不到\"）")
+  void accountsOfCarriesMissingSince() {
+    clearGuardMails();
+    try {
+      List<Long> logins = seedAccounts(5);
+      jdbc.update("UPDATE mt_account SET customer_id = 987654321 WHERE login IN (?, ?)", logins.get(0), logins.get(1));
+      dir.accounts.removeIf(a -> a.login() == logins.get(1));
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      List<java.util.Map<String, Object>> rows = sync.accountsOf(987654321L);
+      assertThat(rows).extracting(m -> m.get("login")).containsExactly(logins.get(0), logins.get(1));
+      assertThat(rows.get(0).get("missingSince")).isNull();
+      assertThat(rows.get(1).get("missingSince")).isInstanceOf(LocalDateTime.class);
+    } finally {
+      clearGuardMails();
+    }
+  }
 }

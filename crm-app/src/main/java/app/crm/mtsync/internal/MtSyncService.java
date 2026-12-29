@@ -49,6 +49,15 @@ public class MtSyncService implements MtSync {
   /** 黄提醒同类合并窗口 */
   static final int MERGE_MINUTES = 60;
   public static final int ALERT_OVERDUE_HOURS = 24;
+  /**
+   * 账号数异常（crm-mt5-sync-guard#1）："少了一半"只在上次成功拉到的受管账号 ≥ 这个数时判（账号很少时少一两个就过半，不算异常，走"个别账号消失"）。
+   * 另一条：MT5 一个账号都没给、crm 里有账号 → 异常。阈值写在项目地图"不能破坏的约定"和项目索引。
+   */
+  static final int ANOMALY_MIN_LAST = 4;
+  /** 提醒、失败原因里最多列出多少个"crm 有、MT5 没有"的登录号 */
+  static final int MISSING_LIST_MAX = 20;
+  static final String ALERT_COUNT = "SYNC_COUNT";
+  static final String ALERT_GONE = "MT5_GONE";
 
   private final JdbcTemplate jdbc;
   private final MtDirectory dir;
@@ -142,6 +151,7 @@ public class MtSyncService implements MtSync {
       String msg = safeFailure(e);
       if (msg.length() > 480) msg = msg.substring(0, 480);
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+      if (e instanceof AccountCountAnomaly a) afterAnomaly(a);
       result = "FAILED";
     }
     if (staffId != null) {
@@ -167,6 +177,7 @@ public class MtSyncService implements MtSync {
       String msg = safeFailure(e);
       if (msg.length() > 480) msg = msg.substring(0, 480);
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+      if (e instanceof AccountCountAnomaly a) afterAnomaly(a);
       log.warn("MT5 同步失败：{}", msg);
       return new Run(runId, kind, 0, 0, 0, 0, "FAILED", msg);
     }
@@ -187,6 +198,87 @@ public class MtSyncService implements MtSync {
   }
 
   private record Counters(int accounts, int groups, int symbols, int changes) {}
+
+  /**
+   * 这一轮拉到的账号数异常（crm-mt5-sync-guard#1）：在同步事务里抛出 → 整轮回滚、镜像不动；任务记"失败"、原因以"账号数异常"开头
+   * （不加新状态：需求 8.3 只有成功 / 失败，R-08-02 中途出错整次作废）。回滚以后 {@link #afterAnomaly} 再把"crm 有、MT5 没有"的账号标成取不到、出高级提醒。
+   */
+  static final class AccountCountAnomaly extends RuntimeException {
+    final transient List<Long> missing;
+    final int pulled;
+    final Integer last;
+    final int crm;
+
+    AccountCountAnomaly(String message, List<Long> missing, int pulled, Integer last, int crm) {
+      super(message);
+      this.missing = missing;
+      this.pulled = pulled;
+      this.last = last;
+      this.crm = crm;
+    }
+  }
+
+  /**
+   * 异常的理由；不异常回 null。pulledAll = MT5 给的全部账号数，managed = 其中 crm 管的（记进 mt_sync_run.accounts 的那个数），
+   * missing = crm 有、这轮 MT5 没给的个数。"少一半"只在确实有 crm 的账号没给时才算：crm 的账号 MT5 一个不少地给了，数变少只能是 crm 这边的行少了
+   * （例如恢复了旧备份），不是 MT5 取数出错
+   */
+  static String anomaly(int pulledAll, int managed, Integer lastOk, int crmAccounts, int missing) {
+    if (pulledAll == 0 && crmAccounts > 0) return "本轮从 MT5 拉到 0 个账号，crm 里有 " + crmAccounts + " 个";
+    if (missing > 0 && lastOk != null && lastOk >= ANOMALY_MIN_LAST && managed * 2 < lastOk) {
+      return "本轮拉到 " + managed + " 个账号，比上次成功的 " + lastOk + " 个少了一半以上";
+    }
+    return null;
+  }
+
+  static String listLogins(List<Long> logins) {
+    if (logins.isEmpty()) return "无";
+    StringBuilder b = new StringBuilder();
+    for (int i = 0; i < logins.size() && i < MISSING_LIST_MAX; i++) b.append(i == 0 ? "" : "、").append(logins.get(i));
+    if (logins.size() > MISSING_LIST_MAX) b.append(" 等 ").append(logins.size()).append(" 个");
+    return b.toString();
+  }
+
+  /** 把这些登录号标成"在 MT5 找不到"（已经标过的不动）；返回这次新标上的 */
+  private List<Long> markMissing(List<Long> logins, LocalDateTime now) {
+    List<Long> fresh = new ArrayList<>();
+    for (Long l : logins) if (jdbc.update("UPDATE mt_account SET missing_since=? WHERE login=? AND missing_since IS NULL", now, l) == 1) fresh.add(l);
+    return fresh;
+  }
+
+  /** 同步事务已回滚：另开事务把"crm 有、MT5 没有"的账号标成取不到，出一条高级提醒（同一件事待处理时只一条）；写不上只记日志 */
+  private void afterAnomaly(AccountCountAnomaly e) {
+    try {
+      tx.executeWithoutResult(st -> {
+        LocalDateTime now = ClockConfig.utc(clock);
+        markMissing(e.missing, now);
+        String last = e.last == null ? "没有" : String.valueOf(e.last);
+        alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_COUNT, "MT5SYNC:COUNT", "MT5 同步账号数异常，本轮作废",
+            "MT5 sync account count abnormal, run discarded",
+            "账号同步从 MT5 拉到 " + e.pulled + " 个账号（上次成功 " + last + " 个，crm 里 " + e.crm + " 个），判为异常：这一轮作废，crm 里的余额、组、杠杆都没改。"
+                + "crm 有、MT5 没有的 " + e.missing.size() + " 个账号：" + listLogins(e.missing) + "；门户和后台这些账号的余额改显示\"未同步 / 取不到\"。"
+                + "请核对 MT5 服务器、网关配置是不是换了或出了问题；恢复正常后下一轮同步自动恢复显示，再点\"已处理\"。",
+            "The account sync got " + e.pulled + " accounts from MT5 (last successful run " + last + ", crm has " + e.crm + "), which is abnormal: the run was"
+                + " discarded and no balance, group or leverage in crm was changed. " + e.missing.size() + " accounts are in crm but not in MT5; their balances"
+                + " now show \"not synced\" in the portal and the admin. Check whether the MT5 server or the gateway settings changed; the next normal sync"
+                + " restores them, then mark this alert handled."),
+            java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
+      });
+    } catch (RuntimeException ex) {
+      log.error("MT5 同步账号数异常的提醒没写上：{}", ex.toString(), ex);
+    }
+  }
+
+  /** 个别账号在 MT5 找不到（没到异常阈值）：每个账号一条高级提醒（同一个账号待处理时只一条），在同步事务里写 */
+  private void goneAlert(long login) {
+    alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_GONE, "MT5GONE:" + login, "MT5 里找不到账号 " + login, "Account " + login + " not found in MT5",
+        "账号同步时 MT5 里没有 crm 记着的账号 " + login + "。门户和后台这个账号的余额改显示\"未同步 / 取不到\"（crm 里的旧快照不再当真，也不删）。"
+            + "请核对它是不是在 MT5 后台被删了、或换到了别的服务器；账号在 MT5 再出现时下一轮同步自动恢复显示，再点\"已处理\"。",
+        "The account sync did not find account " + login + ", which crm has, in MT5. Its balance now shows \"not synced\" in the portal and the admin"
+            + " (the old snapshot is kept but no longer shown as current). Check whether it was deleted in the MT5 back office or moved to another server;"
+            + " the next sync restores it once it is back, then mark this alert handled."),
+        java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
+  }
 
   /** 同步事务提交以后：按快照补写组变更段（B183）。写段失败不算这轮同步失败（快照已经落了），下一轮再补 */
   private void afterSync() {
@@ -219,11 +311,26 @@ public class MtSyncService implements MtSync {
     if (!symbols.isEmpty()) {
       jdbc.update("UPDATE mt_symbol SET deleted_at = ? WHERE deleted_at IS NULL AND synced_at < ?", now, now);
     }
-    List<MtDirectory.Account> accounts = dir.accounts();
+    List<MtDirectory.Account> all = dir.accounts();
+    List<MtDirectory.Account> accounts = all;
     // 🟡8：受管的 = 在我方账号类型的组里，或者已经在 mt_account 里（被 MT5 后台挪到别的组的老账号照样比对，组变化要报出来）
     TypeMap types = typeMap();
     java.util.Set<Long> known = new java.util.HashSet<>(jdbc.queryForList("SELECT login FROM mt_account", Long.class));
     if (!types.byGroup.isEmpty()) accounts = accounts.stream().filter(a -> types.byGroup.containsKey(a.group()) || known.contains(a.login())).toList();
+    // crm-mt5-sync-guard#1：crm 有、MT5 没有的账号（MT5 给的是全部组的账号，user/logins group=*）
+    java.util.Set<Long> pulled = new java.util.HashSet<>();
+    for (MtDirectory.Account a : all) pulled.add(a.login());
+    List<Long> missing = known.stream().filter(l -> !pulled.contains(l)).sorted().toList();
+    // 拉到的账号数异常（0 个，或比上次成功少一半以上）→ 整轮作废（抛出 = 回滚，组、品种的改动也不留）
+    List<Integer> lastOk = jdbc.queryForList("SELECT accounts FROM mt_sync_run WHERE result='OK' ORDER BY id DESC LIMIT 1", Integer.class);
+    Integer last = lastOk.isEmpty() ? null : lastOk.get(0);
+    String why = anomaly(all.size(), accounts.size(), last, known.size(), missing.size());
+    if (why != null) {
+      throw new AccountCountAnomaly("账号数异常：" + why + "；这一轮作废，crm 里的数据没改。crm 有、MT5 没有的 " + missing.size() + " 个：" + listLogins(missing),
+          missing, accounts.size(), last, known.size());
+    }
+    // 个别账号消失（没到阈值）：照常同步其余账号；消失的标成取不到、新消失的每个出一条高级提醒
+    for (Long l : markMissing(missing, now)) goneAlert(l);
     // 待对账的不明账号每个只留一条还没处理的 RECON 记录（🟡8：以前每轮都插一条）
     java.util.Set<Long> reconOpen = new java.util.HashSet<>(
         jdbc.queryForList("SELECT DISTINCT login FROM mt_change WHERE source='RECON' AND status='NEW'", Long.class));
@@ -298,7 +405,8 @@ public class MtSyncService implements MtSync {
     n += diff("LEVERAGE", a.login(), "leverage", str(old.get("leverage")), str(a.leverage()), "MEDIUM", "杠杆被改");
     // 🔴C：余额、信用只更新快照，不生成变更/提醒（4.2 日对账负责）
     // 🔴B：账号类型跟着组走（MT5 后台改了组，类型码换成新组对应的我方类型；不是我方类型的组 → 空）
-    jdbc.update("UPDATE mt_account SET account_type_code=?, group_name=?, leverage=?, balance=?, credit=?, synced_at=? WHERE login=?",
+    // missing_since 清空：账号在 MT5 又出现了（crm-mt5-sync-guard#1）
+    jdbc.update("UPDATE mt_account SET account_type_code=?, group_name=?, leverage=?, balance=?, credit=?, synced_at=?, missing_since=NULL WHERE login=?",
         types.codeFor(a.group(), (String) old.get("type")), a.group(), a.leverage(), a.balance(), a.credit(), now, a.login());
     return n;
   }
@@ -399,7 +507,7 @@ public class MtSyncService implements MtSync {
 
   @Override
   public List<Map<String, Object>> accountsOf(long customerId) {
-    return jdbc.query("SELECT login, group_name, leverage, balance, credit, status, opened_at, account_type_code FROM mt_account WHERE customer_id=? ORDER BY login",
+    return jdbc.query("SELECT login, group_name, leverage, balance, credit, status, opened_at, account_type_code, missing_since FROM mt_account WHERE customer_id=? ORDER BY login",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("login", rs.getLong(1));
@@ -410,6 +518,8 @@ public class MtSyncService implements MtSync {
           m.put("credit", rs.getBigDecimal(5));
           m.put("status", rs.getString(6));
           m.put("openedAt", rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toLocalDateTime());
+          // crm-mt5-sync-guard#1：同步时在 MT5 找不到（有值）→ 门户、后台显示余额"未同步 / 取不到"
+          m.put("missingSince", rs.getTimestamp(9) == null ? null : rs.getTimestamp(9).toLocalDateTime());
           return m;
         }, customerId);
   }
