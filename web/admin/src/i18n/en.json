@@ -1411,13 +1411,18 @@
       "by": "Requested by {{who}} at {{at}} · approval {{no}}",
       "confirmedBy": "confirmed by {{who}} at {{at}}",
       "reason": "Reason",
+      "cancel": "Cancel this baseline…",
+      "cancelWarn": "After cancelling, this baseline no longer lets any sync pass; a pending approval is withdrawn by the system. Syncs are discarded again when accounts drop by more than half; request a new baseline if needed. Logged as high-risk with a security alert.",
+      "cancelOk": "Cancel baseline",
+      "cancelled": "The baseline was cancelled.",
       "st": {
         "PENDING": "Awaiting confirmation",
         "CONFIRMED": "Confirmed, waiting for the next sync",
         "USED": "Used: that run passed on the new baseline",
-        "EXPIRED": "Expired: a later sync succeeded",
+        "EXPIRED": "Expired (a later sync succeeded, or another drop with a different count)",
         "REJECTED": "Rejected",
-        "WITHDRAWN": "Withdrawn"
+        "WITHDRAWN": "Withdrawn",
+        "CANCELLED": "Cancelled (super admin)"
       }
     },
     "runs": {

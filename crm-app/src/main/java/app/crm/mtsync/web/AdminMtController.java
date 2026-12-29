@@ -369,6 +369,14 @@ public class AdminMtController {
     return baselines.initiate(AdminContext.of(req), body == null ? null : body.get("reason"));
   }
 
+  /** #234 复审 🔴1 b：超管取消一条没结束的新基线（等确认或已确认），写原因；等确认的审批单由系统撤回。不是超管 403 + 越权访问 */
+  @NoDataScope("MT5 同步基线：平台运维用，不按客户数据范围")
+  @PostMapping("/sync-baseline/{id}/cancel")
+  @RequiresPermission("MT-01")
+  public Map<String, Object> cancelBaseline(@PathVariable long id, @RequestBody(required = false) Map<String, String> body, HttpServletRequest req) {
+    return baselines.cancel(AdminContext.of(req), id, body == null ? null : body.get("reason"));
+  }
+
   /** 同步记录：每次同步一行（定时 / 手动、开始结束、条数、结果）；谁点的"立即同步"记在变更记录里（kind = SYNC，R-08-11） */
   @NoDataScope("MT5 同步记录：平台运维用，不按客户数据范围")
   @GetMapping("/sync-runs")

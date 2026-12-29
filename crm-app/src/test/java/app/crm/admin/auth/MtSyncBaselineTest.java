@@ -275,9 +275,19 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     return logins;
   }
 
+  private String approvalStatus(String no) {
+    return jdbc.queryForObject("SELECT status FROM approval WHERE approval_no = ?", String.class, no);
+  }
+
+  /** 审批中心对这张单记的"系统撤回"审计条数（#234 复审 🟡1） */
+  private long systemWithdrawn(String no) {
+    return count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND action = '撤回' AND actor_type = 'SYSTEM' AND object_id = ?",
+        String.valueOf(approvalOf(no)));
+  }
+
   @Test
-  @DisplayName("#234 审查 🔴2 P1（b + a）：8 → 3 作废、超管发起 → MT5 恢复 8 个同步成功 → 等确认的单作废、唯一键腾出 → 后来只剩 2 个作废 → 财务确认旧单 409 HANDLER_REJECTED（why BASELINE_STALE）、"
-      + "不改状态不记审计 → 下一轮照旧作废；超管可以就这一次重新发起")
+  @DisplayName("#234 审查 🔴2 P1（b）+ 复审 🟡1：8 → 3 作废、超管发起 → MT5 恢复 8 个同步成功 → 等确认的基线作废、唯一键腾出、审批中心那张单由系统撤回（不留待办，记系统撤回审计）"
+      + " → 后来只剩 2 个作废、没人审过的这一次照旧作废 → 超管可以就这一次重新发起")
   void 恢复后旧单作废() throws Exception {
     List<Long> logins = eightOk();
     Who sa = who("sa", "基线超管P1");
@@ -288,41 +298,67 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     assertThat(baselineStatus()).as("发起后同步成功过：等确认的也作废").isEqualTo("EXPIRED");
     assertThat(count("SELECT COUNT(*) FROM mt_sync_baseline WHERE open_flag IS NOT NULL")).as("唯一键腾出").isZero();
     assertThat(highAudits("新基线作废")).isEqualTo(1);
+    assertThat(approvalStatus(no)).as("审批单由系统撤回，不留成待办").isEqualTo("WITHDRAWN");
+    assertThat(systemWithdrawn(no)).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM mt_sync_baseline WHERE approval_closed_at IS NULL")).isZero();
+    assertThat(highAudits("撤回以本轮为新基线")).as("系统撤回不经处理器、不再改基线").isZero();
 
-    assertThat(onlyFirst(logins, 2).result()).isEqualTo("FAILED");
     long aid = approvalOf(no);
-    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
-    long au = count("SELECT COUNT(*) FROM audit_log");
-    post("/api/admin/approvals/" + aid + "/approve", fn).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("HANDLER_REJECTED")).andExpect(jsonPath("$.why").value("BASELINE_STALE"));
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au);
-    assertThat(baselineStatus()).isEqualTo("EXPIRED");
+    long auClaim = count("SELECT COUNT(*) FROM audit_log");
+    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isConflict());
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("已撤回的单领不了、不记审计").isEqualTo(auClaim);
+    assertThat(approvalStatus(no)).isEqualTo("WITHDRAWN");
     assertThat(onlyFirst(logins, 2).result()).as("没人审过的这一次照旧作废").isEqualTo("FAILED");
     assertThat(count("SELECT COUNT(*) FROM mt_account WHERE login = ? AND missing_since IS NULL", logins.get(0))).isEqualTo(1);
+    assertThat(systemWithdrawn(no)).as("下一轮不再撤同一张").isEqualTo(1);
     post(BASE, sa, Map.of("reason", "这次只剩 2 个，重新发起")).andExpect(status().isOk());
     assertThat(count("SELECT pulled FROM mt_sync_baseline WHERE status = 'PENDING'")).isEqualTo(2);
   }
 
   @Test
-  @DisplayName("#234 审查 🔴2 P2（a）：8 → 3 作废、超管发起（3 个）→ 没恢复、又只剩 2 个作废 → 财务确认 409 HANDLER_REJECTED（why BASELINE_STALE）（最近一轮账号数不是发起时的 3 个）、基线还是等确认、不记审计")
-  void 发起后又变了不能确认() throws Exception {
+  @DisplayName("#234 审查 🔴2 P2 + 复审 🔴1 a：8 → 3 作废、超管发起（3 个）→ 没恢复、又只剩 2 个作废 → 这条基线（3 个）管不了这一次：作废、高危审计 + 高级提醒、审批单系统撤回"
+      + " → 超管可以按 2 个重新发起")
+  void 发起后又变了作废() throws Exception {
     List<Long> logins = eightOk();
     Who sa = who("sa", "基线超管P2");
-    Who fn = who("fn", "基线财务P2");
     assertThat(onlyFirst(logins, 3).result()).isEqualTo("FAILED");
     String no = body(post(BASE, sa, Map.of("reason", "MT5 删了 5 个")).andExpect(status().isOk())).get("approvalNo").asString();
+    long mails = guardMails("MT5 同步新基线已作废");
     assertThat(onlyFirst(logins, 2).result()).isEqualTo("FAILED");
-    long aid = approvalOf(no);
-    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
-    long au = count("SELECT COUNT(*) FROM audit_log");
-    post("/api/admin/approvals/" + aid + "/approve", fn).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("HANDLER_REJECTED")).andExpect(jsonPath("$.why").value("BASELINE_STALE"));
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au);
-    assertThat(baselineStatus()).isEqualTo("PENDING");
-    assertThat(onlyFirst(logins, 2).result()).isEqualTo("FAILED");
+    assertThat(baselineStatus()).isEqualTo("EXPIRED");
+    assertThat(highAudits("新基线作废")).isEqualTo(1);
+    assertThat(guardMails("MT5 同步新基线已作废")).isEqualTo(mails + 1);
+    assertThat(approvalStatus(no)).isEqualTo("WITHDRAWN");
+    assertThat(systemWithdrawn(no)).isEqualTo(1);
+    assertThat(getOk(BASE, sa).get("canInitiate").asBoolean()).isTrue();
+    post(BASE, sa, Map.of("reason", "这次只剩 2 个")).andExpect(status().isOk());
+    assertThat(count("SELECT pulled FROM mt_sync_baseline WHERE status = 'PENDING'")).isEqualTo(2);
   }
 
   @Test
-  @DisplayName("#234 审查 🔴2 c / 🟡1：确认后放行绑定发起那一轮的账号数：8 → 3 发起、确认 → 下一轮 MT5 只给 2 个 → 照旧作废、基线还是已确认 → 回到 3 个 → 按新基线通过")
-  void 放行绑定账号数() throws Exception {
+  @DisplayName("#234 审查 🔴2 a：确认前核对——8 → 3 发起后 MT5 一个账号都没给（作废，但不是\"少了一半\"，基线不动）→ 财务确认 409 HANDLER_REJECTED（why BASELINE_STALE）、"
+      + "基线还是等确认、不记审计")
+  void 发起后情况变了不能确认() throws Exception {
+    List<Long> logins = eightOk();
+    Who sa = who("sa", "基线超管A");
+    Who fn = who("fn", "基线财务A");
+    assertThat(onlyFirst(logins, 3).result()).isEqualTo("FAILED");
+    String no = body(post(BASE, sa, Map.of("reason", "MT5 删了 5 个")).andExpect(status().isOk())).get("approvalNo").asString();
+    assertThat(onlyFirst(logins, 0).result()).isEqualTo("FAILED");
+    assertThat(baselineStatus()).isEqualTo("PENDING");
+    long aid = approvalOf(no);
+    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
+    long au = count("SELECT COUNT(*) FROM audit_log");
+    post("/api/admin/approvals/" + aid + "/approve", fn).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("HANDLER_REJECTED"))
+        .andExpect(jsonPath("$.why").value("BASELINE_STALE"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au);
+    assertThat(baselineStatus()).isEqualTo("PENDING");
+  }
+
+  @Test
+  @DisplayName("#234 审查 🔴2 c + 复审 🔴1 P4：8 → 3 发起、确认 → MT5 变成 2 个 → 不放行、作废（以前一直是已确认、不能再发起、单子撤不了，没有出口）"
+      + " → 回到 3 个也不再放行（基线已作废）→ 超管能重新发起")
+  void 确认后账号数又变了() throws Exception {
     List<Long> logins = eightOk();
     Who sa = who("sa", "基线超管C");
     Who fn = who("fn", "基线财务C");
@@ -334,10 +370,53 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     assertThat(baselineStatus()).isEqualTo("CONFIRMED");
     MtSync.Run two = onlyFirst(logins, 2);
     assertThat(two.result()).as("账号数和发起时不一样：不放行").isEqualTo("FAILED");
+    assertThat(baselineStatus()).as("P4：作废，留出口").isEqualTo("EXPIRED");
+    assertThat(count("SELECT COUNT(*) FROM mt_sync_baseline WHERE open_flag IS NOT NULL")).isZero();
+    assertThat(approvalStatus(no)).as("审批单本来就通过了，不动").isEqualTo("APPROVED");
+    assertThat(onlyFirst(logins, 3).result()).as("已作废，回到 3 个也不放行").isEqualTo("FAILED");
+    assertThat(getOk(BASE, sa).get("canInitiate").asBoolean()).isTrue();
+    post(BASE, sa, Map.of("reason", "MT5 现在 3 个，重新发起")).andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("#234 复审 🔴1 b：超管取消没结束的基线——已确认的：不是超管 403 + 越权访问、原因必填，超管取消 → CANCELLED、高危审计 + 高级提醒、之后同样账号数也不放行、再取消 409；"
+      + "等确认的：取消后审批单由系统撤回")
+  void 超管取消() throws Exception {
+    List<Long> logins = eightOk();
+    Who sa = who("sa", "基线超管取消");
+    Who fn = who("fn", "基线财务取消");
+    assertThat(onlyFirst(logins, 3).result()).isEqualTo("FAILED");
+    String no = body(post(BASE, sa, Map.of("reason", "MT5 删了 5 个")).andExpect(status().isOk())).get("approvalNo").asString();
+    long aid = approvalOf(no);
+    post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", fn).andExpect(status().isOk());
+    long id = jdbc.queryForObject("SELECT id FROM mt_sync_baseline ORDER BY id DESC LIMIT 1", Long.class);
+    String cancel = BASE + "/" + id + "/cancel";
+
+    long au = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权访问'");
+    long denied = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND object_type = 'mt_sync_baseline' AND object_id = ?", String.valueOf(id));
+    Who op = who("op", "基线运维取消"); // 有 MT-01、不是超管：走到服务里的超管判断（财务没有 MT-01，在权限点那层就 403 了）
+    post(cancel, op, Map.of("reason", "运维想取消")).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND object_type = 'mt_sync_baseline' AND object_id = ?", String.valueOf(id)))
+        .isEqualTo(denied + 1);
+    post(cancel, sa, Map.of("reason", " ")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REASON_REQUIRED"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权访问'")).as("被拒不记审计").isEqualTo(au);
     assertThat(baselineStatus()).isEqualTo("CONFIRMED");
-    MtSync.Run three = onlyFirst(logins, 3);
-    assertThat(three.result()).isEqualTo("OK");
-    assertThat(three.accounts()).isEqualTo(3);
-    assertThat(baselineStatus()).isEqualTo("USED");
+
+    long mails = guardMails("MT5 同步新基线被取消");
+    post(cancel, sa, Map.of("reason", "MT5 那边又要调整，先取消")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+    assertThat(baselineStatus()).isEqualTo("CANCELLED");
+    assertThat(highAudits("取消新基线")).isEqualTo(1);
+    assertThat(guardMails("MT5 同步新基线被取消")).isEqualTo(mails + 1);
+    assertThat(onlyFirst(logins, 3).result()).as("取消后同样 3 个也不放行").isEqualTo("FAILED");
+    long au2 = count("SELECT COUNT(*) FROM audit_log");
+    post(cancel, sa, Map.of("reason", "再取消一次")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("BASELINE_NOT_OPEN"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au2);
+
+    String no2 = body(post(BASE, sa, Map.of("reason", "重新发起")).andExpect(status().isOk())).get("approvalNo").asString();
+    long id2 = jdbc.queryForObject("SELECT id FROM mt_sync_baseline ORDER BY id DESC LIMIT 1", Long.class);
+    post(BASE + "/" + id2 + "/cancel", sa, Map.of("reason", "发错了")).andExpect(status().isOk());
+    assertThat(approvalStatus(no2)).as("等确认的取消后审批单由系统撤回").isEqualTo("WITHDRAWN");
+    assertThat(systemWithdrawn(no2)).isEqualTo(1);
   }
 }

@@ -481,7 +481,7 @@ export interface SyncBaselineView {
   canInitiate: boolean;
   latest: null | {
     id: number;
-    status: 'PENDING' | 'CONFIRMED' | 'USED' | 'EXPIRED' | 'REJECTED' | 'WITHDRAWN';
+    status: 'PENDING' | 'CONFIRMED' | 'USED' | 'EXPIRED' | 'REJECTED' | 'WITHDRAWN' | 'CANCELLED';
     reason: string;
     failedError: string | null;
     initiator: string | null;
@@ -502,6 +502,7 @@ function BaselineCard({ version, superAdmin }: { version: number; superAdmin: bo
   const { t } = useTranslation();
   const [v, setV] = useState<SyncBaselineView | null>(null);
   const [open, setOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [done, setDone] = useState('');
   const load = useCallback(() => {
     api<SyncBaselineView>('/api/admin/mt/sync-baseline').then(setV, () => setV(null));
@@ -528,7 +529,27 @@ function BaselineCard({ version, superAdmin }: { version: number; superAdmin: bo
             {l.confirmer && <> · {t('mt.baseline.confirmedBy', { who: l.confirmer, at: at(l.confirmedAt) })}</>}
           </div>
           <div className="subtle">{t('mt.baseline.reason')}：{l.reason}</div>
+          {/* #234 复审 🔴1 b：超管取消没结束的基线（等确认、已确认），写原因 */}
+          {superAdmin && (l.status === 'PENDING' || l.status === 'CONFIRMED') && (
+            <Button size="small" danger style={{ marginTop: 6 }} onClick={() => setCancelling(true)} data-testid="mt-baseline-cancel">{t('mt.baseline.cancel')}</Button>
+          )}
         </div>
+      )}
+      {l && (
+        <ReasonModal
+          open={cancelling}
+          title={t('mt.baseline.cancel')}
+          warn={t('mt.baseline.cancelWarn')}
+          okText={t('mt.baseline.cancelOk')}
+          onCancel={() => setCancelling(false)}
+          onOk={async (reason) => {
+            await api(`/api/admin/mt/sync-baseline/${l.id}/cancel`, { reason });
+            setDone(t('mt.baseline.cancelled'));
+            setCancelling(false);
+            load();
+            refreshHome();
+          }}
+        />
       )}
       <ReasonModal
         open={open}

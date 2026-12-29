@@ -167,6 +167,7 @@
     "POST /api/admin/mt/open/pause",
     "POST /api/admin/mt/sync",
     "POST /api/admin/mt/sync-baseline",
+    "POST /api/admin/mt/sync-baseline/{id}/cancel",
     "POST /api/admin/notices/read-all",
     "POST /api/admin/notices/{id}/read",
     "POST /api/admin/rebate/chains/{bottomIbId}/quota",

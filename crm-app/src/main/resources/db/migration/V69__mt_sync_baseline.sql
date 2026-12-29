@@ -5,10 +5,11 @@
 -- #234 审查 🔴2：发起时抄下那一轮的账号数（pulled），放行只放账号数相等的那一轮；确认前核对发起后没成功同步过、最近一轮仍是"少了一半"；
 -- 发起后出现一轮成功的同步，没结束的（等确认、已确认）都作废。mt_sync_run.half_pulled：这一轮因为"少了一半"作废时 crm 管的账号数（别的结果为空）。
 -- 状态：PENDING 等确认 → CONFIRMED 已确认、等下一轮同步 → USED 已用（那一轮按新基线通过）/ EXPIRED 下一轮没少一半、用不上作废；
---       REJECTED 被驳回 / WITHDRAWN 撤回。open_flag：还没结束（PENDING、CONFIRMED）的是 1，同一时刻只许一条（唯一键）。
+--       REJECTED 被驳回 / WITHDRAWN 撤回 / CANCELLED 超管取消（#234 复审 🔴1 b）。
+-- #234 复审 🔴1 a：又是"少了一半"但账号数和没结束的基线不同 → 那条作废（EXPIRED）；作废、取消后审批中心还开着的单由系统撤回，approval_closed_at 记下（🟡1）。open_flag：还没结束（PENDING、CONFIRMED）的是 1，同一时刻只许一条（唯一键）。
 CREATE TABLE mt_sync_baseline (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  status        VARCHAR(16)     NOT NULL COMMENT 'PENDING / CONFIRMED / USED / EXPIRED / REJECTED / WITHDRAWN',
+  status        VARCHAR(16)     NOT NULL COMMENT 'PENDING / CONFIRMED / USED / EXPIRED / REJECTED / WITHDRAWN / CANCELLED',
   open_flag     TINYINT UNSIGNED NULL COMMENT '还没结束的是 1，结束了 NULL（唯一键挡第二条）',
   reason        VARCHAR(500)    NOT NULL COMMENT '发起原因',
   failed_run_id BIGINT UNSIGNED NOT NULL COMMENT '发起时最近那一轮作废的同步（mt_sync_run.id）',
@@ -19,7 +20,8 @@ CREATE TABLE mt_sync_baseline (
   approval_no   VARCHAR(32)     NULL COMMENT '审批中心单号',
   confirmed_by  BIGINT UNSIGNED NULL,
   confirmed_at  DATETIME(3)     NULL,
-  finished_at   DATETIME(3)     NULL COMMENT '用掉 / 作废 / 驳回 / 撤回的时刻',
+  finished_at   DATETIME(3)     NULL COMMENT '用掉 / 作废 / 驳回 / 撤回 / 取消的时刻',
+  approval_closed_at DATETIME(3) NULL COMMENT '作废 / 取消后，审批中心那张单已由系统撤回（或本来就结束了）的时刻；空的下次同步再找（#234 复审 🟡1）',
   used_run_id   BIGINT UNSIGNED NULL COMMENT '按新基线通过的那一轮同步（mt_sync_run.id）',
   PRIMARY KEY (id),
   UNIQUE KEY uk_mt_sync_baseline_open (open_flag)

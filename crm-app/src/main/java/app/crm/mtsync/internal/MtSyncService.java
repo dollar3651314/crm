@@ -68,11 +68,14 @@ public class MtSyncService implements MtSync {
   private final MtAlerts alerts;
   private final GroupCoverage coverage;
   private final ReconDiffs reconDiffs;
+  private final MtBaselineService baselines;
   private final AtomicBoolean running = new AtomicBoolean(false);
   private final ExecutorService async = Executors.newSingleThreadExecutor(r -> new Thread(r, "mt-sync"));
 
   public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm,
-      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage, ReconDiffs reconDiffs) {
+      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage, ReconDiffs reconDiffs,
+      @org.springframework.context.annotation.Lazy MtBaselineService baselines) {
+    this.baselines = baselines;
     this.segments = segments;
     this.reconDiffs = reconDiffs;
     this.alerts = alerts;
@@ -147,11 +150,13 @@ public class MtSyncService implements MtSync {
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
       result = "OK";
+      baselines.closeStaleApprovals();
     } catch (RuntimeException e) {
       String msg = safeFailure(e);
       if (msg.length() > 480) msg = msg.substring(0, 480);
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=?, half_pulled=? WHERE id=?", ClockConfig.utc(clock), msg, halfPulled(e), runId);
       if (e instanceof AccountCountAnomaly a) afterAnomaly(a);
+      baselines.closeStaleApprovals();
       result = "FAILED";
     }
     if (staffId != null) {
@@ -171,6 +176,7 @@ public class MtSyncService implements MtSync {
       afterSync();
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
+      baselines.closeStaleApprovals();
       return new Run(runId, kind, c.accounts, c.groups, c.symbols, c.changes, "OK", null);
     } catch (RuntimeException e) {
       // 同步失败：整轮已回滚，单独记 FAILED；给后台看的只有一句话，不带堆栈、不带 SQL（🟢2）
@@ -178,6 +184,7 @@ public class MtSyncService implements MtSync {
       if (msg.length() > 480) msg = msg.substring(0, 480);
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=?, half_pulled=? WHERE id=?", ClockConfig.utc(clock), msg, halfPulled(e), runId);
       if (e instanceof AccountCountAnomaly a) afterAnomaly(a);
+      baselines.closeStaleApprovals();
       log.warn("MT5 同步失败：{}", msg);
       return new Run(runId, kind, 0, 0, 0, 0, "FAILED", msg);
     }
@@ -279,20 +286,9 @@ public class MtSyncService implements MtSync {
     return id;
   }
 
-  /**
-   * crm-sync-baseline#1：这一轮没少一半、同步成功 → 还没结束的基线（等确认的、已确认的）都用不上，作废（#234 审查 🔴2 b：不然确认旧单会放行之后另一次没人审过的变少）；
-   * 腾出唯一键（🟡3）。和同步同一个事务。等确认的那张审批单还挂着，确认时 {@code MtBaselineService#confirmed} 按状态拒（409），驳回 / 撤回照常
-   */
+  /** crm-sync-baseline#1：这一轮没少一半、同步成功 → 没结束的基线（等确认的、已确认的）都用不上，作废（#234 审查 🔴2 b；和同步同一个事务） */
   private void expireBaseline(LocalDateTime now) {
-    List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, status FROM mt_sync_baseline WHERE status IN ('PENDING','CONFIRMED')");
-    for (Map<String, Object> r : rows) {
-      long id = ((Number) r.get("id")).longValue();
-      String was = (String) r.get("status");
-      if (jdbc.update("UPDATE mt_sync_baseline SET status='EXPIRED', open_flag=NULL, finished_at=? WHERE id=? AND status=?", now, id, was) == 1) {
-        audit.write(new Audit.Entry(Audit.Actor.system(), "风控", "mt_sync_baseline", String.valueOf(id), "新基线作废", Map.of("status", was),
-            Map.of("status", "EXPIRED"), Map.of("expireNote", "这一轮同步成功、账号数没有异常，用不上"), null, null, true));
-      }
-    }
+    baselines.expire(null, "这一轮同步成功、账号数没有异常，用不上");
   }
 
   /** 把这些登录号标成"在 MT5 找不到"（已经标过的不动）；返回这次新标上的 */
@@ -308,6 +304,8 @@ public class MtSyncService implements MtSync {
       tx.executeWithoutResult(st -> {
         LocalDateTime now = ClockConfig.utc(clock);
         markMissing(e.missing, now);
+        // #234 复审 🔴1 a：又是"少了一半"、但账号数和没结束的基线不一样 → 那条基线管不了这一次，作废（同步事务已回滚，这里单独写），允许重新发起
+        if (e.half) baselines.expire(e.pulled, "这一轮又是账号变少，但拉到 " + e.pulled + " 个账号，和发起时的数不一样，这条基线管不了这一次");
         String last = e.last == null ? "没有" : String.valueOf(e.last);
         alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_COUNT, "MT5SYNC:COUNT", "MT5 同步账号数异常，本轮作废",
             "MT5 sync account count abnormal, run discarded",

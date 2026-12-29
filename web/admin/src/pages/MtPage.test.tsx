@@ -782,3 +782,44 @@ test('crm-sync-baseline#1 同步记录：最近一轮"少了一半"作废时出�
   expect(within(card2).getByTestId('mt-baseline-sa-only')).toHaveTextContent('只有超管能发起');
   expect(within(card2).queryByTestId('mt-baseline-start')).toBeNull();
 });
+
+test('#234 复审 🔴1 b 同步记录：已确认的新基线，超管有"取消这条新基线…"，写原因、勾确认发 POST /{id}/cancel {reason}，提示已取消、显示已取消；不是超管没有按钮', async () => {
+  let cancelled = false;
+  const BASE = '/api/admin/mt/sync-baseline';
+  const CANCEL = `${BASE}/3/cancel`;
+  const latest = { id: 3, status: 'CONFIRMED', reason: 'MT5 清理了测试账号', failedError: null, initiator: 'SA1', initiatedAt: '2026-12-29T08:00:00',
+    approvalNo: 'APR-20261229-0001', confirmer: 'FN1', confirmedAt: '2026-12-29T08:10:00', finishedAt: null, usedRun: null };
+  const routes = (): Record<string, Handler> => ({
+    [OVERVIEW]: () => json(overview(run({ result: 'FAILED' }))),
+    '/api/admin/mt/sync-runs?size=10': () => json(page([run({ result: 'FAILED', error: '账号数异常：本轮拉到 2 个账号，比上次成功的 8 个少了一半以上' })])),
+    [CANCEL]: () => {
+      cancelled = true;
+      return json({ id: 3, status: 'CANCELLED' });
+    },
+    [BASE]: () => json({ canInitiate: cancelled, latest: cancelled ? { ...latest, status: 'CANCELLED' } : latest }),
+  });
+  const f = loggedIn(routes(), { ...SA_ME, perms: ['MT-01', 'MT-02'] });
+  const r = renderAt('/mt5/sync');
+  const card = await screen.findByTestId('mt-baseline', {}, LONG);
+  expect(within(card).getByTestId('mt-baseline-latest')).toHaveTextContent('已确认');
+  const user = setupUser();
+  await user.click(within(card).getByTestId('mt-baseline-cancel'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('审批中心那张单由系统撤回');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'MT5 又删了一个，重新发起');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认取消' }));
+  expect(await screen.findByTestId('mt-baseline-done', {}, LONG)).toHaveTextContent('已取消这条新基线');
+  expect(bodyOf(f, CANCEL)).toEqual([{ reason: 'MT5 又删了一个，重新发起' }]);
+  expect(await screen.findByText('已取消（超管）', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('mt-baseline-cancel')).toBeNull();
+  expect(screen.getByTestId('mt-baseline-start')).toBeInTheDocument();
+  r.unmount();
+
+  cancelled = false;
+  loggedIn(routes(), OP);
+  renderAt('/mt5/sync');
+  const card2 = await screen.findByTestId('mt-baseline', {}, LONG);
+  expect(within(card2).getByTestId('mt-baseline-latest')).toHaveTextContent('已确认');
+  expect(within(card2).queryByTestId('mt-baseline-cancel')).toBeNull();
+});

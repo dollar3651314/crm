@@ -47,6 +47,12 @@ class MtBaselineApprovalHandler implements ApprovalTypeHandler {
     baselines.closed(Long.parseLong(a.refId()), "WITHDRAWN", Audit.Actor.staff(a.initiatorId(), a.initiatorName()), null, null);
   }
 
+  /** 基线作废 / 取消由 {@link MtBaselineService} 自己写好，审批单再由系统撤回（#234 复审 🟡1）；基线没有加锁读，不需要 lockSubject */
+  @Override
+  public boolean systemWithdrawable() {
+    return true;
+  }
+
   @Override
   public boolean notifiesOwnResult() {
     return false; // 审批中心给发起人发 E-39 站内信

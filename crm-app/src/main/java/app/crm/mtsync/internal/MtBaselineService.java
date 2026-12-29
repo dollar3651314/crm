@@ -188,4 +188,97 @@ public class MtBaselineService {
           Map.of("status", "PENDING"), Map.of("status", status), Map.of(), ip, reason, true));
     }
   }
+
+  /**
+   * 作废没结束的基线（等确认、已确认），返回作废了几条。{@code pulledNot} 为空：全部作废（同步成功，和同步同一个事务）；
+   * 不为空：只作废账号数不等于它的（这一轮又是"少了一半"、但账号数和基线不一样，#234 复审 🔴1 a；同步事务已回滚，在 {@code afterAnomaly} 的事务里）。
+   * 条件更新按 {@code status IN ('PENDING','CONFIRMED')}，不依赖先读出来的状态（#234 复审 🟡2：同时有人确认时不漏）。每条写高危审计、发高级提醒；
+   * 等确认的那张审批单在事务提交后由 {@link #closeStaleApprovals} 系统撤回（🟡1）
+   */
+  int expire(Integer pulledNot, String note) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    List<Map<String, Object>> rows = pulledNot == null
+        ? jdbc.queryForList("SELECT id, status, pulled FROM mt_sync_baseline WHERE status IN ('PENDING','CONFIRMED')")
+        : jdbc.queryForList("SELECT id, status, pulled FROM mt_sync_baseline WHERE status IN ('PENDING','CONFIRMED') AND pulled <> ?", pulledNot);
+    int n = 0;
+    for (Map<String, Object> r : rows) {
+      long id = ((Number) r.get("id")).longValue();
+      int changed = pulledNot == null
+          ? jdbc.update("UPDATE mt_sync_baseline SET status='EXPIRED', open_flag=NULL, finished_at=? WHERE id=? AND status IN ('PENDING','CONFIRMED')", now, id)
+          : jdbc.update("UPDATE mt_sync_baseline SET status='EXPIRED', open_flag=NULL, finished_at=? WHERE id=? AND status IN ('PENDING','CONFIRMED') AND pulled <> ?",
+              now, id, pulledNot);
+      if (changed != 1) continue;
+      n++;
+      audit.write(new Audit.Entry(Audit.Actor.system(), "风控", "mt_sync_baseline", String.valueOf(id), "新基线作废", Map.of("status", r.get("status")),
+          Map.of("status", "EXPIRED"), Map.of("expireNote", note), null, null, true));
+      alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT, ALERT + ":EXPIRED:" + id, "MT5 同步新基线已作废", "MT5 sync new baseline expired",
+          "\"以本轮为新基线\"（第 " + id + " 条，发起时 " + r.get("pulled") + " 个账号）已作废：" + note + "。等确认的审批单由系统撤回；需要时请超管重新发起。",
+          "The new baseline (#" + id + ", " + r.get("pulled") + " accounts when requested) expired. A pending approval is withdrawn by the system;"
+              + " a super admin can request a new one if needed."),
+          java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
+    }
+    return n;
+  }
+
+  /**
+   * 超管取消一条没结束的基线（等确认或已确认，#234 复审 🔴1 b）：写原因，记高危审计、发高级提醒；等确认的审批单随后由系统撤回。
+   * 不是超管 403 + 越权访问；不是没结束的 409 BASELINE_NOT_OPEN
+   */
+  public Map<String, Object> cancel(AdminContext ctx, long id, String reasonIn) {
+    if (!ctx.superAdmin()) {
+      audit.writeAlone(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_sync_baseline", String.valueOf(id), "越权访问", null, null,
+          Map.of("api", "POST /api/admin/mt/sync-baseline/{id}/cancel", "perm", "超管"), ctx.ip(), null, false));
+      throw new BizException(403, "FORBIDDEN", "没有权限：取消新基线只能由超管操作");
+    }
+    String reason = reasonIn == null ? "" : reasonIn.strip();
+    if (reason.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "请写原因");
+    if (reason.codePointCount(0, reason.length()) > REASON_MAX) throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + REASON_MAX + " 个字");
+    Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
+    tx.executeWithoutResult(st -> {
+      List<String> was = jdbc.queryForList("SELECT status FROM mt_sync_baseline WHERE id=? AND status IN ('PENDING','CONFIRMED')", String.class, id);
+      LocalDateTime now = ClockConfig.utc(clock);
+      if (was.isEmpty() || jdbc.update("UPDATE mt_sync_baseline SET status='CANCELLED', open_flag=NULL, finished_at=? WHERE id=? AND status IN ('PENDING','CONFIRMED')",
+          now, id) != 1) {
+        throw new BizException(409, "BASELINE_NOT_OPEN", "这条新基线已经结束（用掉、作废、驳回、撤回或取消），不用再取消");
+      }
+      audit.write(new Audit.Entry(actor, "风控", "mt_sync_baseline", String.valueOf(id), "取消新基线", Map.of("status", was.get(0)), Map.of("status", "CANCELLED"),
+          Map.of(), ctx.ip(), reason, true));
+      alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT, ALERT + ":CANCELLED:" + id, "MT5 同步新基线被取消", "MT5 sync new baseline cancelled",
+          ctx.name() + "（员工号 " + ctx.staffId() + "）取消了\"以本轮为新基线\"（第 " + id + " 条），原因：" + reason + "。以后同步照旧按\"少了一半\"作废；需要时请重新发起。",
+          "Staff " + ctx.staffId() + " cancelled the new baseline (#" + id + ") for MT5 sync. Syncs are discarded again on a large drop; request a new one if needed."),
+          java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
+    });
+    closeStaleApprovals();
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("id", id);
+    out.put("status", "CANCELLED");
+    return out;
+  }
+
+  /**
+   * 作废 / 取消了的基线，审批中心那张单还开着的，由系统撤回（#234 复审 🟡1，原第 9 节第 ⑦ 条），不留成待办。
+   * 在事务外调：先在事务外定位（规则 15），每张单一个事务；撤回过或单子已经结束的记 {@code approval_closed_at}，下次不再找。出错只记日志，下一轮再试
+   */
+  public void closeStaleApprovals() {
+    List<Map<String, Object>> rows;
+    try {
+      rows = jdbc.queryForList("SELECT id FROM mt_sync_baseline WHERE status IN ('EXPIRED','CANCELLED') AND approval_closed_at IS NULL ORDER BY id");
+    } catch (RuntimeException e) {
+      // 同步调它时不能因为这里出错把已成功的一轮记成失败
+      org.slf4j.LoggerFactory.getLogger(MtBaselineService.class).warn("找要系统撤回的新基线审批单失败：{}", e.toString());
+      return;
+    }
+    for (Map<String, Object> r : rows) {
+      long id = ((Number) r.get("id")).longValue();
+      try {
+        ApprovalCenter.Located l = approvals.locateOpenByRef(TYPE, String.valueOf(id));
+        tx.executeWithoutResult(st -> {
+          if (l != null) approvals.withdrawBySystem(l, "这条新基线已作废或取消，审批单由系统撤回");
+          jdbc.update("UPDATE mt_sync_baseline SET approval_closed_at=? WHERE id=? AND approval_closed_at IS NULL", ClockConfig.utc(clock), id);
+        });
+      } catch (RuntimeException e) {
+        org.slf4j.LoggerFactory.getLogger(MtBaselineService.class).warn("新基线 {} 的审批单系统撤回失败：{}", id, e.toString());
+      }
+    }
+  }
 }
