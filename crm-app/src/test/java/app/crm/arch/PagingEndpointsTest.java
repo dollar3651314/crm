@@ -76,7 +76,7 @@ class PagingEndpointsTest {
       Map.entry("/api/admin/staff/roles", "员工页的角色下拉（角色数有限）"),
       Map.entry("/api/admin/mail-templates", "通知模板目录（固定 17 个，代码里的 TemplateKey：员工和安全提醒 10 个、客户 5 个、提醒邮箱 2 个）"),
       Map.entry("/api/admin/home/todos", "首页待办（第 1 批 D4-b：审批合成一条、没绑 2FA 的员工每人一条、提醒邮箱一条，条数随员工数，量小）"),
-      Map.entry("/api/admin/home/dashboard", "首页看板框架（固定 4 张卡，一个对象；第 1 批 D4-b）"),
+      Map.entry("/api/admin/home/dashboard", "首页经营看板（固定 4 张卡 + 近 7 天每天，一个对象；第 1 批 D4-b，crm-proto-gap#1 接上日报）"),
       Map.entry("/api/admin/restore/status", "恢复数据待确认的状态（单行表的一个对象；第 7 批 B7-1 后台红条）"),
       // 第 7 批 B7-3：恢复核对页一次取全（单子量 = 恢复那一刻的在途单，几类清单 + 计数；B7-4 放行前要核完全部，不分页）
       Map.entry("/api/admin/funds/restore-check", "恢复核对页（恢复状态 + 待财务确认的出金 / 待核对 / 等执行几类清单和计数，量 = 恢复那一刻的在途单；不翻页）"),
