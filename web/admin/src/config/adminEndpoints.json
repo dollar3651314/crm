@@ -94,6 +94,7 @@
     "GET /api/admin/settings/deposit",
     "GET /api/admin/settings/transfer",
     "GET /api/admin/settings/withdraw",
+    "GET /api/admin/sim-mailbox",
     "GET /api/admin/staff",
     "GET /api/admin/staff/roles",
     "GET /api/admin/staff/{id}",

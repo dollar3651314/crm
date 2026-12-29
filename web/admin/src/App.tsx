@@ -32,6 +32,7 @@ import { IbAppsPage, IbApplyWizard } from './pages/IbApplyPage';
 import { IbTreePage } from './pages/IbTreePage';
 import { ReconDiffPage } from './pages/ReconDiffPage';
 import { RestoreCheckPage } from './pages/RestoreCheckPage';
+import { SimMailboxPage } from './pages/SimMailboxPage';
 
 /**
  * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。白名单写法（PR #27 联合审查 🟢2）：
@@ -97,6 +98,8 @@ export function App() {
         <Route path="/plans/:id/:tab" element={<PlansPage view="plan" />} />
         <Route path="/plans/:id/apply/:top" element={<PlansPage view="apply" />} />
         <Route path="/plans/:id/quota/:bottom" element={<PlansPage view="quota" />} />
+        {/* 模拟邮箱（仅测试环境，crm-sim-mailbox#1）：不在 MENU 里（菜单只在 /api/admin/me 的 simMailbox 为真时由外壳单独加）；不可用时页面自己显示"页面不存在" */}
+        <Route path="/sim-mailbox" element={<SimMailboxPage />} />
         {ListExamplePage && (
           <Route path="/_examples/list" element={<Suspense fallback={null}><ListExamplePage /></Suspense>} />
         )}
