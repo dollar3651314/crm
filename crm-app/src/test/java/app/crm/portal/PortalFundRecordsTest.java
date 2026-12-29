@@ -1,0 +1,117 @@
+package app.crm.portal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import tools.jackson.databind.JsonNode;
+import jakarta.servlet.http.Cookie;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 门户「资金记录」（L16，crm-funds-list#1）：{@code GET /api/portal/fund-records}。
+ * 只看自己的；七种资金单怎么显示（类型、状态、金额正负）；不给客户看的（子单、没完成的调整、佣金钱包的调整、佣金入账）不出现；
+ * 统计卡口径（入金不含冲正、出金只算已完成和付款中、调整不进净入金，R-13-11）；类型 / 状态筛选；默认近 30 天（LB-2）。
+ */
+class PortalFundRecordsTest extends PortalTestSupport {
+  static app.crm.arch.LeftoverRowsGuard.Marks marks;
+
+  /** 本类造的客户、资金单在类结束时删掉（arch/LeftoverRowsGuard） */
+  @org.junit.jupiter.api.BeforeAll
+  static void markRows() {
+    marks = app.crm.arch.TestRows.mark();
+  }
+
+  @org.junit.jupiter.api.AfterAll
+  static void deleteRows() {
+    app.crm.arch.TestRows.deleteSince(marks);
+  }
+
+  private static final AtomicLong NO = new AtomicLong(System.nanoTime() % 100_000_000L);
+
+  private LocalDateTime now() {
+    return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+  }
+
+  private void tx(long customer, String type, String status, String amount, String extraCols, LocalDateTime at, Object... extra) {
+    List<Object> args = new ArrayList<>(List.of("TST" + NO.incrementAndGet(), type, status, customer, amount));
+    args.addAll(List.of(extra));
+    args.add(at);
+    args.add(at);
+    String cols = extraCols.isEmpty() ? "" : ", " + extraCols;
+    String marks = extraCols.isEmpty() ? "" : ", ?".repeat(extraCols.split(",").length);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount" + cols + ", created_at, updated_at) VALUES (?, ?, ?, ?, ?" + marks + ", ?, ?)",
+        args.toArray());
+  }
+
+  private Cookie login(String email) throws Exception {
+    return postJson("/api/portal/auth/login", Map.of("email", email, "password", PASSWORD)).andExpect(status().isOk())
+        .andReturn().getResponse().getCookie("crm_portal");
+  }
+
+  @Test
+  @DisplayName("AC-35-09 L16 门户资金记录：只看自己的；各类资金单的类型、状态、正负；统计卡口径；类型 / 状态筛选；默认近 30 天、全部 = 12 个月")
+  void records() throws Exception {
+    String email = uniqueEmail("l16");
+    long me = seedVerifiedCustomer(email, PASSWORD, "SG", now().minusDays(60));
+    long other = seedVerifiedCustomer(uniqueEmail("l16-other"), PASSWORD, "SG", now().minusDays(60));
+    LocalDateTime t = now().minusHours(1);
+    tx(me, "DEPOSIT", "RECEIVED", "100.00", "to_chain", t, "TRC20");
+    tx(me, "DEPOSIT", "RECEIVED", "50.00", "reversed", t.minusMinutes(1), 1);
+    tx(me, "WITHDRAW", "DONE", "30.00", "to_chain", t.minusMinutes(2), "TRC20");
+    tx(me, "WITHDRAW", "PENDING", "20.00", "", t.minusMinutes(3));
+    tx(me, "WITHDRAW", "REJECTED", "10.00", "", t.minusMinutes(4));
+    tx(me, "WALLET_TO_MT5", "DONE", "40.00", "login", t.minusMinutes(5), 5100001L);
+    tx(me, "MT5_TO_WALLET", "FAILED", "15.00", "login", t.minusMinutes(6), 5100001L);
+    tx(me, "TRANSFER_PARENT", "PARTIAL", "25.00", "login, to_login", t.minusMinutes(7), 5100001L, 5100002L);
+    tx(me, "TRANSFER_CHILD", "DONE", "25.00", "login, leg", t.minusMinutes(7), 5100001L, 1);
+    tx(me, "ADJUSTMENT", "DONE", "3.00", "wallet_kind, adj_direction, actual_amount, reason", t.minusMinutes(8), "MAIN", "SUBTRACT", "3.00",
+        "扣回 MT5 后台多加的余额，对应 DEP-261209-000123\n后面还有很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长的说明");
+    tx(me, "ADJUSTMENT", "PENDING", "9.00", "wallet_kind, adj_direction, reason", t.minusMinutes(9), "MAIN", "ADD", "审批中，客户不该看到");
+    tx(me, "ADJUSTMENT", "DONE", "9.00", "wallet_kind, adj_direction, reason", t.minusMinutes(10), "COMMISSION", "ADD", "佣金钱包的调整");
+    tx(me, "MT5_BALANCE", "DONE", "7.00", "source, reason", t.minusMinutes(11), "ADD", "内部原因不给客户看");
+    tx(me, "COMMISSION_IN", "DONE", "8.00", "wallet_kind", t.minusMinutes(12), "COMMISSION");
+    tx(me, "DEPOSIT", "RECEIVED", "40.00", "", now().minusDays(40));
+    tx(other, "DEPOSIT", "RECEIVED", "999.00", "", t);
+    Cookie s = login(email);
+
+    JsonNode r = body(getAs("/api/portal/fund-records", s).andExpect(status().isOk()));
+    assertThat(r.get("total").asInt()).as("默认近 30 天：40 天前那笔不在；子单、审批中 / 佣金钱包的调整、佣金入账、别人的都不出现").isEqualTo(10);
+    assertThat(r.get("stats").get("depositSum").asString()).as("入金合计不含冲正的").isEqualTo("100.00");
+    assertThat(r.get("stats").get("withdrawSum").asString()).as("出金合计 = 已完成 + 审核 / 付款中，驳回的不算").isEqualTo("50.00");
+    assertThat(r.get("stats").get("net").asString()).as("净入金不含人工调整、MT5 余额调整（R-13-11）").isEqualTo("50.00");
+    assertThat(r.get("stats").get("from").asString()).as("回实际起止").isNotBlank();
+    List<String> shape = new ArrayList<>();
+    for (JsonNode it : r.get("items")) shape.add(it.get("type").asString() + "|" + it.get("state").asString() + "|" + it.get("amount").asString());
+    assertThat(shape).as("按时间新 → 旧；出金、钱包 → MT5 为负，MT5 → 钱包、入金为正").containsExactly(
+        "DEPOSIT|DONE|100.00", "DEPOSIT|REVERSED|50.00", "WITHDRAW|DONE|-30.00", "WITHDRAW|IN_PROGRESS|-20.00", "WITHDRAW|FAILED|-10.00",
+        "WALLET_TO_MT5|DONE|-40.00", "MT5_TO_WALLET|FAILED|15.00", "TRANSFER_PARENT|PARTIAL|25.00", "ADJUSTMENT|DONE|-3.00",
+        "MT5_BALANCE|DONE|7.00");
+    JsonNode adj = r.get("items").get(8);
+    assertThat(adj.get("note").asString()).as("人工调整：原因摘要（单号换掉、去换行、60 字截断）").startsWith("扣回 MT5 后台多加的余额，对应 （单号） 后面").endsWith("…")
+        .doesNotContain("DEP-").doesNotContain("\n");
+    assertThat(r.get("items").get(9).get("note").isNull()).as("MT5 余额调整不写原因（S-Q25）").isTrue();
+    assertThat(r.get("items").get(7).get("toLogin").asLong()).isEqualTo(5100002L);
+    assertThat(r.toString()).as("不露单号、自增 id（C162）").doesNotContain("TST").doesNotContain("\"id\"");
+
+    getAs("/api/portal/fund-records?kind=DEPOSIT", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2))
+        .andExpect(jsonPath("$.stats.depositSum").value("100.00")).andExpect(jsonPath("$.stats.withdrawSum").value("0.00"));
+    getAs("/api/portal/fund-records?state=FAILED", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2));
+    getAs("/api/portal/fund-records?kind=TRANSFER&state=PARTIAL", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+    getAs("/api/portal/fund-records?span=all", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(11))
+        .andExpect(jsonPath("$.stats.depositSum").value("140.00"));
+    getAs("/api/portal/fund-records?span=today", s).andExpect(status().isOk());
+    getAs("/api/portal/fund-records?kind=BAD", s).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_FILTER"));
+    getAs("/api/portal/fund-records?span=90d", s).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_RANGE"));
+    getAs("/api/portal/fund-records?from=2024-01-01&to=2026-01-01", s).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("RANGE_TOO_LONG"));
+    getAs("/api/portal/fund-records").andExpect(status().isUnauthorized());
+  }
+}

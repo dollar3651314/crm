@@ -72,6 +72,18 @@
    "guard": "内部：读资金单行的列名（不出接口）"
   },
   {
+   "file": "funds/records/FundRecordsService.java",
+   "kind": "key:login",
+   "count": 2,
+   "guard": "crm-funds-list#1 门户资金记录（客户本人的账号：划转的转出 / 转入账号；读列一处、返回体一处；PortalFundRecordsTest）"
+  },
+  {
+   "file": "funds/records/FundRecordsService.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "门户资金记录的行（客户本人）"
+  },
+  {
    "file": "funds/transfer/AccountTransferService.java",
    "kind": "key:login",
    "count": 1,

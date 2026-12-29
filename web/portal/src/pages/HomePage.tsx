@@ -42,7 +42,8 @@ function Mt5Card({ approved }: { approved: boolean }) {
   );
 }
 
-/** 首页（未认证各态，方案 3.5、界面清单 P14）：读 /me + GET /api/portal/kyc；MT5 卡片已认证后去开户 / 看账号（B16）；本批不放入金按钮 */
+/** 首页（未认证各态，方案 3.5、界面清单 P14）：读 /me + GET /api/portal/kyc；MT5 卡片已认证后去开户 / 看账号（B16）；
+ * 钱包卡下面有“入金 / 出金”两个按钮（原型首页钱包卡，crm-funds-list#1 F；没认证点进去各页自己给认证引导） */
 export function HomePage() {
   const { t } = useTranslation();
   const nav = useNavigate();
@@ -80,6 +81,14 @@ export function HomePage() {
         <Card size="small" title={t('home.wallet')}>
           <div className="big-num" data-testid="wallet">
             {String(me.mainBalance)}
+          </div>
+          <div className="home-wallet-btns">
+            <Button type="primary" onClick={() => nav('/deposit')} data-testid="home-deposit">
+              {t('nav.deposit')}
+            </Button>
+            <Button onClick={() => nav('/withdraw')} data-testid="home-withdraw">
+              {t('nav.withdraw')}
+            </Button>
           </div>
         </Card>
         <Card size="small" title={t('home.mt5')}>

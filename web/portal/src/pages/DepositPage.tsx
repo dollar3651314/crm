@@ -5,12 +5,13 @@ import { useNavigate } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
+import { atSecond, loadFundRecords, signedMoney, type FundRecord } from '../fundRecords';
 import { LoadError, Wrap } from './common';
 
 /**
  * 门户 › 入金（B3-1 前端半；AC-04-02 未认证不给地址、AC-04-03 开关关隐藏地址并给原因、AC-04-04 开地址失败可重试）。
  * 后端：GET /api/portal/deposit/address?chain=TRC20|ERC20|BSC（PortalDepositController）。
- * 本块只做地址卡片；“最近入金”列表要等 B3-3 的资金单数据，先放空态（产品已确认 2026-12-16）。
+ * “最近入金”（crm-funds-list#1 B）：读资金记录接口 GET /api/portal/fund-records?span=30d&kind=DEPOSIT，列最近 5 笔，“查看全部”去资金记录页。
  */
 export interface DepositAddressView {
   chain: string;
@@ -161,12 +162,51 @@ export function DepositPage() {
 
           <Alert type="info" showIcon data-testid="dep-wait" message={t('deposit.waitTitle')} description={t('deposit.waitHint')} />
 
-          <Card size="small" title={t('deposit.recentTitle')} data-testid="dep-recent">
-            <div data-testid="dep-recent-empty">{t('deposit.recentEmpty')}</div>
-            <Typography.Text type="secondary">{t('deposit.recentHint')}</Typography.Text>
-          </Card>
+          <RecentDeposits />
         </Space>
       )}
     </div>
+  );
+}
+
+/** 最近入金：近 30 天最新 5 笔（读失败只在卡片里提示，不挡地址） */
+const RECENT = 5;
+function RecentDeposits() {
+  const { t } = useTranslation();
+  const nav = useNavigate();
+  const [rows, setRows] = useState<FundRecord[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    loadFundRecords({ kind: 'DEPOSIT', span: '30d' }).then(
+      (v) => alive && setRows(v.items.slice(0, RECENT)),
+      () => alive && setFailed(true),
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return (
+    <Card size="small" title={t('deposit.recentTitle')} data-testid="dep-recent"
+      extra={<Button type="link" size="small" onClick={() => nav('/records')} data-testid="dep-recent-all">{t('deposit.recentAll')}</Button>}>
+      {failed ? (
+        <Typography.Text type="secondary" data-testid="dep-recent-error">{t('deposit.recentError')}</Typography.Text>
+      ) : rows == null ? (
+        <Skeleton active paragraph={{ rows: 2 }} title={false} />
+      ) : rows.length === 0 ? (
+        <div data-testid="dep-recent-empty">{t('deposit.recentEmpty')}</div>
+      ) : (
+        <div className="dep-recent-list">
+          {rows.map((r, i) => (
+            <div className="dep-recent-row" key={`${r.createdAt}-${i}`} data-testid="dep-recent-row">
+              <span className="dep-recent-amt">{signedMoney(r.amount)} USDT</span>
+              <span className="muted">{r.chain ?? ''}</span>
+              <Tag color={r.state === 'REVERSED' ? 'red' : 'green'}>{t(`rec.state.${r.state}`, { defaultValue: r.state })}</Tag>
+              <span className="muted">{atSecond(r.createdAt)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }

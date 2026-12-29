@@ -24,6 +24,8 @@ import { CommissionPage } from './pages/CommissionPage';
 import { InvitePage } from './pages/InvitePage';
 import { IbClientsPage } from './pages/IbClientsPage';
 import { IbRatesPage } from './pages/IbRatesPage';
+import { MoneyPage } from './pages/MoneyPage';
+import { RecordsPage } from './pages/RecordsPage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -69,6 +71,13 @@ const TAB_ICONS: Record<string, ReactNode> = {
       <path d="M5 4h14" />
     </>
   ),
+  money: (
+    <>
+      <rect x="3" y="6" width="18" height="13" rx="2" />
+      <path d="M3 10h18" />
+      <path d="M16 15h2" />
+    </>
+  ),
   me: (
     <>
       <circle cx="12" cy="8" r="4" />
@@ -77,15 +86,22 @@ const TAB_ICONS: Record<string, ReactNode> = {
   ),
 };
 
+/** 手机底部"资金"标签在这些页面高亮 */
+const MONEY_PATHS = ['/money', '/deposit', '/transfer', '/withdraw', '/records'];
+
 /** 导航项：宽屏在顶栏（.pnav），手机宽度（≤ 760px，照原型）换成固定在底部的标签栏（.tabbar），两处同一份。
- * soon=true 的只在宽屏导航占位（出金后续批次做，本批不实现、不可点）；wideOnly=true 的只在宽屏导航显示（划转不进手机底部标签栏）。 */
-const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wideOnly?: boolean; ibOnly?: boolean }[] = [
+ * wideOnly=true 的只在宽屏导航显示（按钮）；topOnly=true 的只在宽屏导航显示（链接，入金）；tabOnly=true 的只在手机底部标签栏显示。
+ * crm-funds-list#1 F（原型 外部门户.html 的标签栏"资金"）：手机底部的"入金"换成"资金"（/money：入金、划转、出金、资金记录四个入口），
+ * 在这几页时"资金"高亮；宽屏顶栏照旧列入金、划转、出金，并加"资金记录"。（原来给"后续批次"占位的 soon 项已经没有了，占位写法一并删掉） */
+const NAV_ITEMS: { to: string; key: string; end?: boolean; wideOnly?: boolean; topOnly?: boolean; tabOnly?: boolean; ibOnly?: boolean }[] = [
   { to: '/', key: 'home', end: true },
   { to: '/kyc', key: 'kyc' },
-  { to: '/deposit', key: 'deposit' },
+  { to: '/deposit', key: 'deposit', topOnly: true },
+  { to: '/money', key: 'money', tabOnly: true },
   { to: '/accounts', key: 'accounts' },
   { to: '/transfer', key: 'transfer', wideOnly: true },
   { to: '/withdraw', key: 'withdraw', wideOnly: true },
+  { to: '/records', key: 'records', wideOnly: true },
   // 第 5 批 B5-3：IB 门户·佣金（不是 IB 的进去看到"你还不是 IB"；要不要只给 IB 显示已列给产品定）
   { to: '/commission', key: 'commission', wideOnly: true },
   // 第 5 批 B5-6：邀请下级 IB，只给 IB 显示（R-07-01：不是 IB 的看不到任何"邀请下级 IB"的文字）
@@ -120,23 +136,19 @@ function Shell({ children }: { children: ReactNode }) {
         </Link>
         {signedIn && (
           <nav className="pnav" aria-label={t('nav.label')}>
-          {navItems.map((n) =>
-            n.soon ? (
-              <span key={n.key} className="nav-soon" aria-disabled="true" title={t('deposit.recentHint')}>
-                {t(`nav.${n.key}`)}
-              </span>
-            ) : n.wideOnly ? (
+          {navItems.filter((n) => !n.tabOnly).map((n) =>
+            n.wideOnly ? (
               <button
                 key={n.key}
                 type="button"
                 className={loc.pathname === n.to ? 'active' : undefined}
                 aria-current={loc.pathname === n.to ? 'page' : undefined}
-                onClick={() => navigate(n.to!)}
+                onClick={() => navigate(n.to)}
               >
                 {t(`nav.${n.key}`)}
               </button>
             ) : (
-              <NavLink key={n.key} to={n.to!} end={n.end}>
+              <NavLink key={n.key} to={n.to} end={n.end}>
                 {t(`nav.${n.key}`)}
               </NavLink>
             ),
@@ -151,8 +163,9 @@ function Shell({ children }: { children: ReactNode }) {
       <main className={signedIn ? 'pmain with-tabbar' : 'pmain'}>{children}</main>
       {signedIn && (
         <nav className="tabbar" aria-label={t('nav.tabLabel')} data-testid="tabbar">
-          {navItems.filter((n) => !n.soon && !n.wideOnly).map((n) => (
-            <NavLink key={n.key} to={n.to!} end={n.end}>
+          {navItems.filter((n) => !n.wideOnly && !n.topOnly).map((n) => (
+            <NavLink key={n.key} to={n.to} end={n.end}
+              className={({ isActive }) => (isActive || (n.key === 'money' && MONEY_PATHS.includes(loc.pathname)) ? 'active' : undefined)}>
               <svg className="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 {TAB_ICONS[n.key]}
               </svg>
@@ -284,6 +297,22 @@ export function AppRoutes() {
             element={
               <Guard>
                 <DepositPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/money"
+            element={
+              <Guard>
+                <MoneyPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/records"
+            element={
+              <Guard>
+                <RecordsPage />
               </Guard>
             }
           />

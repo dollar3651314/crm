@@ -1,0 +1,57 @@
+import { api } from './api';
+
+/**
+ * 门户资金记录（L16，crm-funds-list#1）：GET /api/portal/fund-records（PortalFundRecordsController）。
+ * 资金记录页和入金页"最近入金"共用。接口不给单号、自增 id（C162），金额是两位小数的字符串（出金、钱包 → MT5 为负）。
+ */
+export type FundKind = 'DEPOSIT' | 'WITHDRAW' | 'TRANSFER' | 'ADJUSTMENT';
+export const FUND_KINDS: FundKind[] = ['DEPOSIT', 'WITHDRAW', 'TRANSFER', 'ADJUSTMENT'];
+export type FundState = 'DONE' | 'IN_PROGRESS' | 'PARTIAL' | 'FAILED' | 'CANCELLED' | 'REVERSED';
+export const FUND_STATES: FundState[] = ['DONE', 'IN_PROGRESS', 'PARTIAL', 'FAILED', 'CANCELLED', 'REVERSED'];
+
+export interface FundRecord {
+  kind: FundKind;
+  type: string;
+  status: string;
+  state: FundState;
+  amount: string;
+  login: number | null;
+  toLogin: number | null;
+  chain: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface FundRecordsPage {
+  items: FundRecord[];
+  total: number;
+  truncated: boolean;
+  stats: { count: number; depositSum: string; depositCount: number; withdrawSum: string; withdrawCount: number; net: string; from?: string | null; to?: string };
+}
+
+export function fundRecordsUrl(p: { span?: string; from?: string; to?: string; kind?: string; state?: string }): string {
+  const qs = new URLSearchParams();
+  for (const k of ['span', 'from', 'to', 'kind', 'state'] as const) {
+    const v = p[k];
+    if (v) qs.set(k, v);
+  }
+  const s = qs.toString();
+  return `/api/portal/fund-records${s ? `?${s}` : ''}`;
+}
+
+export const loadFundRecords = (p: Parameters<typeof fundRecordsUrl>[0]) => api<FundRecordsPage>(fundRecordsUrl(p));
+
+/** 金额加千分位，保留后端给的两位小数（不经浮点）；正数带 + */
+export function signedMoney(v: string): string {
+  const neg = v.startsWith('-');
+  const body = neg ? v.slice(1) : v;
+  const [int, dec = '00'] = body.split('.');
+  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${neg ? '-' : Number(body) === 0 ? '' : '+'}${grouped}.${dec}`;
+}
+
+/** 时间到秒（接口给的是服务器写的 UTC 时刻，和划转、出金记录同一种写法） */
+export function atSecond(v: string | null | undefined): string {
+  if (!v) return '—';
+  return v.replace('T', ' ').replace(/\.\d+$/, '').slice(0, 19);
+}
