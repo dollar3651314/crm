@@ -68,11 +68,14 @@ public class MtSyncService implements MtSync {
   private final MtAlerts alerts;
   private final GroupCoverage coverage;
   private final ReconDiffs reconDiffs;
+  private final MtBaselineService baselines;
   private final AtomicBoolean running = new AtomicBoolean(false);
   private final ExecutorService async = Executors.newSingleThreadExecutor(r -> new Thread(r, "mt-sync"));
 
   public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm,
-      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage, ReconDiffs reconDiffs) {
+      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage, ReconDiffs reconDiffs,
+      @org.springframework.context.annotation.Lazy MtBaselineService baselines) {
+    this.baselines = baselines;
     this.segments = segments;
     this.reconDiffs = reconDiffs;
     this.alerts = alerts;
@@ -142,16 +145,18 @@ public class MtSyncService implements MtSync {
   private void syncInBackground(long runId, Long staffId) {
     String result;
     try {
-      Counters c = tx.execute(st -> syncInTx());
+      Counters c = tx.execute(st -> syncInTx(runId));
       afterSync();
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
       result = "OK";
+      baselines.closeStaleApprovals();
     } catch (RuntimeException e) {
       String msg = safeFailure(e);
       if (msg.length() > 480) msg = msg.substring(0, 480);
-      jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=?, half_pulled=? WHERE id=?", ClockConfig.utc(clock), msg, halfPulled(e), runId);
       if (e instanceof AccountCountAnomaly a) afterAnomaly(a);
+      baselines.closeStaleApprovals();
       result = "FAILED";
     }
     if (staffId != null) {
@@ -167,20 +172,27 @@ public class MtSyncService implements MtSync {
     jdbc.update("INSERT INTO mt_sync_run (trigger_kind, started_at, result) VALUES (?,?,?)", kind, now, "RUNNING");
     long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     try {
-      Counters c = tx.execute(st -> syncInTx());
+      Counters c = tx.execute(st -> syncInTx(runId));
       afterSync();
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
+      baselines.closeStaleApprovals();
       return new Run(runId, kind, c.accounts, c.groups, c.symbols, c.changes, "OK", null);
     } catch (RuntimeException e) {
       // 同步失败：整轮已回滚，单独记 FAILED；给后台看的只有一句话，不带堆栈、不带 SQL（🟢2）
       String msg = safeFailure(e);
       if (msg.length() > 480) msg = msg.substring(0, 480);
-      jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=?, half_pulled=? WHERE id=?", ClockConfig.utc(clock), msg, halfPulled(e), runId);
       if (e instanceof AccountCountAnomaly a) afterAnomaly(a);
+      baselines.closeStaleApprovals();
       log.warn("MT5 同步失败：{}", msg);
       return new Run(runId, kind, 0, 0, 0, 0, "FAILED", msg);
     }
+  }
+
+  /** crm-sync-baseline#1：这一轮是"少了一半"作废的 → 记下这一轮 crm 管的账号数（发起新基线时抄下、放行时要和它相等）；别的失败记 null */
+  private static Integer halfPulled(RuntimeException e) {
+    return e instanceof AccountCountAnomaly a && a.half ? a.pulled : null;
   }
 
   /** 后台失败原因只放异常类别或一句人话；SQL 片段、堆栈行、驱动技术信息不带进 mt_sync_run.error（🟢2） */
@@ -208,9 +220,12 @@ public class MtSyncService implements MtSync {
     final int pulled;
     final Integer last;
     final int crm;
+    /** crm-sync-baseline#1：是"少了一半"那一条（不是"一个账号都没给"）；只有这一条能以本轮为新基线 */
+    final boolean half;
 
-    AccountCountAnomaly(String message, List<Long> missing, int pulled, Integer last, int crm) {
+    AccountCountAnomaly(String message, List<Long> missing, int pulled, Integer last, int crm, boolean half) {
       super(message);
+      this.half = half;
       this.missing = missing;
       this.pulled = pulled;
       this.last = last;
@@ -239,6 +254,43 @@ public class MtSyncService implements MtSync {
     return b.toString();
   }
 
+  /**
+   * crm-sync-baseline#1：这一轮"少了一半"、有一条已确认的新基线 → 用掉它（条件更新，改到了才算），这一轮照常同步；返回基线 id，没有已确认的回 null。
+   * 和同步同一个事务：同步回滚，基线还是"已确认"。用掉时写高危审计（系统）+ 高级安全提醒（MONITOR_ALERT，发 SECURITY_ALERT_EMAILS）。
+   * 只用条件更新、不加锁读（同一时刻只有一条没结束的基线，由 uk_mt_sync_baseline_open 挡）
+   */
+  private Long useBaseline(long runId, String why, int pulled, Integer last, List<Long> missing, LocalDateTime now) {
+    // #234 审查 🔴2 c / 🟡1：只放行和发起那一轮账号数一样的（审批单写的是那一次）；账号数不同是另一次变少，照旧作废、基线留着
+    List<Long> ids = jdbc.queryForList("SELECT id FROM mt_sync_baseline WHERE status='CONFIRMED' AND pulled=?", Long.class, pulled);
+    if (ids.isEmpty()) return null;
+    long id = ids.get(0);
+    if (jdbc.update("UPDATE mt_sync_baseline SET status='USED', open_flag=NULL, finished_at=?, used_run_id=? WHERE id=? AND status='CONFIRMED'", now, runId, id) != 1) {
+      return null;
+    }
+    String lastText = last == null ? "没有" : String.valueOf(last);
+    Map<String, Object> after = new java.util.LinkedHashMap<>();
+    after.put("status", "USED");
+    after.put("syncRun", runId);
+    after.put("pulled", pulled);
+    after.put("lastOk", lastText);
+    after.put("missing", missing.size());
+    audit.write(new Audit.Entry(Audit.Actor.system(), "风控", "mt_sync_baseline", String.valueOf(id), "按新基线通过同步", Map.of("status", "CONFIRMED"), after,
+        Map.of("anomaly", why), null, null, true));
+    alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, MtBaselineService.ALERT, MtBaselineService.ALERT + ":USED:" + id,
+        "MT5 同步已按新基线通过", "MT5 sync passed on the new baseline",
+        "已确认的\"以本轮为新基线\"（第 " + id + " 条）已用掉：这一轮从 MT5 拉到 " + pulled + " 个账号（上次成功 " + lastText + " 个），照实际数同步，其余账号的余额恢复更新；"
+            + "crm 有、MT5 没有的 " + missing.size() + " 个账号保留\"取不到\"：" + listLogins(missing) + "。以后按这一轮的账号数判断。",
+        "The confirmed new baseline (#" + id + ") was used: this run got " + pulled + " accounts from MT5 (last successful run " + lastText + ") and synced"
+            + " with the actual count; other balances update again. " + missing.size() + " accounts in crm but not in MT5 stay \"not synced\"."),
+        java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
+    return id;
+  }
+
+  /** crm-sync-baseline#1：这一轮没少一半、同步成功 → 没结束的基线（等确认的、已确认的）都用不上，作废（#234 审查 🔴2 b；和同步同一个事务） */
+  private void expireBaseline(LocalDateTime now) {
+    baselines.expire(null, "这一轮同步成功、账号数没有异常，用不上");
+  }
+
   /** 把这些登录号标成"在 MT5 找不到"（已经标过的不动）；返回这次新标上的 */
   private List<Long> markMissing(List<Long> logins, LocalDateTime now) {
     List<Long> fresh = new ArrayList<>();
@@ -252,6 +304,8 @@ public class MtSyncService implements MtSync {
       tx.executeWithoutResult(st -> {
         LocalDateTime now = ClockConfig.utc(clock);
         markMissing(e.missing, now);
+        // #234 复审 🔴1 a：又是"少了一半"、但账号数和没结束的基线不一样 → 那条基线管不了这一次，作废（同步事务已回滚，这里单独写），允许重新发起
+        if (e.half) baselines.expire(e.pulled, "这一轮又是账号变少，但拉到 " + e.pulled + " 个账号，和发起时的数不一样，这条基线管不了这一次");
         String last = e.last == null ? "没有" : String.valueOf(e.last);
         alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_COUNT, "MT5SYNC:COUNT", "MT5 同步账号数异常，本轮作废",
             "MT5 sync account count abnormal, run discarded",
@@ -295,7 +349,7 @@ public class MtSyncService implements MtSync {
     }
   }
 
-  private Counters syncInTx() {
+  private Counters syncInTx(long runId) {
     LocalDateTime now = ClockConfig.utc(clock);
     List<MtDirectory.Group> groups = dir.groups();
     // 第 5 批 B5-5（AC-08-01、R-08-13）：镜像里原来没有的组 = 新增用户组（镜像一个组都没有时是第一次建档，不报）
@@ -332,9 +386,16 @@ public class MtSyncService implements MtSync {
     List<Integer> lastOk = jdbc.queryForList("SELECT accounts FROM mt_sync_run WHERE result='OK' ORDER BY id DESC LIMIT 1", Integer.class);
     Integer last = lastOk.isEmpty() ? null : lastOk.get(0);
     String why = anomaly(all.size(), accounts.size(), last, active.size(), missing.size());
+    // crm-sync-baseline#1：已确认"以本轮为新基线"的，这一轮"少了一半"照 MT5 实际数通过（"一个账号都没给"不放过）；没少一半的，确认的基线用不上、作废
+    if (why != null && !all.isEmpty()) {
+      Long b = useBaseline(runId, why, accounts.size(), last, missing, now);
+      if (b != null) why = null;
+    } else if (why == null) {
+      expireBaseline(now);
+    }
     if (why != null) {
       throw new AccountCountAnomaly("账号数异常：" + why + "；这一轮作废，crm 里的数据没改。crm 有、MT5 没有的 " + missing.size() + " 个：" + listLogins(missing),
-          missing, accounts.size(), last, active.size());
+          missing, accounts.size(), last, active.size(), !all.isEmpty());
     }
     // 个别账号消失（没到阈值）：照常同步其余账号；消失的标成取不到、新消失的每个出一条高级提醒
     // #226 审查 🟡2：这一轮新标上的合成一条提醒（一封信），不再每个账号一封
