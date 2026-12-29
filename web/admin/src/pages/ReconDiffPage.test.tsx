@@ -139,7 +139,8 @@ test('只有 ZJ-09 没有 ZJ-06：看得到列表，没有领取、放回、处�
   }, VIEWER);
   renderAt('/funds');
   const user = userEvent.setup();
-  await user.click(await screen.findByRole('link', { name: '对账差异 →' }, LONG));
+  // crm-funds-list#1：资金管理页的入口改成 tab（原型 7 个 tab 之一，点了去本页）
+  await user.click(await screen.findByRole('tab', { name: '对账差异 →' }, LONG));
   expect(await screen.findByText('900011', {}, LONG)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '领取' })).toBeNull();
   expect(screen.queryByRole('button', { name: '发起扣回调账' })).toBeNull();
