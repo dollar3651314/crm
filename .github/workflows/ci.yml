@@ -456,10 +456,11 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
         with:
           node-version: 22
-      # 第 8 批 B8-2：备份的用例用真的 age 加密、解密（开源系统包，不花钱）；没装就红，不跳过
+      # 第 8 批 B8-2：备份的用例用真的 age 加密、解密（开源，不花钱）；没装就红，不跳过
+      # crm-e2e-job-time#1：age 改成下载上游固定版本的二进制、核对 sha256（scripts/ci-install-age.sh），不再 apt-get update（#231 镜像源慢，这一步 4 分钟）
       - name: deploy/crm 最小版的测试
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
+          scripts/ci-install-age.sh
           scripts/node-junit.sh e2e/reports deploy/crm.test.mjs
       - name: 打 jar（只编译打包；三个进程的测试在各自的 job 里跑）
         run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
@@ -504,11 +505,24 @@ jobs:
             sleep 2
           done
           echo "crm-app 3 分钟内没起来"; exit 1
+      # crm-e2e-job-time#1：浏览器和系统包（库、字体）的 .deb 按 e2e/package-lock.json + runner 镜像版本缓存，命中时不 apt-get update（scripts/ci-playwright.sh）；
+      # 以前 --with-deps 每次 apt-get update，#231 镜像源慢时这一步 4.5 分钟
+      - name: runner 镜像版本（Playwright 缓存的键）
+        id: pwkey
+        run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      # 键里的 v2：#238 第二版存进缓存的 .deb 混进了已装包的升级包（dpkg -i 装不上），换键丢掉
+      - name: 缓存 Playwright 浏览器和系统包
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/ci-playwright-debs
+          key: playwright-v2-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
       - name: 装 Playwright
         working-directory: e2e
         run: |
           npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          ../scripts/ci-playwright.sh
       - name: 冒烟
         working-directory: e2e
         env:
@@ -692,11 +706,24 @@ jobs:
             sleep 2
           done
           echo "crm-app 3 分钟内没起来"; exit 1
+      # crm-e2e-job-time#1：浏览器和系统包（库、字体）的 .deb 按 e2e/package-lock.json + runner 镜像版本缓存，命中时不 apt-get update（scripts/ci-playwright.sh）；
+      # 以前 --with-deps 每次 apt-get update，#231 镜像源慢时这一步 4.5 分钟
+      - name: runner 镜像版本（Playwright 缓存的键）
+        id: pwkey
+        run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      # 键里的 v2：#238 第二版存进缓存的 .deb 混进了已装包的升级包（dpkg -i 装不上），换键丢掉
+      - name: 缓存 Playwright 浏览器和系统包
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/ci-playwright-debs
+          key: playwright-v2-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
       - name: 装 Playwright
         working-directory: e2e
         run: |
           npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          ../scripts/ci-playwright.sh
       - name: crm demo-seed → 门户、后台看数据 → 门户入金经模拟器到账
         working-directory: e2e
         env:

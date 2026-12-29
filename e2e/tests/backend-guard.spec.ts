@@ -1,5 +1,5 @@
 import { expect, test } from '../support/fixtures';
-import { containerState, dockerEndpointRefusal, localStackRefusal, redisCli, resetRateLimits, serverProjectRefusal, sql } from '../support/backend';
+import { assertLocalDocker, containerState, dockerEndpointRefusal, localStackRefusal, redisCli, resetRateLimits, serverProjectRefusal, sql } from '../support/backend';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,6 +71,7 @@ test('改库保护：拒绝时 sql、resetRateLimits 直接抛保护的原因，
     process.env.CRM_E2E_COMPOSE_PROJECT = 'crm';
     expect(() => sql('DELETE FROM alert_recipient;')).toThrow(/拒绝进容器改库：CRM_E2E_BASE_URL 的主机是 crm-staging\.example\.test/);
     expect(() => resetRateLimits()).toThrow(/拒绝进容器改库/);
+    expect(() => assertLocalDocker()).toThrow(/拒绝进容器改库/);
     process.env.CRM_E2E_BASE_URL = 'http://127.0.0.1:8081';
     delete process.env.CRM_E2E_COMPOSE_PROJECT;
     expect(() => sql('DELETE FROM alert_recipient;')).toThrow(/没有显式设 CRM_E2E_COMPOSE_PROJECT/);
@@ -93,6 +94,7 @@ test('改库保护（PR #28 复审）：DOCKER_HOST 或 docker context 指向远
     process.env.DOCKER_CONTEXT = 'crm-e2e-remote';
     expect(() => sql('DELETE FROM alert_recipient;')).toThrow(/docker 连的是 ssh:\/\/deploy@203\.0\.113\.10.*（docker context：crm-e2e-remote）/);
     expect(() => resetRateLimits()).toThrow(/docker 连的是 ssh:/);
+    expect(() => assertLocalDocker()).toThrow(/docker 连的是 ssh:/); // crm-e2e-redis137#4：用例直接调 docker 前的同一道保护
     // 没设 DOCKER_CONTEXT、用 docker context use 选中的也一样
     delete process.env.DOCKER_CONTEXT;
     execFileSync('docker', ['context', 'use', 'crm-e2e-remote'], { env: { ...process.env, DOCKER_CONFIG: cfg }, stdio: 'ignore' });
@@ -132,7 +134,9 @@ test('crm-e2e-redis137#2：resetRateLimits 一次清完 rl:* vc:* lg:* promo:* �
 
 test('crm-e2e-redis137#3（#241 审查 🟡1）：redis 回错误（redis-cli 退出码仍是 0）时 resetRateLimits 要抛错——另起一个禁用了 EVAL 的 redis 当"整套的 redis"，不碰真整套', () => {
   // 用真整套 redis 容器的同一个镜像（按镜像 ID），起一个带 compose 标签的 redis（项目名是一次性的，不是 crm），启动时把 EVAL 改名禁用：
-  // 它对 EVAL 回 "ERR unknown command"，redis-cli 退出码 0。只把 CRM_E2E_COMPOSE_PROJECT 临时指向它，用完删容器、还原变量
+  // 它对 EVAL 回 "ERR unknown command"，redis-cli 退出码 0。只把 CRM_E2E_COMPOSE_PROJECT 临时指向它，用完删容器（连匿名卷）、还原变量
+  // #244 审查 🟡2：下面几步直接调 docker（docker ps / inspect / run / rm），先过同一道改库保护，远程 docker 一条都不发
+  assertLocalDocker();
   const project = `crm-e2e-rediserr-${Date.now()}`;
   const realId = execFileSync('docker', ['ps', '-q', '-f', `label=com.docker.compose.project=${process.env.CRM_E2E_COMPOSE_PROJECT}`, '-f', 'label=com.docker.compose.service=redis'],
     { encoding: 'utf8' }).trim().split('\n')[0];
@@ -152,6 +156,6 @@ test('crm-e2e-redis137#3（#241 审查 🟡1）：redis 回错误（redis-cli �
     expect(() => resetRateLimits()).toThrow(/resetRateLimits 清 .*失败[\s\S]*ERR unknown command/);
   } finally {
     process.env.CRM_E2E_COMPOSE_PROJECT = saved;
-    execFileSync('docker', ['rm', '-f', fake], { stdio: 'ignore' });
+    execFileSync('docker', ['rm', '-f', '-v', fake], { stdio: 'ignore' }); // -v：连 redis 镜像自带的 /data 匿名卷一起删（#244 审查 🟡1）
   }
 });

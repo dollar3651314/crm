@@ -70,6 +70,14 @@ function endpointRefusal(): string | null {
   }
   return checkedEndpoints.get(key)!;
 }
+/**
+ * 用例自己要直接调 docker（不经 sql / redisCli 这些封装）之前先调它：和 {@link container} 一样，地址不是本机、没显式设项目名、
+ * DOCKER_HOST / docker context 指向远程时抛拒绝的原因，一条 docker 命令都不发（crm-e2e-redis137#4，#244 审查 🟡2）
+ */
+export function assertLocalDocker(): void {
+  const refusal = localStackRefusal() ?? endpointRefusal();
+  if (refusal) throw new Error(refusal);
+}
 /** 项目名是 crm 时核对容器标签（见 serverProjectRefusal）；每个容器只查一次 */
 function labelRefusal(id: string): string | null {
   if (!checkedContainers.has(id)) {
