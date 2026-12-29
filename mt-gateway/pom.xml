@@ -51,6 +51,11 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
           <enablePropertiesElement>false</enablePropertiesElement>
+          <!-- crm-gateway-fund-replay#1：JDK HttpClient 不许自己重发，要在测试 JVM 第一次用 HttpClient 之前就设（见 NoAutoResend） -->
+          <systemPropertyVariables>
+            <jdk.httpclient.redirects.retrylimit>1</jdk.httpclient.redirects.retrylimit>
+            <jdk.httpclient.disableRetryConnect>true</jdk.httpclient.disableRetryConnect>
+          </systemPropertyVariables>
           <statelessTestsetReporter implementation="org.apache.maven.plugin.surefire.extensions.junit5.JUnit5Xml30StatelessReporter">
             <usePhrasedFileName>false</usePhrasedFileName>
             <usePhrasedTestSuiteClassName>true</usePhrasedTestSuiteClassName>

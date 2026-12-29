@@ -27,7 +27,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>连接层出错（crm-gateway-reconnect#1）：连接没建立（拒绝、地址解析不了、连接超时）或已建立的连接被重置 / 读到 EOF 时，
  * 当场作废会话和连接池（换一个新的 HttpClient），下一次一定重新解析、重新连接、重新握手，不等 60 秒探活；记一行 WARN（限流）。
  * 读超时不算连接层出错（MT5 只是慢，不作废会话，免得 /internal/status 误报断开）。查询类遇到连接层出错时在这次调用里退避重试
- * （{@link #RETRY_BACKOFF_MS}，最多 2 次，每次照样走限速），资金类不重试。有 retcode 的回包（业务拒绝、会话失效）不算连接层出错。
+ * （{@link #RETRY_BACKOFF_MS}，最多 2 次，每次照样走限速），会改数据的（{@link Outcomes#WRITE}：资金类 + 改密码）不重试。有 retcode 的回包（业务拒绝、会话失效）不算连接层出错。
  */
 public class Mt5Client {
   public static final String SIM_HEADER = "X-Mt5-Sim";
@@ -108,6 +108,8 @@ public class Mt5Client {
     this.limits = limits;
     this.limiter = new RateLimiter(limits.maxConcurrent(), limits.perSecond());
     this.refuseSimulator = refuseSimulator;
+    // JDK HttpClient 还会自己重发 GET 就拒绝构造：资金命令不能被 MT5 执行两次（crm-gateway-fund-replay#1）
+    NoAutoResend.verifyOnce();
     this.http = newHttp();
   }
 
@@ -211,8 +213,9 @@ public class Mt5Client {
     long start = System.nanoTime();
     for (int attempt = 0; ; attempt++) {
       Attempt a = once(command, params, origin, fund);
-      // 只有查询类、只有连接层出错才在这次调用里重试；资金类连接层出错照旧直接回（没建立 = REFUSED，已建立 = 不明），不重发
-      if (!a.connectionBroken() || fund || attempt >= RETRY_BACKOFF_MS.length
+      // 只有只读命令、只有连接层出错才在这次调用里重试；会改数据的（Outcomes.WRITE：资金类 + 改密码）连接层出错照旧直接回
+      // （没建立 = REFUSED，已建立 = 资金类不明 / 改密码失败），不重发（crm-gateway-fund-replay#1）
+      if (!a.connectionBroken() || Outcomes.WRITE.contains(command) || attempt >= RETRY_BACKOFF_MS.length
           || System.nanoTime() - start >= RETRY_BUDGET_NANOS) return a.result();
       try {
         Thread.sleep(RETRY_BACKOFF_MS[attempt]);

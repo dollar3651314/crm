@@ -27,6 +27,12 @@ public final class Outcomes {
   /** 资金类命令（trade/balance、user/add、user/update）；查询类其它；批量拉单独给 60 秒 */
   public static final Set<String> FUND = Set.of("trade/balance", "user/add", "user/update");
 
+  /**
+   * 会改 MT5 数据的命令（crm-gateway-fund-replay#1）：资金类 + 改密码。连接层出错时网关不重试它们（见 {@link Mt5Client#execute}），
+   * 每个请求对 MT5 最多发一次。改密码不算资金类（判定照查询类：失败就是失败），只是不重发。
+   */
+  public static final Set<String> WRITE = Set.of("trade/balance", "user/add", "user/update", "user/change_password");
+
   /** 批量拉：读超时 60 秒，一次上万条 */
   public static final Set<String> BATCH = Set.of("deal/get_batch", "user/get_batch", "user/account/get_batch",
       "group/next", "symbol/next", "group/total", "symbol/total", "user/logins", "deal/get_page");
