@@ -56,7 +56,10 @@ test('crm demo-trade：造 1 笔已平仓 + 1 笔持仓 → 门户看到持仓�
   // IB 门户"佣金"页看得到这笔成交
   await page.context().clearCookies();
   await portalLogin(page, ib.email);
-  const mine: { items: { deal: string | number; amount: string }[] } = await (await page.request.get('/api/portal/ib/commissions?size=100')).json();
+  // 每页只能 10 / 20 / 50 条（Paging.SIZES）；按成交时间倒序，刚造的在第一页
+  const res = await page.request.get('/api/portal/ib/commissions?size=50');
+  expect(res.status()).toBe(200);
+  const mine: { items: { deal: string | number; amount: string }[] } = await res.json();
   const row = mine.items.find((r) => Number(r.deal) === deal1);
   expect(row, 'IB 门户佣金明细里有这笔').toBeTruthy();
   expect(Number(row?.amount)).toBeCloseTo(0.5, 2);
@@ -66,7 +69,9 @@ test('crm demo-trade：造 1 笔已平仓 + 1 笔持仓 → 门户看到持仓�
   // 后台：佣金明细按成交号查得到；"立即同步"后余额和模拟器一致
   await page.context().clearCookies();
   await adminLogin(page);
-  const adm: { items: { deal: number; ibNo: string; amount: string }[] } = await (await page.request.get(`/api/admin/commission/items?deal=${deal1}`)).json();
+  const admRes = await page.request.get(`/api/admin/commission/items?deal=${deal1}`);
+  expect(admRes.status()).toBe(200);
+  const adm: { items: { deal: number; ibNo: string; amount: string }[] } = await admRes.json();
   expect(adm.items.map((r) => [r.ibNo, Number(r.amount)])).toEqual([[ib.customerNo, 0.5]]);
   await page.goto('/admin/commission');
   await page.getByLabel('MT5 成交号', { exact: true }).fill(String(deal1));
