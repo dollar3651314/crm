@@ -61,6 +61,9 @@ public enum TemplateKey {
       List.of("chain", "addressMasked"), List.of()),
   // crm-proto-gap#1 第 2 项：入金到账（说明书 32 的 E-11"客户：邮件 + 站内信（写实付金额）"；以前只有站内信；V65 种子）
   CUST_DEPOSIT_RECEIVED("CUST_DEPOSIT_RECEIVED", Audience.CUSTOMER, "客户：入金到账", "Customer: deposit received", List.of("amount"), List.of()),
+  // crm-pwd-notify#1：门户改登录密码（找回密码和"我的 › 安全"都算）成功后发安全通知；只写时间和 IP 大致范围，不带任何链接（V68 种子）
+  CUST_PASSWORD_CHANGED("CUST_PASSWORD_CHANGED", Audience.CUSTOMER, "客户：登录密码已修改", "Customer: login password changed", List.of("time", "ipArea"),
+      List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -145,7 +148,7 @@ public enum TemplateKey {
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
       case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
           CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED,
-          CUST_WITHDRAW_ADDRESS_DISABLED, CUST_DEPOSIT_RECEIVED -> TAIL_CUSTOMER;
+          CUST_WITHDRAW_ADDRESS_DISABLED, CUST_DEPOSIT_RECEIVED, CUST_PASSWORD_CHANGED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
@@ -154,7 +157,7 @@ public enum TemplateKey {
   /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */
   public static final Map<String, Integer> VAR_MAX = Map.ofEntries(Map.entry("reason", 500), Map.entry("perms", 2000), Map.entry("link", 1000),
       Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8), Map.entry("maskedName", 8),
-      Map.entry("login", 20), Map.entry("server", 64),
+      Map.entry("login", 20), Map.entry("server", 64), Map.entry("time", 40), Map.entry("ipArea", 64),
       Map.entry("detail", 500));
   public static final int VAR_MAX_DEFAULT = 200;
 
@@ -193,7 +196,9 @@ public enum TemplateKey {
       Map.entry("match", List.of("120", "120")),
       Map.entry("diff", List.of("2", "2")),
       Map.entry("chain", List.of("TRC20", "TRC20")),
-      Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")));
+      Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")),
+      Map.entry("time", List.of("2026-12-29 10:05", "2026-12-29 10:05")),
+      Map.entry("ipArea", List.of("203.0.113.0/24", "203.0.113.0/24")));
 
   public final String kind;
   public final Audience audience;
