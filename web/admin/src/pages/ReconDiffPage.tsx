@@ -369,7 +369,8 @@ export function ReconDiffPage() {
         warn={reasonFor?.action === 'acknowledge' ? t('recon.ackWarn', { amount: money(reasonFor.row.partyAmount), ref: reasonFor.row.refNo })
           : reasonFor?.action === 'rejudge' && reasonFor.row.type === 'CRM_NOT_DONE' ? t(reasonFor.row.refNo.startsWith('M2W-') ? 'recon.rejudgeM2wWarn' : 'recon.rejudgeW2mWarn', { ref: reasonFor.row.refNo, amount: money(reasonFor.row.crmAmount), customer: reasonFor.row.customerNo ?? '' })
           : reasonFor?.action === 'rejudge' ? t('recon.rejudgeWarn', { ref: reasonFor.row.refNo, amount: money(reasonFor.row.crmAmount), customer: reasonFor.row.customerNo ?? '' })
-            : reasonFor?.row.type === 'RESTORE_ORPHAN_PAYOUT' && !reasonFor.row.customerNo ? t('recon.closeReviewWarn') : t('recon.closeWarn')}
+            : reasonFor?.row.type === 'RESTORE_ORPHAN_PAYOUT' && !reasonFor.row.customerNo ? t('recon.closeReviewWarn')
+              : reasonFor?.row.type === 'DEAL_CONFLICT' ? t('recon.closeWarnDealConflict') : t('recon.closeWarn')}
         okText={t('funds.confirm')}
         onCancel={() => setReasonFor(null)}
         onOk={doReason}

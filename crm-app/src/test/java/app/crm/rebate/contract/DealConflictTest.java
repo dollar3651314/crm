@@ -1,6 +1,10 @@
 package app.crm.rebate.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 
 import app.crm.common.time.ServerTime;
 import app.crm.rebate.api.CommissionCalcOps.Outcome;
@@ -22,10 +26,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * crm-deal-conflict#1：拉成交时遇到 deal_copy 里已有的 deal 号——内容相同（重叠窗口的正常重复）照旧跳过、不报；内容不同（登录号、时间、类型、成交量
- * 任一不同）副本不改、不入库、不算佣，记一条对账差异 DEAL_CONFLICT（两边内容写进说明）+ 一条高级提醒，同一 deal 号只一条；并发插同号也一样。
+ * 任一不同）副本不改、不入库、不算佣，记一条对账差异 DEAL_CONFLICT（两边内容写进说明）+ 一条高级提醒，同一份冲突只一条；并发插同号也一样。
+ * crm-deal-conflict#2（#228 审查）：提醒写不上差异也回滚、下一轮补发（🟡1）；标已处理后 MT5 又给了另一份内容，新记一条再提醒（🟡2）。
+ * 排信用 {@link MockitoSpyBean}，本来就另用一个令牌文件、另起上下文。
  */
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-deal-conflict"})
 @ActiveProfiles("test")
@@ -49,6 +56,8 @@ class DealConflictTest {
   app.crm.testsupport.MutableClock clock;
   @Autowired
   org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @MockitoSpyBean
+  app.crm.notify.api.TemplateMailer mailer;
 
   final java.util.List<Long> mine = new java.util.ArrayList<>();
   Instant now;
@@ -80,10 +89,13 @@ class DealConflictTest {
   @AfterEach
   void clean() {
     for (Long d : mine) {
-      jdbc.update("DELETE FROM recon_diff WHERE diff_type = 'DEAL_CONFLICT' AND ref_no = ?", String.valueOf(d));
-      jdbc.update("DELETE FROM mt_alert WHERE open_key = ?", "DEALCONF:" + d);
-      jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND subject LIKE ?", "%同一 deal 号内容不同：" + d + "%");
+      jdbc.update("DELETE FROM recon_diff WHERE diff_type = 'DEAL_CONFLICT' AND (ref_no = ? OR ref_no LIKE ?)", String.valueOf(d), d + "#%");
+      jdbc.update("DELETE FROM mt_alert WHERE open_key = ? OR open_key LIKE ?", "DEALCONF:" + d, "DEALCONF:" + d + "#%");
+      jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND (subject LIKE ? OR subject LIKE ?)", "%同一 deal 号内容不同：" + d,
+          "%同一 deal 号内容不同：" + d + "#%");
     }
+    jdbc.update("DELETE FROM mt_alert WHERE category = 'DEAL_CONFLICT' AND created_at >= ? AND created_at < ?", java.time.LocalDateTime.ofInstant(now, java.time.ZoneOffset.UTC),
+        java.time.LocalDateTime.ofInstant(now.plus(java.time.Duration.ofDays(1)), java.time.ZoneOffset.UTC));
   }
 
   List<Map<String, Object>> diffs(long deal) {
@@ -98,6 +110,31 @@ class DealConflictTest {
   long mails(long deal) {
     return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = 'alert1@example.test' AND subject LIKE ?", Long.class,
         "%同一 deal 号内容不同：" + deal + "%");
+  }
+
+  /** 这个 deal 号的全部冲突差异（第 1 份关联号 = deal 号，以后 deal号#2…）：关联号 状态 次数 MT5 这次的成交量 */
+  List<String> allDiffs(long deal) {
+    return jdbc.queryForList("SELECT CONCAT(ref_no, ' ', status, ' ', seen_count, ' ', party_volume_raw) FROM recon_diff WHERE diff_type = 'DEAL_CONFLICT'"
+        + " AND (ref_no = ? OR ref_no LIKE ?) ORDER BY id", String.class, String.valueOf(deal), deal + "#%");
+  }
+
+  /** 这个 deal 号的全部冲突提醒：open_key 级别 */
+  List<String> allAlerts(long deal) {
+    return jdbc.queryForList("SELECT CONCAT(open_key, ' ', level) FROM mt_alert WHERE open_key = ? OR open_key LIKE ? ORDER BY id", String.class,
+        "DEALCONF:" + deal, "DEALCONF:" + deal + "#%");
+  }
+
+  /** 这个用例这一天里写的全部"同一 deal 号内容不同"提醒（不管 open_key：挡住"没新记也去提醒"一类写到别的键上的） */
+  long conflictAlertsToday() {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = 'DEAL_CONFLICT' AND created_at >= ? AND created_at < ?", Long.class,
+        java.time.LocalDateTime.ofInstant(now, java.time.ZoneOffset.UTC), java.time.LocalDateTime.ofInstant(now.plus(java.time.Duration.ofDays(1)), java.time.ZoneOffset.UTC));
+  }
+
+  /** 拉一轮，游标退回去让窗口一定盖到这几笔 */
+  void roundAgain(int minutes) {
+    clock.set(now.plusSeconds(minutes * 60L));
+    fixture.cursorAt(now.minus(java.time.Duration.ofMinutes(30)));
+    assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
   }
 
   String copy(long deal) {
@@ -119,6 +156,7 @@ class DealConflictTest {
     assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
     assertThat(diffs(d.deal())).isEmpty();
     assertThat(alerts(d.deal())).isEmpty();
+    assertThat(conflictAlertsToday()).isZero();
     assertThat(calcStatus(d.deal())).as("不重复算").isEqualTo(st);
     assertThat(calcRows(d.deal())).isEqualTo(1);
   }
@@ -173,6 +211,7 @@ class DealConflictTest {
     assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
     assertThat(((Number) diffs(d.deal()).get(0).get("seen_count")).intValue()).as("这一轮真的又见到了").isEqualTo(3);
     assertThat(alerts(d.deal())).hasSize(1);
+    assertThat(conflictAlertsToday()).as("别的键上也没有").isEqualTo(1);
     assertThat(mails(d.deal())).isEqualTo(1);
   }
 
@@ -187,6 +226,69 @@ class DealConflictTest {
     assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
     assertThat((String) diffs(d.deal()).get(0).get("detail")).startsWith("同一 deal 号内容不同（类型）");
     assertThat(alerts(d.deal())).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("crm-deal-conflict#2（#228 审查 🟡1）：提醒排信失败一次 → 差异也不留（同一事务回滚）、副本不动；下一轮再见到补记差异、补发提醒和信")
+  void alertFailureIsRetriedNextRound() {
+    var d = out(budi, now.minusSeconds(300), 10_000);
+    mine.add(d.deal());
+    assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
+    String before = copy(d.deal());
+    mt5.replace(new CommissionCalcMt5Fake.Deal(d.deal(), sari, d.time(), d.action(), d.entry(), d.symbol(), d.volume(), d.volumeClosed()));
+    doThrow(new org.springframework.dao.DataAccessResourceFailureException("发件箱写失败（测试注入）")).doCallRealMethod().when(mailer)
+        .alertList(eq(app.crm.notify.api.TemplateKey.MONITOR_ALERT), any(), any());
+    roundAgain(5);
+    assertThat(diffs(d.deal())).as("提醒没写上，差异一起回滚").isEmpty();
+    assertThat(alerts(d.deal())).isEmpty();
+    assertThat(mails(d.deal())).isZero();
+    assertThat(copy(d.deal())).as("副本不动").isEqualTo(before);
+    assertThat(calcRows(d.deal())).isEqualTo(1);
+
+    roundAgain(10);
+    assertThat(allDiffs(d.deal())).containsExactly(d.deal() + " OPEN 1 " + d.volume());
+    assertThat(allAlerts(d.deal())).containsExactly("DEALCONF:" + d.deal() + " HIGH");
+    assertThat(mails(d.deal())).as("补发了信").isEqualTo(1);
+    assertThat(copy(d.deal())).isEqualTo(before);
+  }
+
+  @Test
+  @DisplayName("crm-deal-conflict#2（#228 审查 🟡2）：标已处理后同一份冲突再出现只加次数、不提醒；MT5 又给了另一份内容 → 新记一条（deal号#2，待处理）、再提醒一次；"
+      + "又变回上一份以前的内容也算和上次不同（#3）")
+  void newContentAfterDoneIsRaisedAgain() {
+    var d = out(budi, now.minusSeconds(300), 10_000);
+    mine.add(d.deal());
+    assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
+    var b = new CommissionCalcMt5Fake.Deal(d.deal(), sari, d.time(), d.action(), d.entry(), d.symbol(), d.volume(), d.volumeClosed());
+    mt5.replace(b);
+    roundAgain(5);
+    assertThat(allDiffs(d.deal())).containsExactly(d.deal() + " OPEN 1 10000");
+    jdbc.update("UPDATE recon_diff SET status = 'DONE', handle_method = 'CLOSE' WHERE diff_type = 'DEAL_CONFLICT' AND ref_no = ?", String.valueOf(d.deal()));
+    jdbc.update("UPDATE mt_alert SET status = 'IGNORED' WHERE open_key = ?", "DEALCONF:" + d.deal());
+
+    roundAgain(10);
+    assertThat(allDiffs(d.deal())).as("同一份冲突：只加次数").containsExactly(d.deal() + " DONE 2 10000");
+    assertThat(allAlerts(d.deal())).hasSize(1);
+
+    mt5.replace(new CommissionCalcMt5Fake.Deal(d.deal(), sari, d.time(), d.action(), d.entry(), d.symbol(), 30_000, 30_000));
+    roundAgain(15);
+    assertThat(allDiffs(d.deal())).as("另一份内容：已处理的不动，新记一条待处理的").containsExactly(d.deal() + " DONE 2 10000", d.deal() + "#2 OPEN 1 30000");
+    assertThat(allAlerts(d.deal())).containsExactly("DEALCONF:" + d.deal() + " HIGH", "DEALCONF:" + d.deal() + "#2 HIGH");
+    assertThat(jdbc.queryForObject("SELECT detail FROM recon_diff WHERE diff_type = 'DEAL_CONFLICT' AND ref_no = ?", String.class, d.deal() + "#2"))
+        .startsWith("同一 deal 号内容不同（登录号、成交量）").contains("MT5 这次给的（没入库、没算佣）：登录号 " + sari).contains("成交量 30000");
+    assertThat(jdbc.queryForObject("SELECT title_zh FROM mt_alert WHERE open_key = ?", String.class, "DEALCONF:" + d.deal() + "#2"))
+        .isEqualTo("同一 deal 号内容不同：" + d.deal() + "#2");
+    assertThat(copy(d.deal())).as("副本一直不改").startsWith(budi + " 1 10000 ");
+
+    roundAgain(20);
+    assertThat(allDiffs(d.deal())).containsExactly(d.deal() + " DONE 2 10000", d.deal() + "#2 OPEN 2 30000");
+    assertThat(allAlerts(d.deal())).hasSize(2);
+
+    mt5.replace(b);
+    roundAgain(25);
+    assertThat(allDiffs(d.deal())).as("和上次记的（#2）不同").containsExactly(d.deal() + " DONE 2 10000", d.deal() + "#2 OPEN 2 30000", d.deal() + "#3 OPEN 1 10000");
+    assertThat(allAlerts(d.deal())).hasSize(3);
+    assertThat(conflictAlertsToday()).as("别的键上也没有").isEqualTo(3);
   }
 
   /** 另一个连接先插同号的副本、不提交；拉取那一轮插同号时被这行锁住，等它提交后撞主键 → 按提交了的那份比 */

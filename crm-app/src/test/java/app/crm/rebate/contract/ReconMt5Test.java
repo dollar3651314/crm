@@ -247,7 +247,7 @@ class ReconMt5Test extends CommissionCalcContractSupport {
     long bC = jdbc.queryForObject("SELECT customer_id FROM ib_node WHERE id = ?", Long.class, w.b);
     long cC = w.cCust;
     assertThat(diffs()).containsExactly(
-        // crm-deal-conflict#1：改了成交量的那笔，整天补拉时同一 deal 号内容不同（拉取时记，不按 IB 拆、不涉及钱；补拉里分页见到两次）；扣回仍走下面的 VOLUME_MISMATCH
+        // crm-deal-conflict#1：改了成交量的那笔，整天补拉时同一 deal 号内容不同（拉取时记，不按 IB 拆、可能影响佣金；补拉里分页见到两次）；扣回仍走下面的 VOLUME_MISMATCH
         "DEAL_CONFLICT " + shrunk.deal() + " - - - 10000 5000 2",
         "DEAL_MISSING " + gone.deal() + ":" + w.a + " " + aC + " 1.00 - 10000 - 1",
         "DEAL_MISSING " + gone.deal() + ":" + w.b + " " + bC + " 3.00 - 10000 - 1",

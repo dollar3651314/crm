@@ -361,7 +361,9 @@ class CommissionCalcService implements CommissionCalcOps {
 
   /**
    * 同一 deal 号内容不同（crm-deal-conflict#1）：副本不改（只增表），这次的不入库、不算佣；记一条对账差异 {@code DEAL_CONFLICT}
-   * （关联号 = deal 号、服务器日 = 副本那笔的，唯一键挡重复：重叠窗口、整天补拉再见到只加次数），差异是新的才发一条高级提醒，同一 deal 号只一条。
+   * （关联号 = deal 号、服务器日 = 副本那笔的，说明写两边内容）+ 一条高级提醒。同一份冲突重复出现（重叠窗口、整天补拉）只加次数、不再提醒；
+   * MT5 这次给的和上次记的又不一样了，新记一条（deal号#2…）再提醒一次（#228 审查 🟡2，{@link app.crm.recon.api.ReconDiffs#recordContentConflict}）。
+   * 差异和提醒同一个事务（#228 审查 🟡1）：提醒写不上（排信失败等）差异也回滚，下一轮再见到这笔还是"新的"，会补记补发。
    * 写不上只记日志，不挡拉取（同 {@link #balanceAlert}）。
    */
   private void conflict(JsonNode d, Map<String, Object> copy) {
@@ -379,25 +381,31 @@ class CommissionCalcService implements CommissionCalcOps {
     String crmSide = "登录号 " + copyLogin + "、MT5 时间 " + copyWall + "、类型 " + copyAction + "、成交量 " + copyVolume;
     String mt5Side = "登录号 " + login + "、MT5 时间 " + wall + "、类型 " + action + "、成交量 " + volume;
     try {
-      boolean fresh = reconDiffs.recordWithoutCustomer(new app.crm.recon.api.ReconDiffs.NewDiff(toDay(copy.get("server_day")), app.crm.recon.api.ReconDiffs.PARTY_MT5,
-          app.crm.recon.api.ReconDiffs.DEAL_CONFLICT, String.valueOf(deal), null, null, null, null, null,
-          "同一 deal 号内容不同（" + diff + "）。crm 副本（已入库、已按它算佣）：" + crmSide + "；MT5 这次给的（没入库、没算佣）：" + mt5Side,
-          copyLogin, copyVolume, volume));
-      if (!fresh) return;
-      alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_DEAL_CONFLICT, "DEALCONF:" + deal, "同一 deal 号内容不同：" + deal,
-          "Same deal number with different content: " + deal,
-          "拉成交时 MT5 给的 deal " + deal + " 和 crm 已入库的那笔内容不同（" + diff + "）。crm 副本：" + crmSide + "；MT5 这次：" + mt5Side
-              + "。crm 没有入库这次的、也没有重新算佣（佣金仍按副本那笔）。常见原因：MT5 服务器换了或重置后成交号从头数、模拟器清空后重新造了成交。"
-              + "请到后台对账差异页核对，确认后标已处理。",
-          "The deal " + deal + " MT5 returned differs from the one crm already stored (" + diffEn(diff) + "). crm copy: login " + copyLogin + ", MT5 time "
-              + copyWall + ", action " + copyAction + ", volume " + copyVolume + "; MT5 now: login " + login + ", MT5 time " + wall + ", action " + action
-              + ", volume " + volume + ". crm did not store the new one or recalculate commission (it stays based on the stored copy). Usual causes: the MT5"
-              + " server was replaced or reset and deal numbers restarted, or the simulator was wiped and new deals were made. Check it on the reconciliation"
-              + " differences page and mark it handled."),
-          java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
+      tx.executeWithoutResult(s -> raiseConflict(deal, copy, diff, crmSide, mt5Side, copyLogin, copyWall, copyAction, copyVolume, login, wall, action, volume));
     } catch (RuntimeException e) {
-      log.error("成交 {}：同一 deal 号内容不同，差异或提醒没写上", deal, e);
+      log.error("成交 {}：同一 deal 号内容不同，差异或提醒没写上（都回滚了，下一轮再见到会补）", deal, e);
     }
+  }
+
+  private void raiseConflict(long deal, Map<String, Object> copy, String diff, String crmSide, String mt5Side, long copyLogin, LocalDateTime copyWall,
+      int copyAction, long copyVolume, long login, LocalDateTime wall, int action, long volume) {
+    String ref = reconDiffs.recordContentConflict(new app.crm.recon.api.ReconDiffs.NewDiff(toDay(copy.get("server_day")), app.crm.recon.api.ReconDiffs.PARTY_MT5,
+        app.crm.recon.api.ReconDiffs.DEAL_CONFLICT, String.valueOf(deal), null, null, null, null, null,
+        "同一 deal 号内容不同（" + diff + "）。crm 副本（已入库、已按它算佣）：" + crmSide + "；MT5 这次给的（没入库、没算佣）：" + mt5Side,
+        copyLogin, copyVolume, volume));
+    if (ref == null) return;
+    alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_DEAL_CONFLICT, "DEALCONF:" + ref, "同一 deal 号内容不同：" + ref,
+        "Same deal number with different content: " + ref,
+        "拉成交时 MT5 给的 deal " + deal + " 和 crm 已入库的那笔内容不同（" + diff + "）。crm 副本：" + crmSide + "；MT5 这次：" + mt5Side
+            + "。crm 没有入库这次的、也没有重新算佣（佣金仍按副本那笔）。可能影响佣金：登录号、类型、时间变了时 crm 没有自动扣回或补算，要人工核实后处理。"
+            + "常见原因：MT5 服务器换了或重置后成交号从头数、模拟器清空后重新造了成交。请到后台对账差异页核对，处理完标已处理。",
+        "The deal " + deal + " MT5 returned differs from the one crm already stored (" + diffEn(diff) + "). crm copy: login " + copyLogin + ", MT5 time "
+            + copyWall + ", action " + copyAction + ", volume " + copyVolume + "; MT5 now: login " + login + ", MT5 time " + wall + ", action " + action
+            + ", volume " + volume + ". crm did not store the new one or recalculate commission (it stays based on the stored copy). It may affect"
+            + " commission: when the login, action or time changed, crm has no automatic clawback or recalculation, so verify it and handle it manually."
+            + " Usual causes: the MT5 server was replaced or reset and deal numbers restarted, or the simulator was wiped and new deals were made. Check it"
+            + " on the reconciliation differences page and mark it handled when done."),
+        java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
   }
 
   private static String diffEn(String zh) {

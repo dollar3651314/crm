@@ -327,7 +327,7 @@ test('窄屏（≤ 860px）：差异一条一张卡片（不是横滑表格）�
   }
 });
 
-// crm-deal-conflict#1：同一 deal 号内容不同——类型名、两边内容的说明（宽屏在类型下面一行、窄屏卡片里）、领取后"核实后标已处理"
+// crm-deal-conflict#1：同一 deal 号内容不同——类型名、两边内容的说明（宽屏在类型下面一行、窄屏卡片里）、领取后"核实后标已处理"（#2：提示写可能影响佣金）
 const CONFLICT = {
   ...BASE, id: 51, type: 'DEAL_CONFLICT', refNo: '880051', customerNo: null, customerName: null, crmAmount: null, partyAmount: null,
   detail: '同一 deal 号内容不同（登录号）。crm 副本（已入库、已按它算佣）：登录号 1001；MT5 这次给的（没入库、没算佣）：登录号 2002',
@@ -336,8 +336,9 @@ const CONFLICT = {
 
 test('crm-deal-conflict#1 同一 deal 号内容不同：宽屏类型下面写两边的内容、有"核实后标已处理"，没有扣回；没有说明的行不多出一行；窄屏卡片里也有说明', async () => {
   loggedIn({ [URL]: () => page([CONFLICT, ACK]), [BATCHES]: () => batchPage([B_DONE]) }, FIN);
+  const user = userEvent.setup();
   const r = renderAt('/funds/recon');
-  expect(await screen.findByText('MT5 · 同一 deal 号内容不同（没入库、没算佣）', {}, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('MT5 · 同一 deal 号内容不同（可能影响佣金，核实后处理）', {}, LONG)).toBeInTheDocument();
   const details = screen.getAllByTestId('recon-detail');
   expect(details).toHaveLength(1);
   expect(details[0]).toHaveTextContent('crm 副本（已入库、已按它算佣）：登录号 1001');
@@ -345,6 +346,11 @@ test('crm-deal-conflict#1 同一 deal 号内容不同：宽屏类型下面写两
   const row = details[0].closest('tr') as HTMLElement;
   expect(within(row).getByRole('button', { name: '核实后标已处理' })).toBeInTheDocument();
   expect(within(row).queryByRole('button', { name: '发起扣回调账' })).toBeNull();
+  // #228 审查 🟡3：标已处理的提示写"可能影响佣金"，不是一般的"不动任何钱"那句
+  await user.click(within(row).getByRole('button', { name: '核实后标已处理' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('同一 deal 号内容不同可能影响佣金：crm 没有自动扣回或补算');
+  expect(dialog).not.toHaveTextContent('核实后标已处理：不动任何钱');
   r.unmount();
 
   const orig = window.matchMedia;

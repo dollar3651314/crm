@@ -310,7 +310,10 @@ public class ReconDiffService {
     return ReconDiffs.MT5_NON_CRM_BALANCE.equals(type) && customerId != null;
   }
 
-  /** 能核实后标已处理：crm 没有的账号；佣金类里不用扣回的（整笔一条没有扣回对象、没有佣金、成交量变大了） */
+  /**
+   * 能核实后标已处理：crm 没有的账号；佣金类里不用扣回的（整笔一条没有扣回对象、没有佣金、成交量变大了）；
+   * 同一 deal 号内容不同（可能影响佣金，但没有扣回 / 补算的路径，人工核实处理完后在这里标，#228 审查 🟡3）
+   */
   static boolean canClose(String type, ReconDiffs.Clawback cb, String partyStatus, Long customerId) {
     // B7-5（#161 审查 🔴3）：孤儿付款只有"审核中后来变失败 / 拒绝 / 关闭"（最新导入的 TopUP 状态）才能附记录标已处理；已付 / 还没终态的只能扣回调账（双人审批）。
     // 例外：认不出客户的（customer_id 空，"待人工"，#161 🟡5）没有扣回对象、也没加限制，只能核实后附记录标已处理。
