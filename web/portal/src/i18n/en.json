@@ -161,6 +161,7 @@
   "login": {
     "title": "Sign in",
     "expired": "Your session has expired. Please sign in again.",
+    "loggedOut": "You have signed out.",
     "email": "Email",
     "password": "Password",
     "submit": "Sign in",

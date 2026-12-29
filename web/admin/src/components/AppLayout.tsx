@@ -11,7 +11,7 @@ import { ServerTimeTag } from './ServerTimeTag';
 import { Prefs } from './Prefs';
 import { MtSyncBanner } from './MtSyncBanner';
 import { RestoreBanner } from './RestoreBanner';
-import { api } from '../api';
+import { api, beginSignOut } from '../api';
 import { useMe, usePermNotice } from '../auth/me';
 import { useApprovalBadge } from '../pages/HomePage';
 import { TodoProvider, useTodoLoader } from '../pages/homeTodos';
@@ -42,6 +42,7 @@ export function AppLayout() {
   const todos = useTodoLoader(!!me, true);
   const todoN = todos.data?.items.length;
   const logout = async () => {
+    beginSignOut(); // 先于退出请求：之前发出、之后回 401 的请求不再把人带去"过期"的登录页（crm-portal-logout-race#1）
     try {
       await api('/api/admin/auth/logout', {});
     } catch {

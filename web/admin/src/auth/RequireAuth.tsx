@@ -43,7 +43,9 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       })
       .catch((e: unknown) => {
         if (!alive) return;
-        if (e instanceof ApiError && e.status === 401) toLogin(e.code);
+        if (e instanceof ApiError && e.status === 401) {
+          if (!e.afterSignOut) toLogin(e.code); // 退出途中的 /me 回 401：退出自己会去登录页，不当成过期（crm-portal-logout-race#1）
+        }
         else if (e instanceof ApiError && DENIED.has(e.code)) setDenied(e);
         else setDown(true);
       });
