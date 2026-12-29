@@ -2,7 +2,7 @@ import { expect, test, type Page } from '../support/fixtures';
 import { expectGoodContrast } from '../support/contrast';
 import { expectNoLayoutProblems } from '../support/layout';
 
-// 首页待办 + 经营看板框架（第 1 批 D4-b）、设置 › 提醒邮箱（D4-c）在真浏览器里的排版：1440 / 1280 / 390 宽 × 中英文。
+// 首页待办 + 经营看板（第 1 批 D4-b 框架，crm-proto-gap#1 接上日报和近 7 天图）、设置 › 提醒邮箱（D4-c）在真浏览器里的排版：1440 / 1280 / 390 宽 × 中英文。
 // 页面、样式、Nginx 都是真的；接口换成固定数据（要凑出长标题、已超时 / 24 小时内 / 没有截止三种颜色、长邮箱、三种测试邮件状态，真库里没有这些数据）。
 // 每个组合都查：整页不横滑；hero 的大按钮、其余待办的每一行、看板 4 张卡、提醒邮箱每一类和输入框都在屏幕内；通用排版检查（support/layout.ts）。
 // 截图另存（D4-3 交付），不在这里。
@@ -24,15 +24,22 @@ const TODOS = {
 // 审批角标和待办里"待领取审批单 12 张"同一个数；空首页时两边都是 0
 const APPROVALS_BADGE = { n: 12, mine: 12 };
 const NO_APPROVALS = { n: 0, mine: 0 };
+// crm-proto-gap#1 第 3 项起看板接上日报：凑最长的数（千万级金额、负的净入金、四位数注册）和 7 天折线图
 const DASH = {
-  ready: false,
-  snapshotAt: null,
+  ready: true,
+  snapshotAt: '14:30:05',
   cards: [
-    { key: 'deposit', titleZh: '今天入金', titleEn: 'Deposits today', value: null },
-    { key: 'withdrawal', titleZh: '今天出金', titleEn: 'Withdrawals today', value: null },
-    { key: 'netDeposit', titleZh: '今天净入金', titleEn: 'Net deposits today', value: null },
-    { key: 'registrations', titleZh: '今天新注册', titleEn: 'New registrations today', value: null },
+    { key: 'deposit', titleZh: '今天入金', titleEn: 'Deposits today', value: '12345678.90', sum7: '98765432.10' },
+    { key: 'withdrawal', titleZh: '今天出金', titleEn: 'Withdrawals today', value: '23456789.01', sum7: '87654321.09' },
+    { key: 'netDeposit', titleZh: '今天净入金', titleEn: 'Net deposits today', value: '-11111110.11', sum7: '11111111.01' },
+    { key: 'registrations', titleZh: '今天新注册', titleEn: 'New registrations today', value: '1234', sum7: '8765', kyc7: '4321' },
   ],
+  days: ['2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10'].map((d, i) => ({
+    serverDay: d,
+    deposit: String(1000 * (i + 1) * (i + 1)),
+    withdrawal: String(500 * (7 - i)),
+    netDeposit: String(1000 * (i + 1) * (i + 1) - 500 * (7 - i)),
+  })),
 };
 const LONG_EMAIL = `${'night-shift-operations'}.${'reconciliation-team'}@finance-department.example.test`;
 const ALERTS = {
@@ -125,6 +132,9 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await inside(page, '[data-testid=home-hero], .hero-btn', width, label('hero'), 2);
       await inside(page, '[data-testid=todo-row], [data-testid=todo-row] > :not(.todo-break)', width, label('其余待办'), 3 * 3);
       await inside(page, '[data-testid=home-dash] .kpi', width, label('看板卡'), 4);
+      // crm-proto-gap#1：近 7 天折线图和它的日期、纵轴刻度都在屏幕内（宽屏 7 个日期标签、手机隔一个显示一个共 4 个，加 6 个刻度）
+      await expect(page.getByTestId('dash-chart')).toBeVisible();
+      await inside(page, '[data-testid=dash-chart], [data-testid=dash-chart] .xl:visible, [data-testid=dash-chart] .yl', width, label('近 7 天图'), 1 + (width > 520 ? 7 : 4) + 6);
       // 看板在"最该做的事"下面、"其余待办"上面（原型的位置）
       const [hy, dy, ry] = await Promise.all(['home-hero', 'home-dash', 'home-rest'].map(async (id) => (await page.getByTestId(id).boundingBox())!.y));
       expect(hy, label('hero 在看板上面')).toBeLessThan(dy);
