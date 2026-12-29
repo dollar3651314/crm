@@ -20,6 +20,8 @@ export interface FundRecord {
   chain: string | null;
   note: string | null;
   createdAt: string;
+  /** 入金：TopUP 给的原始金额（实付，和入金邮件、站内信同一个数）；和入账一样时后端不给（crm-usdt-wording#1） */
+  paidAmount?: string | null;
 }
 
 export interface FundRecordsPage {

@@ -675,6 +675,7 @@
     "empty": "No fund records in this period",
     "time": "Time",
     "amount": "Amount (USDT)",
+    "paid": "Paid {{v}} USDT (credited to 2 decimals)",
     "detail": "Details",
     "loginTo": "{{from}} → {{to}}",
     "toMt5": "To MT5 {{login}}",
