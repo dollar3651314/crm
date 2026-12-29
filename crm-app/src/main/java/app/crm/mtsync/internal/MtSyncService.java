@@ -269,14 +269,19 @@ public class MtSyncService implements MtSync {
     }
   }
 
-  /** 个别账号在 MT5 找不到（没到异常阈值）：每个账号一条高级提醒（同一个账号待处理时只一条），在同步事务里写 */
-  private void goneAlert(long login) {
-    alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_GONE, "MT5GONE:" + login, "MT5 里找不到账号 " + login, "Account " + login + " not found in MT5",
-        "账号同步时 MT5 里没有 crm 记着的账号 " + login + "。门户和后台这个账号的余额改显示\"未同步 / 取不到\"（crm 里的旧快照不再当真，也不删）。"
-            + "请核对它是不是在 MT5 后台被删了、或换到了别的服务器；账号在 MT5 再出现时下一轮同步自动恢复显示，再点\"已处理\"。",
-        "The account sync did not find account " + login + ", which crm has, in MT5. Its balance now shows \"not synced\" in the portal and the admin"
-            + " (the old snapshot is kept but no longer shown as current). Check whether it was deleted in the MT5 back office or moved to another server;"
-            + " the next sync restores it once it is back, then mark this alert handled."),
+  /**
+   * 个别账号在 MT5 找不到（没到异常阈值）：这一轮新标上的合成一条高级提醒（#226 审查 🟡2：以前每个账号一条一封信）。
+   * open_key 按这一轮的时刻，已经标过的账号以后不再提醒；在同步事务里写
+   */
+  private void goneAlert(List<Long> logins, LocalDateTime now) {
+    String list = listLogins(logins);
+    alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_GONE, "MT5GONE:" + now, cut("MT5 里找不到 " + logins.size() + " 个账号：" + list),
+        cut(logins.size() + " account(s) not found in MT5: " + list),
+        "账号同步时 MT5 里没有 crm 记着的 " + logins.size() + " 个账号：" + list + "。门户和后台这些账号的余额改显示\"未同步 / 取不到\"（crm 里的旧快照不再当真，也不删）。"
+            + "请核对它们是不是在 MT5 后台被删了、或换到了别的服务器；账号在 MT5 再出现时下一轮同步自动恢复显示，再点\"已处理\"。",
+        "The account sync did not find " + logins.size() + " account(s) that crm has in MT5: " + list + ". Their balances now show \"not synced\" in the portal"
+            + " and the admin (the old snapshot is kept but no longer shown as current). Check whether they were deleted in the MT5 back office or moved to"
+            + " another server; the next sync restores them once they are back, then mark this alert handled."),
         java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
   }
 
@@ -320,17 +325,21 @@ public class MtSyncService implements MtSync {
     // crm-mt5-sync-guard#1：crm 有、MT5 没有的账号（MT5 给的是全部组的账号，user/logins group=*）
     java.util.Set<Long> pulled = new java.util.HashSet<>();
     for (MtDirectory.Account a : all) pulled.add(a.login());
-    List<Long> missing = known.stream().filter(l -> !pulled.contains(l)).sorted().toList();
+    // #226 审查 🟡3：只看 ACTIVE 的（MT5 侧禁用的 DISABLED 不算"crm 有、MT5 没有"，也不算进 crm 的账号数）
+    java.util.Set<Long> active = new java.util.HashSet<>(jdbc.queryForList("SELECT login FROM mt_account WHERE status='ACTIVE'", Long.class));
+    List<Long> missing = active.stream().filter(l -> !pulled.contains(l)).sorted().toList();
     // 拉到的账号数异常（0 个，或比上次成功少一半以上）→ 整轮作废（抛出 = 回滚，组、品种的改动也不留）
     List<Integer> lastOk = jdbc.queryForList("SELECT accounts FROM mt_sync_run WHERE result='OK' ORDER BY id DESC LIMIT 1", Integer.class);
     Integer last = lastOk.isEmpty() ? null : lastOk.get(0);
-    String why = anomaly(all.size(), accounts.size(), last, known.size(), missing.size());
+    String why = anomaly(all.size(), accounts.size(), last, active.size(), missing.size());
     if (why != null) {
       throw new AccountCountAnomaly("账号数异常：" + why + "；这一轮作废，crm 里的数据没改。crm 有、MT5 没有的 " + missing.size() + " 个：" + listLogins(missing),
-          missing, accounts.size(), last, known.size());
+          missing, accounts.size(), last, active.size());
     }
     // 个别账号消失（没到阈值）：照常同步其余账号；消失的标成取不到、新消失的每个出一条高级提醒
-    for (Long l : markMissing(missing, now)) goneAlert(l);
+    // #226 审查 🟡2：这一轮新标上的合成一条提醒（一封信），不再每个账号一封
+    List<Long> fresh = markMissing(missing, now);
+    if (!fresh.isEmpty()) goneAlert(fresh, now);
     // 待对账的不明账号每个只留一条还没处理的 RECON 记录（🟡8：以前每轮都插一条）
     java.util.Set<Long> reconOpen = new java.util.HashSet<>(
         jdbc.queryForList("SELECT DISTINCT login FROM mt_change WHERE source='RECON' AND status='NEW'", Long.class));

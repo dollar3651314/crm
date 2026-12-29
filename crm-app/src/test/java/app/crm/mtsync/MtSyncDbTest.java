@@ -371,7 +371,7 @@ class MtSyncDbTest {
   }
 
   private void clearGuardMails() {
-    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND (subject LIKE '%MT5 同步账号数异常%' OR subject LIKE '%MT5 里找不到账号%')");
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND (subject LIKE '%MT5 同步账号数异常%' OR subject LIKE '%MT5 里找不到%')");
   }
 
   private long guardMails(String like) {
@@ -446,7 +446,7 @@ class MtSyncDbTest {
       dir.accounts.removeIf(a -> a.login() == logins.get(3));
       dir.accounts.add(acc(logins.get(4), "real\\standard", 100, "104.00"));
       assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
-      assertThat(jdbc.queryForList("SELECT title_zh FROM mt_alert WHERE category = 'MT5_GONE'", String.class)).containsExactly("MT5 里找不到账号 " + logins.get(3));
+      assertThat(jdbc.queryForList("SELECT title_zh FROM mt_alert WHERE category = 'MT5_GONE'", String.class)).containsExactly("MT5 里找不到 1 个账号：" + logins.get(3));
     } finally {
       clearGuardMails();
     }
@@ -469,19 +469,46 @@ class MtSyncDbTest {
       assertThat(jdbc.queryForList("SELECT login FROM mt_account WHERE missing_since IS NOT NULL", Long.class)).containsExactly(gone);
       assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=?", BigDecimal.class, gone)).as("快照留着（不删）").isEqualByComparingTo("105.00");
       assertThat(jdbc.queryForList("SELECT CONCAT(level, ' ', category, ' ', status, ' ', title_zh) FROM mt_alert", String.class))
-          .containsExactly("HIGH MT5_GONE OPEN MT5 里找不到账号 " + gone);
-      assertThat(guardMails("MT5 里找不到账号 " + gone)).isEqualTo(1);
+          .containsExactly("HIGH MT5_GONE OPEN MT5 里找不到 1 个账号：" + gone);
+      assertThat(guardMails("MT5 里找不到 1 个账号：" + gone)).isEqualTo(1);
       LocalDateTime since = jdbc.queryForObject("SELECT missing_since FROM mt_account WHERE login=?", LocalDateTime.class, gone);
 
       assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
       assertThat(count("SELECT COUNT(*) FROM mt_alert")).as("同一个账号待处理时只一条").isEqualTo(1);
-      assertThat(guardMails("MT5 里找不到账号 " + gone)).isEqualTo(1);
+      assertThat(guardMails("MT5 里找不到 1 个账号：" + gone)).isEqualTo(1);
       assertThat(jdbc.queryForObject("SELECT missing_since FROM mt_account WHERE login=?", LocalDateTime.class, gone)).as("起始时刻不变").isEqualTo(since);
 
       dir.accounts.add(acc(gone, "real\\standard", 100, "333.00"));
       assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
       assertThat(count("SELECT COUNT(*) FROM mt_account WHERE missing_since IS NOT NULL")).as("再出现就清掉").isZero();
       assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=?", BigDecimal.class, gone)).isEqualByComparingTo("333.00");
+    } finally {
+      clearGuardMails();
+    }
+  }
+
+  @Test
+  @DisplayName("#226 审查 🟡2、🟡3：同一轮消失 2 个 → 合成一条高级提醒、一封信（列出两个登录号）；MT5 侧禁用（DISABLED）的账号 MT5 没给不算消失、不标取不到")
+  void goneInOneRoundIsOneAlertAndDisabledIgnored() {
+    clearGuardMails();
+    try {
+      List<Long> logins = seedAccounts(8);
+      long disabled = logins.get(7);
+      jdbc.update("UPDATE mt_account SET status = 'DISABLED' WHERE login = ?", disabled);
+      dir.accounts.removeIf(a -> a.login() == logins.get(5) || a.login() == logins.get(6) || a.login() == disabled);
+      assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+      assertThat(jdbc.queryForList("SELECT login FROM mt_account WHERE missing_since IS NOT NULL ORDER BY login", Long.class))
+          .as("禁用的不标").containsExactly(logins.get(5), logins.get(6));
+      assertThat(jdbc.queryForList("SELECT title_zh FROM mt_alert WHERE category = 'MT5_GONE'", String.class))
+          .containsExactly("MT5 里找不到 2 个账号：" + logins.get(5) + "、" + logins.get(6));
+      assertThat(guardMails("MT5 里找不到 2 个账号")).as("一封信").isEqualTo(1);
+      assertThat(guardMails("MT5 里找不到")).isEqualTo(1);
+
+      // crm 里剩下的全是禁用的、MT5 一个没给：crm 的（ACTIVE）账号数是 0，不算"拉到 0 个"异常
+      jdbc.update("UPDATE mt_account SET status = 'DISABLED'");
+      dir.accounts.clear();
+      assertThat(sync.sync("SCHEDULE").result()).as("只剩禁用账号时空列表不作废").isEqualTo("OK");
+      assertThat(count("SELECT COUNT(*) FROM mt_alert WHERE category = 'SYNC_COUNT'")).isZero();
     } finally {
       clearGuardMails();
     }
