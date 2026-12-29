@@ -896,7 +896,10 @@ cmd_update() {
   # 上限 CRM_DB_WAIT_S（默认 300 秒）：mysql 自己的健康检查 5 秒 × 30 次 = 150 秒连续失败才判 unhealthy、redis 5 × 20 = 100 秒，
   # 300 秒是 mysql 那个判断的两倍，留给慢机器的首次初始化；再长说明库本身有问题，按实话告警，不往下起 crm-app
   local db_wait="${CRM_DB_WAIT_S:-300}" t0=$SECONDS
-  if ! "${dc[@]}" up -d --no-recreate --wait --wait-timeout "$db_wait" mysql redis; then
+  # 变异（不合并，只用来证明主流程 ③ 的新断言会红）：装好的 /opt/crm（主流程里定时器的 crm update）时去掉 ① 的 --wait；
+  # 单元测试的 CRM_HOME 是临时目录，照旧走 ①（CI runner 自己也有 INVOCATION_ID，不能拿它判断），所以 deploy/crm.test.mjs 不红、主流程那一步能跑到
+  if [ "$CRM_HOME" = /opt/crm ]; then mut=("${dc[@]}" up -d --no-recreate mysql redis); else mut=("${dc[@]}" up -d --no-recreate --wait --wait-timeout "$db_wait" mysql redis); fi
+  if ! "${mut[@]}"; then
     alert_mail health "$(wait_fail_text "数据库 / Redis（mysql、redis）的" "$((SECONDS - t0))" "$db_wait")；没往下换 crm-app（看 docker compose -p crm ps 和 logs mysql）"
     return 3
   fi
