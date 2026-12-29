@@ -1082,7 +1082,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   /** KH-06（看银行和钱包地址，31 §2）：详情有 KH-06 才给完整地址，没有按 LB-11 只留前 6 后 4 */
   static final String ADDRESS_PERM = "KH-06";
 
-  static String addressFor(AdminContext ctx, String address) {
+  public static String addressFor(AdminContext ctx, String address) {
     if (address == null || ctx.has(ADDRESS_PERM)) return address;
     return listAddress(address);
   }

@@ -246,4 +246,28 @@ class AdminFundLedgerTest extends ApprovalTestSupport {
     assertThat(deniedDetail.getContentAsString()).doesNotContain(txNo(s.dep()));
     assertThat(denials(cs)).isEqualTo(csBefore + 2);
   }
+
+  @Test
+  @DisplayName("crm-funds-list-review#1 🔴1 KH-06：全部流水详情的出金地址和出金详情同口径——自建角色只给 ZJ-01、没有 KH-06，整份详情里找不到完整地址、只有前 6 后 4；"
+      + "财务（有 KH-06）看完整地址；列表不回地址")
+  void 出金地址按KH06打码() throws Exception {
+    Who zj = inRole("ALL", List.of("ZJ-01"));
+    Who fn = who("fn", "财务A" + tag);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM role_permission rp JOIN staff s ON s.role_id = rp.role_id WHERE s.id = ? AND rp.perm_code = 'KH-06'",
+        Long.class, zj.id())).as("自建角色确实没有 KH-06").isZero();
+    String addr = "TXYZledger" + tag + "abcdefghijklmnop";
+    long c = customer(null, "地址客户" + tag);
+    long wd = tx(c, "WITHDRAW", "DONE", "12.00", 1, "to_chain, to_address", "TRC20", addr);
+    String masked = addr.substring(0, 6) + "…" + addr.substring(addr.length() - 4);
+
+    MockHttpServletResponse d = raw("/api/admin/funds/ledger/" + wd, zj);
+    assertThat(d.getStatus()).isEqualTo(200);
+    assertThat(d.getContentAsString()).as("没有 KH-06：整份详情里没有完整地址").doesNotContain(addr);
+    assertThat(JSON.readTree(d.getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).get("address").asString()).isEqualTo(masked);
+
+    assertThat(getOk("/api/admin/funds/ledger/" + wd, fn).get("address").asString()).as("有 KH-06 看完整地址").isEqualTo(addr);
+    MockHttpServletResponse list = raw("/api/admin/funds/ledger?span=30d&q=" + txNo(wd), zj);
+    assertThat(list.getStatus()).isEqualTo(200);
+    assertThat(list.getContentAsString()).as("列表本来就不回地址").doesNotContain(addr).contains(txNo(wd));
+  }
 }

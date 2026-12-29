@@ -1,6 +1,7 @@
 package app.crm.funds.ledger;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.funds.withdraw.WithdrawalPayoutService;
 import app.crm.common.web.DataScope;
 import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
@@ -199,7 +200,7 @@ public class FundLedgerService {
           m.put("adjDirection", rs.getString("adj_direction"));
           m.put("actualAmount", money(rs.getBigDecimal("actual_amount")));
           m.put("debtAmount", money(rs.getBigDecimal("debt_amount")));
-          m.put("address", rs.getString("to_address"));
+          m.put("address", WithdrawalPayoutService.addressFor(ctx, rs.getString("to_address")));
           m.put("source", rs.getString("source"));
           m.put("parentId", rs.getObject("parent_tx_id", Long.class));
           m.put("updatedAt", rs.getObject("updated_at", LocalDateTime.class));
