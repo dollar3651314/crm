@@ -18,6 +18,10 @@ import org.springframework.stereotype.Component;
 class ReconDiffRepo implements ReconDiffs {
   private static final Set<String> PARTIES = Set.of(PARTY_TOPUP, PARTY_MT5);
 
+  /** 这位客户某类、某个单号还没处理完的差异（加锁）：钉死 idx_recon_diff_customer（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
+  static final String OPEN_DIFF_LOCKED_SQL = "SELECT d.id FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type=? AND d.ref_no=?"
+      + " AND d.status<>? ORDER BY d.id FOR SHARE OF d";
+
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final ApplicationEventPublisher events;
@@ -161,8 +165,7 @@ class ReconDiffRepo implements ReconDiffs {
 
   @Override
   public Long openDiffLocked(long customerId, String type, String refNo) {
-    var ids = jdbc.queryForList("SELECT d.id FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.ref_no=? AND d.status<>? ORDER BY d.id FOR SHARE OF d",
-        Long.class, customerId, type, refNo, DONE);
+    var ids = jdbc.queryForList(OPEN_DIFF_LOCKED_SQL, Long.class, customerId, type, refNo, DONE);
     return ids.isEmpty() ? null : ids.get(0);
   }
 

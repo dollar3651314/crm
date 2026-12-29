@@ -67,7 +67,7 @@ class SimMailboxTest extends ApprovalTestSupport {
 
   /** 非超管、但有全部权限点的角色 */
   String allPermsRole() {
-    String code = "simmail_all_" + (++seq) + "_" + (System.nanoTime() % 100000);
+    String code = "simmail_all_" + (++seq) + "_" + app.crm.testsupport.TestNames.suffix();
     jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?, 'ALL', 0, 'ACTIVE', UTC_TIMESTAMP(3))", code, code);
     jdbc.update("INSERT INTO role_permission (role_id, perm_code) SELECT ?, code FROM permission", roleId(code));
     return code;
