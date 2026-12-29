@@ -67,7 +67,7 @@ public enum TemplateKey {
   ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
       List.of("operator", "action", "category", "email"), List.of()),
   // crm-proto-gap#1 第 4 项 #225 审查 🟡1：后台"系统参数"里钱和风控相关的三项（N13 单笔大额门槛、当天累计每档、不接受的国家）被改，
-  // 像"提醒收件人被改"一样发安全提醒：SECURITY_ALERT_EMAILS + 全部在职超管（{@link TemplateMailer#alertAlso}）；只读，V66 种子
+  // 像"提醒收件人被改"一样发安全提醒：SECURITY_ALERT_EMAILS + 全部在职超管（{@link TemplateMailer#alertAlso}）；只读，V67 种子
   PARAM_CHANGED("PARAM_CHANGED", Audience.SECURITY, "安全提醒：系统参数被改", "Security alert: system parameter changed",
       List.of("operator", "param", "before", "after", "reason"), List.of()),
   // B147（说明书 32 的 E-40"时钟偏差异常、暂停算佣 → 提醒邮箱：高级，立即发"；技术方案 10.5 末段）：发给"设置 › 提醒邮箱"里"MT5 异常"那一类（{@link TemplateMailer#alertList}）。
