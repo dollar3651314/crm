@@ -11,6 +11,8 @@ import org.springframework.stereotype.Component;
  * {@code connected} 能反映 MT5 真实连没连上——crm-app 据此在门户显示"开户暂停中"（R-03-03、AC-03-06，第 2 批开户缺口）。
  * 以前不可用时跳过探活，没有业务调用就一直是"断开"。
  *
+ * <p>MT5 重启后的恢复不靠探活：业务调用第一次遇到连接层出错就当场作废会话和连接、下一次重新连接握手（{@link Mt5Client}）。
+ *
  * <p>探活本身走限速、算同步类，不抢资金类的名额。日志只记成功/失败和命令名。
  */
 @Component
@@ -26,7 +28,8 @@ public class SessionProbe {
   public void probe() {
     Mt5Client.Result r = client.execute("test/access", java.util.Map.of());
     if (r.outcome() != Outcomes.Outcome.DONE) {
-      // 探不通就标成断开（连接层出错时 execute 不改会话状态），/internal/status 回 connected=false，下一次探活或调用重新握手
+      // 探不通就标成断开，/internal/status 回 connected=false，下一次探活或调用重新握手。连接层出错时 execute 自己已经作废会话和连接
+      // （crm-gateway-reconnect#1），这里管的是读超时、HTTP 非 200 这类 execute 不作废会话的情况
       client.markLost();
       log.warn("MT5 会话探活失败：{} {}", r.outcome(), r.retcode());
     }
