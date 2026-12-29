@@ -638,6 +638,15 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(jdbc.update("DELETE FROM fund_tx WHERE tx_no IN (?, ?, ?)", "DEP-261218-" + recSeq, "ADJ-261218-" + recSeq, "MTA-261218-" + recSeq))
         .as("资金记录造的三张单扫完删掉").isEqualTo(3);
 
+    // crm-proto-gap#1 第 2 项 门户消息：列表（前面入金、出金、IB 等已经给这几位写过站内信）、未读数、标已读；回应不带 id、事件码、客户号
+    call("GET /api/portal/notices", ib, getAs("/api/portal/notices", sessionIb)).andExpect(status().isOk()).andExpect(jsonPath("$.items").isArray())
+        .andExpect(jsonPath("$.items[0].id").doesNotExist()).andExpect(jsonPath("$.items[0].event").doesNotExist());
+    err("GET /api/portal/notices", null, getAs("/api/portal/notices")).andExpect(status().isUnauthorized());
+    call("GET /api/portal/notices/unread", ib, getAs("/api/portal/notices/unread", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/notices/unread", null, getAs("/api/portal/notices/unread")).andExpect(status().isUnauthorized());
+    call("POST /api/portal/notices/read", ib, postJson("/api/portal/notices/read", Map.of(), sessionIb)).andExpect(status().isOk());
+    err("POST /api/portal/notices/read", ib, postJson("/api/portal/notices/read", Map.of("upTo", "x"), sessionIb)).andExpect(status().isBadRequest());
+
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
     assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();

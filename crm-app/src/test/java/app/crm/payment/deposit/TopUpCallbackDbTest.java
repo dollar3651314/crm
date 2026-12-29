@@ -132,6 +132,14 @@ class TopUpCallbackDbTest {
         .isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId()))
         .isEqualTo("ACCEPTED");
+    // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"——站内信一条、邮件一封（中英两段，写实付金额两位小数，固定结尾），不带客户号、地址
+    String email = jdbc.queryForObject("SELECT email FROM customer WHERE id=?", String.class, c);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", Integer.class, c)).isEqualTo(1);
+    Map<String, Object> mail = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE to_addr=? AND kind='CUST_DEPOSIT_RECEIVED'", email);
+    assertThat((String) mail.get("subject")).contains("10.12 USD");
+    assertThat((String) mail.get("body")).contains("你的入金 10.12 USD 已到账").contains("Your deposit of 10.12 USD has been credited")
+        .contains("这不是你本人的操作？请马上联系客服。").doesNotContain("10.12345678").doesNotContain(address(c, "TRC20"))
+        .doesNotContain(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c));
   }
 
   @Test
@@ -165,6 +173,9 @@ class TopUpCallbackDbTest {
     callback.handle(resigned.body(), resigned.headers());
     callback.handle(at290.body(), at290.headers());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).as("重放只入一次").isEqualTo(1);
+    // crm-proto-gap#1 E-11 邮件：重复投递、重签名、重放都只发一封（邮件跟着入账走，去重分支不发）
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr=(SELECT email FROM customer WHERE id=?) AND kind='CUST_DEPOSIT_RECEIVED'",
+        Integer.class, c)).as("重复投递只发一封入金邮件").isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c)).isEqualByComparingTo("10.00");
   }
 

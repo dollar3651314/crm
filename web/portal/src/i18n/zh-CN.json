@@ -22,7 +22,8 @@
     "commission": "佣金",
     "invite": "推广链接",
     "ibClients": "名下客户",
-    "ibRates": "我每手拿多少"
+    "ibRates": "我每手拿多少",
+    "messages": "消息"
   },
   "commission": {
     "title": "佣金",
@@ -163,7 +164,8 @@
     "password": "密码",
     "submit": "登录",
     "forgot": "忘记密码？",
-    "noAccount": "还没有账户？<a>注册</a>"
+    "noAccount": "还没有账户？<a>注册</a>",
+    "pwdChanged": "密码已修改，所有设备都已退出，请用新密码登录"
   },
   "forgot": {
     "title": "找回密码",
@@ -328,7 +330,8 @@
     "themeSystem": "跟系统",
     "themeLight": "浅色",
     "themeDark": "深色",
-    "logout": "退出登录"
+    "logout": "退出登录",
+    "security": "安全"
   },
   "acc": {
     "title": "MT5 交易账号",
@@ -682,5 +685,26 @@
     "transferHint": "钱包和 MT5 之间转",
     "withdrawHint": "提到链上地址",
     "recordsHint": "入金、出金、划转、调整"
+  },
+  "msg": {
+    "title": "消息",
+    "empty": "没有消息",
+    "emptyHint": "认证结果、入金到账、出金结果都会发到这里和邮箱。",
+    "new": "新",
+    "foot": "邮件发不出去时，站内信照常送达。",
+    "bellUnread": "消息（{{n}} 条未读）",
+    "homeUnread": "你有 {{n}} 条未读消息",
+    "goRead": "去看消息"
+  },
+  "pwd": {
+    "title": "改登录密码",
+    "rowHint": "改完所有设备（包括这台）都会退出",
+    "change": "修改",
+    "note": "验证码会发到你的邮箱 {{email}}。改好后所有设备都会退出，需要用新密码重新登录。",
+    "sent": "验证码已发出，{{expireMinutes}} 分钟内有效",
+    "confirm": "再输一遍新密码",
+    "mismatch": "两次输入的新密码不一样",
+    "codeEmpty": "请输入验证码",
+    "submit": "确认修改"
   }
 }
