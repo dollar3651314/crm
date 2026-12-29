@@ -4,6 +4,8 @@ import app.crm.common.time.ClockConfig;
 import app.crm.recon.api.ReconDiffs;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.springframework.context.ApplicationEventPublisher;
@@ -70,6 +72,32 @@ class ReconDiffRepo implements ReconDiffs {
         d.serverDay(), d.party(), d.type(), d.refNo(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
         clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId(), now);
     return n == 1;
+  }
+
+  @Override
+  public String recordContentConflict(NewDiff d) {
+    Objects.requireNonNull(d, "diff");
+    if (d.refNo() == null || !d.refNo().matches("[0-9]{1,20}")) throw new IllegalArgumentException("关联号给 deal 号（数字）");
+    String like = d.refNo() + "#%";
+    List<Map<String, Object>> last = jdbc.queryForList("SELECT ref_no, detail FROM recon_diff WHERE server_day = ? AND party = ? AND diff_type = ?"
+        + " AND (ref_no = ? OR ref_no LIKE ?) ORDER BY id DESC LIMIT 1", d.serverDay(), d.party(), d.type(), d.refNo(), like);
+    if (!last.isEmpty() && Objects.equals(last.get(0).get("detail"), clip(d.detail(), 500))) {
+      recordWithoutCustomer(withRef(d, (String) last.get(0).get("ref_no")));
+      return null;
+    }
+    String ref = last.isEmpty() ? d.refNo() : d.refNo() + "#" + (copyNo((String) last.get(0).get("ref_no")) + 1);
+    return recordWithoutCustomer(withRef(d, ref)) ? ref : null;
+  }
+
+  /** deal号 → 1，deal号#n → n */
+  private static int copyNo(String ref) {
+    int i = ref.indexOf('#');
+    return i < 0 ? 1 : Integer.parseInt(ref.substring(i + 1));
+  }
+
+  private static NewDiff withRef(NewDiff d, String ref) {
+    return new NewDiff(d.serverDay(), d.party(), d.type(), ref, d.customerId(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(), d.detail(),
+        d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId());
   }
 
   @Override
