@@ -411,7 +411,7 @@
   {"id": "AC-36-01", "batch": 2, "priority": "P0", "realEnv": false, "tests": ["web/admin/src/pages/kyc/KycReview.test.tsx", "e2e/tests/approvals-kyc.spec.ts", "web/admin/src/pages/CustomerPage.test.tsx", "crm-app/src/test/java/app/crm/admin/auth/AdminKycTest.java"]},
   {"id": "AC-36-02", "batch": 3, "priority": "P0", "realEnv": false, "tests": []},
   {"id": "AC-36-03", "batch": 5, "priority": "P0", "realEnv": false, "tests": ["crm-app/src/test/java/app/crm/rebate/contract/IbApplyMainPathTest.java", "crm-app/src/test/java/app/crm/customer/api/MaskedNameTest.java", "web/portal/src/pages/IbPortalPages.test.tsx"]},
-  {"id": "AC-36-04", "batch": 2, "priority": "P0", "realEnv": false, "tests": []},
+  {"id": "AC-36-04", "batch": 2, "priority": "P0", "realEnv": false, "tests": ["crm-app/src/test/java/app/crm/portal/PortalChangePasswordTest.java", "e2e/tests/portal-password.spec.ts"], "partial": "crm-proto-gap#1：客户改密码的审计只写\"已改\"、整条审计里没有新旧密码（PortalChangePasswordTest、e2e portal-password）；客服改证件号那条审计、应用日志里搜不到证件号和新密码没有用例，进《项目索引》第 9 节 crm-proto-gap#1 第 1 项第 4 条"},
   {"id": "AC-36-05", "batch": 2, "priority": "P0", "realEnv": false, "tests": ["crm-app/src/test/java/app/crm/admin/auth/AdminKycTest.java"]},
   {"id": "AC-36-06", "batch": 4, "priority": "P1", "realEnv": false, "tests": ["crm-app/src/test/java/app/crm/funds/contract/WithdrawalB4DbTest.java"]},
   {"id": "AC-36-07", "batch": 2, "priority": "P1", "realEnv": false, "tests": ["crm-app/src/test/java/app/crm/admin/auth/AdminKycTest.java", "web/admin/src/pages/kyc/KycReview.test.tsx"]},

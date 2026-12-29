@@ -37,6 +37,8 @@ public class Mt5Sim {
   private long nextLogin;
   private long nextDeal;
   private long nextOrder;
+  /** 改过几次（SimStore 看它变了才落盘；只增不减，reset 也算一次） */
+  private long mod;
 
   public Mt5Sim(SimProperties props, ServerClock clock, EventHub events) {
     this.props = props;
@@ -47,6 +49,7 @@ public class Mt5Sim {
   }
 
   public synchronized void reset() {
+    mod++;
     users.clear();
     positions.clear();
     deals.clear();
@@ -61,6 +64,119 @@ public class Mt5Sim {
     nextOrder = 1;
   }
 
+  // ---------- 落盘（crm-demo-env#5，SimStore） ----------
+
+  /** 落盘的整份状态（晚 N 秒才推的事件不存：重启后按"never"处理，调用方靠轮询补） */
+  record State(List<Model.User> users, List<Model.Position> positions, List<Model.Deal> deals, Map<String, Double> lastPrice, long nextLogin,
+      long nextDeal, long nextOrder, String maskMode, String batchPaging, String delayedEvents, List<Catalog.Symbol> symbols, List<Catalog.Group> groups) {}
+
+  synchronized long mod() {
+    return mod;
+  }
+
+  /** 在锁里把状态交给 writer 写（写盘也在锁里，写的时候没人能改；对象不拷贝，十万笔成交也不翻倍占内存） */
+  synchronized <E extends Exception> long writeState(StateWriter<E> writer) throws E {
+    writer.write(new State(new ArrayList<>(users.values()), new ArrayList<>(positions.values()), deals, lastPrice, nextLogin, nextDeal, nextOrder, maskMode,
+        batchPaging, delayedEvents, new ArrayList<>(catalog.symbols.values()), new ArrayList<>(catalog.groups.values())));
+    return mod;
+  }
+
+  interface StateWriter<E extends Exception> {
+    void write(State s) throws E;
+  }
+
+  /** 启动时从盘上恢复（整份替换；缺项按坏文件处理，由调用方报错，不静默清空） */
+  synchronized void restore(State s) {
+    if (s.users() == null || s.positions() == null || s.deals() == null || s.lastPrice() == null || s.symbols() == null || s.groups() == null) {
+      throw new IllegalStateException("缺少 users / positions / deals / lastPrice / symbols / groups");
+    }
+    users.clear();
+    positions.clear();
+    deals.clear();
+    lastPrice.clear();
+    catalog.symbols.clear();
+    catalog.groups.clear();
+    pendingEvents.clear();
+    for (Model.User u : s.users()) users.put(u.login, u);
+    for (Model.Position p : s.positions()) positions.put(p.position, p);
+    deals.addAll(s.deals());
+    lastPrice.putAll(s.lastPrice());
+    for (Catalog.Symbol x : s.symbols()) catalog.symbols.put(x.name, x);
+    for (Catalog.Group g : s.groups()) catalog.groups.put(g.name, g);
+    nextLogin = s.nextLogin();
+    nextDeal = s.nextDeal();
+    nextOrder = s.nextOrder();
+    maskMode = s.maskMode() == null ? "current" : s.maskMode();
+    batchPaging = s.batchPaging() == null ? "time_only" : s.batchPaging();
+    delayedEvents = s.delayedEvents() == null ? "never" : s.delayedEvents();
+  }
+
+  /** crm 镜像里的一个账号（crm sim-restore 用） */
+  public record AccountSpec(long login, String group, int leverage, double balance, double credit, String name) {}
+
+  /**
+   * {@code crm sim-restore}（crm-demo-env#5）：按 crm 的镜像把模拟器里没有的账号补回来（登录号、组、杠杆、余额、信用、名字）；
+   * 已经在模拟器里的一个不动。组不在模拟器里就先建上。密码随机（谁都不知道，客户在门户"改 MT5 密码"重设），不补成交和持仓（丢了就是丢了），
+   * 余额直接写、不造入金成交（不然 crm 对账会多出一笔不认识的余额成交）。回 {added: [...], skipped: [...]}
+   */
+  public synchronized Map<String, Object> restoreAccounts(List<AccountSpec> specs) {
+    return restoreAccounts(specs, 0);
+  }
+
+  /**
+   * 同上，再把成交号、单号（持仓号 = 开仓单号）抬到 crm 见过的最大号之上（crm-demo-env-review#4 🔴1）：模拟器丢了数据从 1 重新数，
+   * 新成交会和 crm deal_copy 里已有的号撞上，crm 按"已入过"静默跳过、不算佣。floor = crm 见过的最大成交号 / 持仓号 / 资金单 deal 号；只抬不降，0 = 不动。
+   * 回 {added, skipped, nextDeal, nextOrder}
+   */
+  public synchronized Map<String, Object> restoreAccounts(List<AccountSpec> specs, long floor) {
+    if (floor < 0) throw new Mt5Error(Mt5Error.PARAMS, "dealFloor 不能是负数");
+    for (AccountSpec a : specs) {
+      if (a.login() <= 0 || a.group() == null || a.group().isBlank() || a.leverage() < 1 || a.leverage() > 1000 || !Double.isFinite(a.balance())
+          || !Double.isFinite(a.credit())) {
+        throw new Mt5Error(Mt5Error.PARAMS, "账号 " + a.login() + " 的组 / 杠杆 / 余额不对");
+      }
+    }
+    mod++;
+    List<Long> added = new ArrayList<>();
+    List<Long> skipped = new ArrayList<>();
+    for (AccountSpec a : specs) {
+      if (users.containsKey(a.login())) {
+        skipped.add(a.login());
+        continue;
+      }
+      if (!catalog.groups.containsKey(a.group())) catalog.addGroup(a.group(), null);
+      Model.User u = new Model.User();
+      u.login = a.login();
+      u.group = a.group();
+      u.leverage = a.leverage();
+      u.name = a.name() == null ? "" : a.name();
+      u.comment = "restored";
+      String pw = java.util.UUID.randomUUID() + "Aa1";
+      u.passMainHash = hash(pw);
+      u.passInvestorHash = hash(pw + "i");
+      u.balance = round2(a.balance());
+      u.credit = round2(a.credit());
+      u.registration = clock.nowServerSeconds();
+      users.put(u.login, u);
+      if (u.login >= nextLogin) nextLogin = u.login + 1;
+      added.add(u.login);
+    }
+    while (users.containsKey(nextLogin)) nextLogin++;
+    if (floor >= nextDeal) nextDeal = floor + 1;
+    if (floor >= nextOrder) nextOrder = floor + 1;
+    return Map.of("added", added, "skipped", skipped, "nextDeal", nextDeal, "nextOrder", nextOrder);
+  }
+
+  /** 成交号、单号是不是落在 crm 见过的号里（下一笔会撞号）：floor 见上；0 = 不比 */
+  public synchronized boolean countersBehind(long floor) {
+    return floor > 0 && (nextDeal <= floor || nextOrder <= floor);
+  }
+
+  /** 这些登录号里模拟器没有的（灌数前的前置检查用） */
+  public synchronized List<Long> missingLogins(java.util.Collection<Long> logins) {
+    return logins.stream().filter(l -> !users.containsKey(l)).toList();
+  }
+
   // ---------- 账号 ----------
 
   public synchronized Map<String, Object> userAdd(Long login, String group, Integer leverage, String name, String email,
@@ -71,6 +187,7 @@ public class Mt5Sim {
   /** 开户：login 不写或写 0 由模拟器分配，写了就用指定的（已存在回 3004）；comment 是账号备注。 */
   public synchronized Map<String, Object> userAdd(Long login, String group, Integer leverage, String name, String email,
       String passMain, String passInvestor, String comment) {
+    mod++;
     requireGroup(group);
     if (leverage == null || leverage < 1 || leverage > 1000) throw new Mt5Error(Mt5Error.PARAMS, "杠杆要在 1～1000");
     checkPassword(passMain);
@@ -103,6 +220,7 @@ public class Mt5Sim {
 
   public synchronized Map<String, Object> userUpdate(long login, String group, Integer leverage, String name, String comment,
       String source) {
+    mod++;
     Model.User u = user(login);
     if (comment != null) u.comment = checkComment(comment);
     if (group != null) {
@@ -121,6 +239,7 @@ public class Mt5Sim {
   }
 
   public synchronized void changePassword(long login, String type, String password) {
+    mod++;
     Model.User u = user(login);
     checkPassword(password);
     switch (type == null ? "main" : type) {
@@ -173,6 +292,7 @@ public class Mt5Sim {
   /** 余额操作；visibleAfterSeconds > 0 时钱先入账、成交晚 N 秒才出现在查询结果里（模拟延迟成交、对账靠轮询补）。 */
   public synchronized Map<String, Object> balance(long login, int type, double amount, String comment, boolean checkMargin,
       String source, Long visibleAfterSeconds) {
+    mod++;
     Model.User u = user(login);
     if (type != Model.DEAL_BALANCE && type != Model.DEAL_CREDIT) throw new Mt5Error(Mt5Error.PARAMS, "type 只支持 2（余额）和 3（赠金）");
     if (amount == 0 || !Double.isFinite(amount)) throw new Mt5Error(Mt5Error.PARAMS, "金额要是非 0 的有限数");
@@ -206,6 +326,7 @@ public class Mt5Sim {
   // ---------- 交易（客户在 MT5 终端下单，模拟器用 /sim/trade 代替） ----------
 
   public synchronized Map<String, Object> open(long login, String symbol, String side, double lots, double price) {
+    mod++;
     Model.User u = user(login);
     double contract = contract(symbol);
     if (!(lots > 0 && price > 0) || !Double.isFinite(lots) || !Double.isFinite(price)) throw new Mt5Error(Mt5Error.PARAMS, "手数和价格要是大于 0 的有限数");
@@ -256,12 +377,55 @@ public class Mt5Sim {
     return n;
   }
 
+  /** 演示成交的默认价格（这个品种还没人交易过、模拟器里没有最新价时用；和灌演示数据的开仓价同一档） */
+  static final Map<String, Double> DEMO_PRICES = Map.of("EURUSD", 1.08500, "XAUUSD", 2350.00);
+
+  /**
+   * {@code crm demo-trade}（crm-demo-env#4）：给一个账号造 1 笔已平仓（买 lots 手、按 profit 算平仓价，盈亏进余额）+ 1 笔持仓（买 holdLots 手，0 = 不留持仓）。
+   * 先把能拒的都拒了再动手（账号不在模拟器、品种不对、没有价格、亏损超过余额、保证金不够），拒了不留任何成交；同一把锁里做完，中间不会插进别的成交。
+   * 每执行一次就多 1 笔平仓成交（deal 号递增），crm 按 deal 号去重、一笔只算一次佣金。
+   */
+  public synchronized Map<String, Object> demoTrade(long login, String symbol, double lots, double profit, double holdLots) {
+    if (!users.containsKey(login)) throw new Mt5Error(Mt5Error.NOT_FOUND, "模拟器里没有 MT5 账号 " + login + "（模拟器重启过会清空，见《运维/测试服演示环境》）");
+    if (!catalog.symbols.containsKey(symbol)) throw new Mt5Error(Mt5Error.PARAMS, "模拟器里没有品种 " + symbol);
+    if (!(lots > 0) || !Double.isFinite(lots) || !(holdLots >= 0) || !Double.isFinite(holdLots) || !Double.isFinite(profit)) {
+      throw new Mt5Error(Mt5Error.PARAMS, "手数要大于 0、持仓手数不能是负数、盈亏要是数");
+    }
+    Double last = lastPrice.containsKey(symbol) ? lastPrice.get(symbol) : DEMO_PRICES.get(symbol);
+    if (last == null) throw new Mt5Error(Mt5Error.PARAMS, "品种 " + symbol + " 在模拟器里还没有价格，用 EURUSD 或 XAUUSD");
+    double contract = contract(symbol);
+    double closePrice = last + profit / (lots * contract);
+    Model.User u = user(login);
+    if (!(closePrice > 0)) throw new Mt5Error(Mt5Error.PARAMS, "亏损太大：平仓价会小于等于 0，把亏损调小或手数调大");
+    if (u.balance + profit < 0) throw new Mt5Error(Mt5Error.NO_MONEY, "亏损 " + round2(-profit) + " 超过账户余额 " + round2(u.balance));
+    double free = ((Number) account(login).get("MarginFree")).doubleValue();
+    if (marginOf(symbol, lots, last, u.leverage) > free + 1e-9) throw new Mt5Error(Mt5Error.NO_MONEY, "保证金不够开 " + lots + " 手（可用保证金 " + round2(free) + "），先入金或把手数调小");
+    if (holdLots > 0 && marginOf(symbol, holdLots, closePrice, u.leverage) > free + profit + 1e-9) {
+      throw new Mt5Error(Mt5Error.NO_MONEY, "平仓后保证金不够留 " + holdLots + " 手持仓（可用保证金约 " + round2(free + profit) + "），把持仓手数调小或设 0");
+    }
+    Map<String, Object> in = open(login, symbol, "buy", lots, last);
+    long pos = ((Number) in.get("PositionID")).longValue();
+    Map<String, Object> out = close(pos, null, closePrice);
+    Map<String, Object> r = new LinkedHashMap<>();
+    r.put("login", login);
+    r.put("symbol", symbol);
+    r.put("closed", Map.of("position", pos, "dealIn", in.get("Deal"), "dealOut", out.get("Deal"), "lots", lots, "priceOpen", last, "priceClose", closePrice,
+        "profit", out.get("Profit")));
+    if (holdLots > 0) {
+      Map<String, Object> hold = open(login, symbol, "buy", holdLots, closePrice);
+      r.put("open", Map.of("position", hold.get("PositionID"), "deal", hold.get("Deal"), "lots", holdLots, "price", closePrice));
+    }
+    r.put("balance", round2(u.balance));
+    return r;
+  }
+
   public synchronized boolean hasSymbol(String symbol) {
     return catalog.symbols.containsKey(symbol);
   }
 
   /** 平仓（lots 为空或等于持仓手数就全平，否则部分平仓）。 */
   public synchronized Map<String, Object> close(long positionId, Double lots, double price) {
+    mod++;
     Model.Position p = positions.get(positionId);
     if (p == null) throw new Mt5Error(Mt5Error.NOT_FOUND, "持仓不存在");
     double closeLots = lots == null ? p.lots : lots;
@@ -290,6 +454,7 @@ public class Mt5Sim {
   }
 
   public synchronized void setPrice(String symbol, double price) {
+    mod++;
     contract(symbol);
     if (!(price > 0) || !Double.isFinite(price)) throw new Mt5Error(Mt5Error.PARAMS, "价格要是大于 0 的有限数");
     lastPrice.put(symbol, price);
@@ -410,6 +575,7 @@ public class Mt5Sim {
   public static final int BATCH_DEALS_MAX = 1000;
 
   public synchronized void setBatchPaging(String mode) {
+    mod++;
     if (!"time_only".equals(mode) && !"offset".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 time_only 或 offset");
     batchPaging = mode;
   }
@@ -419,6 +585,7 @@ public class Mt5Sim {
   }
 
   public synchronized void setDelayedEvents(String mode) {
+    mod++;
     if (!"never".equals(mode) && !"on_visible".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 never 或 on_visible");
     delayedEvents = mode;
   }
@@ -448,23 +615,28 @@ public class Mt5Sim {
 
   public synchronized Map<String, Object> putSymbol(String name, String path, Double contractSize, Double tickValue, Integer digits,
       String currencyProfit) {
+    mod++;
     return catalog.putSymbol(name, path, contractSize, tickValue, digits, currencyProfit).toJson();
   }
 
   public synchronized void removeSymbol(String name) {
+    mod++;
     catalog.removeSymbol(name);
   }
 
   public synchronized Map<String, Object> addGroup(String name, String currency) {
+    mod++;
     return catalog.addGroup(name, currency).toJson();
   }
 
   public synchronized void removeGroup(String name) {
+    mod++;
     for (Model.User u : users.values()) if (u.group.equals(name)) throw new Mt5Error(Mt5Error.PARAMS, "组里还有账号：" + name);
     catalog.removeGroup(name);
   }
 
   public synchronized Map<String, Object> setGroupSymbol(String group, String symbol, Integer spreadDiff, Double commAgent) {
+    mod++;
     Catalog.GroupSymbol gs = catalog.groupSymbol(group, symbol, true);
     if (spreadDiff != null) gs.spreadDiff = spreadDiff;
     if (commAgent != null) gs.commAgent = commAgent;
@@ -473,6 +645,7 @@ public class Mt5Sim {
   }
 
   public synchronized void setMaskMode(String mode) {
+    mod++;
     if (!"current".equals(mode) && !"at_deal".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 current 或 at_deal");
     maskMode = mode;
   }
@@ -492,6 +665,7 @@ public class Mt5Sim {
    * 模拟"事后插入"）、Entry（IN / OUT / INOUT / OUT_BY）、晚 N 秒才查得到。只记成交，不改余额和持仓。
    */
   public synchronized Map<String, Object> insertDeal(DealSpec s) {
+    mod++;
     Model.User u = user(s.login());
     if (s.symbol() != null && !s.symbol().isEmpty()) catalog.symbol(s.symbol());
     Model.Deal d = new Model.Deal();
@@ -540,6 +714,7 @@ public class Mt5Sim {
 
   /** 事后改一笔成交（量、盈亏、备注、时间）。 */
   public synchronized Map<String, Object> editDeal(long ticket, Long volume, Double profit, String comment, Long timeServer) {
+    mod++;
     Model.Deal d = findDeal(ticket);
     if (volume != null) d.volume = volume;
     if (profit != null) d.profit = round2(profit);
@@ -556,6 +731,7 @@ public class Mt5Sim {
 
   /** 事后删一笔成交。 */
   public synchronized void deleteDeal(long ticket) {
+    mod++;
     Model.Deal d = findDeal(ticket);
     deals.remove(d);
     Map<String, Object> payload = d.toJson();
