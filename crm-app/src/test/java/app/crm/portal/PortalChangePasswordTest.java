@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
  * 已登录的客户把验证码发到自己的邮箱（{@code POST /api/portal/auth/code} purpose=reset）→ 验证码 + 新密码（{@code POST /api/portal/auth/reset-password}）。
  * 主流程：两台设备都登录着 → 在其中一台改密码 → 两个会话都失效（包括改密码的这一个）→ 旧密码登录不了、新密码能登录 → 审计一条，密码只写"已改"（AC-36-04 密码那一半）。
  * 意外：验证码错 / 新密码太弱 → 400，会话都还在、密码没变、审计不加；没登录也能走（就是找回密码），不另开口子。
+ * crm-pwd-notify#1：改成功后发一封"登录密码已修改"安全通知（中英一封），写时间（服务器时间）和 IP 大致范围（/24），不带任何链接；改失败不发。
  */
 class PortalChangePasswordTest extends PortalTestSupport {
   static app.crm.arch.LeftoverRowsGuard.Marks marks;
@@ -37,6 +38,10 @@ class PortalChangePasswordTest extends PortalTestSupport {
 
   private long audits(long customerId) {
     return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'CUSTOMER' AND actor_id = ? AND action = '改登录密码'", Long.class, customerId);
+  }
+
+  private long notices(String email) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND kind = 'CUST_PASSWORD_CHANGED'", Long.class, email);
   }
 
   private String hash(long customerId) {
@@ -71,6 +76,17 @@ class PortalChangePasswordTest extends PortalTestSupport {
     assertThat(a.get("object_id")).isEqualTo(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, id));
     assertThat((String) a.get("af")).contains("已改");
     assertThat(a.toString()).doesNotContain(NEW_PASSWORD).doesNotContain(PASSWORD).doesNotContain(code);
+
+    // crm-pwd-notify#1：邮箱收到一封"登录密码已修改"（中英同一封），有时间、IP 大致范围，结尾"不是本人操作请马上联系客服"；
+    // 不写完整 IP、不带任何链接（尤其不能有直接重置密码的链接），也没有验证码和密码
+    assertThat(notices(email)).isEqualTo(1);
+    String mail = decoded(mailsTo(email).getLast());
+    assertThat(mail).contains("你的登录密码已修改").contains("Your login password was changed")
+        .contains("198.51.100.0/24").contains("（服务器时间）").contains("(server time)")
+        .contains("这不是你本人的操作？请马上联系客服。").contains("Not you? Contact customer support immediately.")
+        .containsPattern("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}");
+    assertThat(mail).doesNotContain(PORTAL_IP).doesNotContainIgnoringCase("http").doesNotContain("reset-password").doesNotContain("<a ")
+        .doesNotContain(NEW_PASSWORD).doesNotContain(PASSWORD).doesNotContain(code);
   }
 
   @Test
@@ -97,12 +113,14 @@ class PortalChangePasswordTest extends PortalTestSupport {
     assertThat(hash(id)).as("密码太弱：密码没变").isEqualTo(before);
     assertThat(audits(id)).isZero();
     getAs("/api/portal/auth/me", other).andExpect(status().isOk());
+    assertThat(notices(email)).as("改失败不发\"密码已修改\"通知").isZero();
 
     postJson("/api/portal/auth/reset-password", Map.of("email", email, "code", code, "password", NEW_PASSWORD), here).andExpect(status().isOk());
     assertThat(audits(id)).isEqualTo(1);
     postJson("/api/portal/auth/reset-password", Map.of("email", email, "code", code, "password", "Again-pass-77"), login(email, NEW_PASSWORD))
         .andExpect(status().isBadRequest());
     assertThat(audits(id)).as("用过的验证码不能再用，审计不加").isEqualTo(1);
+    assertThat(notices(email)).as("只有改成功的那一次发了通知").isEqualTo(1);
     assertThat(login(email, NEW_PASSWORD)).as("密码还是第一次改的").isNotNull();
   }
 }

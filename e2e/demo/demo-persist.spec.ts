@@ -8,7 +8,7 @@ import { adminLogin, crm, crmStatus, customer, portalLogin } from './demo-suppor
 // 主流程：记下重启前的样子 → 重启 mt5-sim → 账号齐（crm sim-restore 说齐的）、余额 / 持仓 / 成交 / 假邮件 / TopUP 记录都和重启前一样 →
 // 后台"立即同步"拉到全部账号、不出差异、crm 里的余额不变 → 门户划转、改杠杆照常。
 
-type Account = { login: number; balance: string | number; positions: number | null };
+type Account = { login: number; balance: string | number; positions: number | null; liveAt?: string | null };
 
 const mirror = () => sql('SELECT login, balance, credit, leverage FROM mt_account ORDER BY login;');
 
@@ -44,6 +44,8 @@ test('mt5-sim 重启后数据还在：账号、余额、持仓、成交、假邮
   expect(anan0.some((a) => (a.positions ?? 0) > 0), '前一步 demo-trade 留了持仓').toBe(true);
 
   // ② 重启 mt5-sim（换版本时 crm update 也是停掉旧容器、起新容器，卷不变）
+  // 重启时刻按数据库的钟（和 crm-app 取实时数记的 liveAt 同一台机器的钟），③ 只认这之后从 MT5 取的实时数
+  const restartedAtMs = Number(sql('SELECT ROUND(UNIX_TIMESTAMP(NOW(3)) * 1000);'));
   restartService('mt5-sim');
   await expect.poll(() => crmStatus('sim-restore').status, { timeout: 90_000, intervals: [2_000] }).toBe(0);
   expect(containerState('mt5-sim').running).toBe(true);
@@ -52,10 +54,19 @@ test('mt5-sim 重启后数据还在：账号、余额、持仓、成交、假邮
   expect(crm('sim-restore')).toContain(`✓ 模拟器里账号是齐的（crm 有 ${accountsInCrm} 个 MT5 账号`);
   expect(crm('sim-mails', anan.email)).toBe(mailsBefore);
   expect(crm('topup-sim', 'status')).toBe(topupBefore);
-  // 网关和模拟器的会话随重启断了要重连、门户实时数缓存 10 秒：等一会儿再比
+  // 网关和模拟器的会话随重启断了要重连（网关每 60 秒探一次 MT5、断开时重新握手）、门户实时数缓存 10 秒：
+  // 只认重启之后才从 MT5 取到的实时数（liveAt 晚于重启时刻）——#224 的 e2e-demo 红过一次：重启前 0.1 秒取的实时数还在 10 秒缓存里，
+  // 这里一下就"相等"放行，紧接着 ④ 的同步撞上网关还没重连（group/get REFUSED → 同步 FAILED）。等到重启后的实时数取得到，网关就重连上了
   const view = (xs: Account[]) => xs.map((a) => [a.login, Number(a.balance), a.positions]);
+  // 重启前有实时数的账号（正常账号）都要有重启后的；停用的账号本来就不取实时数
+  const hadLive = new Set(anan0.filter((a) => a.liveAt).map((a) => a.login));
+  expect(hadLive.size, '重启前门户取到过 MT5 实时数').toBeGreaterThan(0);
+  const fresh = (xs: Account[]) => xs.every((a) => !hadLive.has(a.login) || (!!a.liveAt && Date.parse(`${a.liveAt}Z`) > restartedAtMs));
   await expect
-    .poll(async () => view((await (await page.request.get('/api/portal/accounts')).json()).accounts), { timeout: 60_000, intervals: [2_000] })
+    .poll(async () => {
+      const xs: Account[] = (await (await page.request.get('/api/portal/accounts')).json()).accounts;
+      return fresh(xs) ? view(xs) : 'MT5 实时数还是重启前的（或取不到）';
+    }, { timeout: 120_000, intervals: [2_000] })
     .toEqual(view(anan0));
 
   // ④ 重启后后台"立即同步"：拉到全部账号、结果 OK、不出"crm 有 MT5 没有 / MT5 有 crm 没有"的差异，crm 镜像（= 模拟器的余额、信用、杠杆）和重启前一样

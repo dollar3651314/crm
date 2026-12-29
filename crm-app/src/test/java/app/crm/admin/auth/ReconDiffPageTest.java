@@ -386,7 +386,7 @@ class ReconDiffPageTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("\"crm 没有这个账号\"核实后标已处理（Q4 A，原因必填、只记录）；没领取的、别人领取的不能认领 / 标已处理（409，不改）")
+  @DisplayName("\"crm 没有这个账号\"、（crm-deal-conflict#1）\"同一 deal 号内容不同\"核实后标已处理（Q4 A，原因必填、只记录）；没领取的、别人领取的不能认领 / 标已处理（409，不改）")
   void 没领取别人领取的不能处理() throws Exception {
     Who f1 = who("fn", "财务F1");
     Who f2 = who("fn", "财务F2");
@@ -409,6 +409,19 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     assertThat(diffStatus(unknown)).isEqualTo("PROCESSING");
     post(BASE + "/" + unknown + "/close", f1, Map.of("reason", "MT5 那边的内部测试号")).andExpect(status().isOk());
     assertThat(diffStatus(unknown)).isEqualTo("DONE");
+
+    // crm-deal-conflict#1：同一 deal 号内容不同（不涉及钱）也是核实后标已处理；列表回两边内容的说明，领取后动作里有 close、没有扣回
+    String conflictRef = ref("880099");
+    diffs.recordWithoutCustomer(new ReconDiffs.NewDiff(LocalDate.of(2026, 12, 8), ReconDiffs.PARTY_MT5, ReconDiffs.DEAL_CONFLICT, conflictRef, null, null, null,
+        null, null, "同一 deal 号内容不同（登录号）。crm 副本：登录号 1；MT5 这次给的：登录号 2", 1L, 10_000L, 10_000L));
+    long conflict = jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type = 'DEAL_CONFLICT' AND ref_no = ?", Long.class, conflictRef);
+    JsonNode cRow = list(f1, conflictRef).get("items").get(0);
+    assertThat(cRow.get("type").asString()).isEqualTo("DEAL_CONFLICT");
+    assertThat(cRow.get("detail").asString()).contains("crm 副本：登录号 1").contains("MT5 这次给的：登录号 2");
+    post(BASE + "/" + conflict + "/claim", f1).andExpect(status().isOk());
+    assertThat(list(f1, conflictRef).get("items").get(0).get("actions").toString()).contains("close").doesNotContain("clawback", "acknowledge");
+    post(BASE + "/" + conflict + "/close", f1, Map.of("reason", "MT5 重置后成交号从头数，核实不影响佣金")).andExpect(status().isOk());
+    assertThat(diffStatus(conflict)).isEqualTo("DONE");
 
     long c = customer("100.00", "0", null);
     long bal = diff(ReconDiffs.MT5_NON_CRM_BALANCE, ref("90002"), c, null, "-20.00");
