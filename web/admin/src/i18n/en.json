@@ -2347,5 +2347,23 @@
       "ALREADY_CHECKED": "Already checked",
       "RESTORE_NONE": "No data restore on record; nothing to check"
     }
+  },
+  "simMail": {
+    "group": "Test environment",
+    "menu": "Mock mailbox (test env only)",
+    "title": "Mock mailbox (test env only)",
+    "notice": "In the test environment all emails go to this mock mailbox, never to real inboxes. Super admins only; every view is audited. Not available in production.",
+    "placeholder": "Recipient email (leave empty for latest emails to anyone)",
+    "search": "View",
+    "unavailable": "Mock mailbox unavailable",
+    "unavailableTip": "Cannot read the mt5-sim mock mailbox (it may be down or restarting). Try \"View\" again later; if it persists ask ops to check the mt5-sim container.",
+    "empty": "No emails",
+    "count": "Latest {{n}} (up to {{limit}}, newest first)",
+    "noSubject": "(no subject)",
+    "ago": "{{n}} min ago",
+    "to": "To",
+    "codes": "Codes",
+    "links": "Links",
+    "body": "Body"
   }
 }

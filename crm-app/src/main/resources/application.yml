@@ -187,6 +187,9 @@ crm:
     cookie-secure: ${CRM_COOKIE_SECURE:false}
     # 测试服没配域名时经 SSH 隧道访问（ssh -L 8081:127.0.0.1:8081）
     public-url: ${CRM_ADMIN_URL:http://127.0.0.1:8081/admin}
+  # 后台"模拟邮箱（仅测试环境）"页（crm-sim-mailbox#1）读 mt5-sim 假邮箱的地址：只走 compose 内网（mt5-sim 不对外开端口）；只在非生产段，生产不注册这个页
+  sim-mailbox:
+    url: http://mt5-sim:8095
 ---
 # 第 7 批 B7-6 演练模式（crm restore --verify-only 起的 crm-app，技术方案 13.6）：只和 dev / test / e2e / staging 之一一起用，生产配置带它 ProductionGuard 拒绝启动。
 # TopUP、MT5 网关、外部心跳在发请求的第一句被闸门拦下、只记录（RecordOnlyOutbound），邮件换成只记录的 RecordOnlyMailSender，实际发出 0 次。
