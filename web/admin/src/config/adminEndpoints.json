@@ -93,6 +93,7 @@
     "GET /api/admin/roles/permissions",
     "GET /api/admin/roles/{id}",
     "GET /api/admin/settings/deposit",
+    "GET /api/admin/settings/params",
     "GET /api/admin/settings/transfer",
     "GET /api/admin/settings/withdraw",
     "GET /api/admin/sim-mailbox",
@@ -192,6 +193,7 @@
     "PUT /api/admin/ib/applications/{no}/draft",
     "PUT /api/admin/rebate/plans/{planId}/draft",
     "PUT /api/admin/settings/deposit",
+    "PUT /api/admin/settings/params/{key}",
     "PUT /api/admin/settings/transfer",
     "PUT /api/admin/settings/withdraw"
   ]

@@ -20,27 +20,25 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * {@code SECURITY_ALERT_EMAILS}（{@link TemplateMailer#alert}，后台改不了）。和审批同一个事务（普通 {@code @EventListener}，同 E-39 的理由）：
  * 审批回滚，提醒跟着回滚；提交了，提醒一定在发件箱里。
  * <ul>
- *   <li>E-46：出金、调账、提佣通过，单笔金额 ≥ {@link #LARGE}（4,999.99 不发、5,000.00 发）；TG-1 上线前人工核对后退回的出金也算（{@link #refunded}）。</li>
- *   <li>E-47：同一审批人一个服务器日里通过的这三类金额累计，跨过 20,000、40,000……每档一次（{@link #TIER}）。累计在 {@code approval_day_total}：
+ *   <li>E-46：出金、调账、提佣通过，单笔金额 ≥ 单笔门槛（默认 5,000.00：4,999.99 不发、5,000.00 发；后台系统参数可改）；TG-1 上线前人工核对后退回的出金也算（{@link #refunded}）。</li>
+ *   <li>E-47：同一审批人一个服务器日里通过的这三类金额累计，跨过 20,000、40,000……每档一次（每档默认 20,000，后台系统参数可改；当天中途改了每档，已提醒到第几档按新的每档重算，见项目索引第 9 节）。累计在 {@code approval_day_total}：
  *       {@code INSERT … ON DUPLICATE KEY UPDATE} 先拿这一行的锁再累加，同一审批人同时通过的两张一个接一个算；已提醒到第几档用条件更新只往上走，
  *       同一档不会发两次。一张单一次跨过两档（例如 0 → 45,000）只发一封、写跨过的最高档。</li>
  * </ul>
  */
 @Component
 public class LargeAmountAlerts {
-  /** E-46 单笔门槛 */
-  public static final BigDecimal LARGE = new BigDecimal("5000.00");
-  /** E-47 每档 */
-  public static final BigDecimal TIER = new BigDecimal("20000.00");
-
   private final JdbcTemplate jdbc;
   private final TemplateMailer mailer;
   private final Clock clock;
+  /** E-46 单笔门槛、E-47 每档：crm-proto-gap#1 第 4 项起在后台"系统参数"改（默认 5,000.00 / 20,000，每次取当次值） */
+  private final app.crm.common.param.SystemParams params;
 
-  public LargeAmountAlerts(JdbcTemplate jdbc, TemplateMailer mailer, Clock clock) {
+  public LargeAmountAlerts(JdbcTemplate jdbc, TemplateMailer mailer, Clock clock, app.crm.common.param.SystemParams params) {
     this.jdbc = jdbc;
     this.mailer = mailer;
     this.clock = clock;
+    this.params = params;
   }
 
   @EventListener
@@ -52,7 +50,7 @@ public class LargeAmountAlerts {
     BigDecimal amount = e.amount().abs().setScale(2, RoundingMode.HALF_UP);
     String who = e.reviewerName() == null || e.reviewerName().isBlank() ? "?" : e.reviewerName();
     String money = amount.toPlainString();
-    if (amount.compareTo(LARGE) >= 0) {
+    if (amount.compareTo(params.largeAmount()) >= 0) {
       mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
           .put("what", "大额审批通过：" + e.typeNameZh() + " " + e.no() + " " + money + " USD", "Large approval: " + e.typeNameEn() + " " + e.no() + " " + money + " USD")
           .put("detail", "审批单 " + e.no() + "（" + e.typeNameZh() + "），金额 " + money + " USD，审批人 " + who + "（员工号 " + e.reviewerId() + "）。",
@@ -63,11 +61,11 @@ public class LargeAmountAlerts {
 
   /**
    * E-46 的另一种：TG-1 上线前，财务人工核对 TopUP 后台后把付款状态不明的出金退回钱包（说明书 05 的 R-05-14、技术方案 98"退回时立即提醒"）。
-   * 金额 ≥ {@link #LARGE} 才发（说明书 32 的 E-46 写"单笔 ≥ 5,000 的……TG-1 前退回"）；不算进审批人的当天累计（不是审批）。调用方在退回的事务里调。
+   * 金额 ≥ 单笔门槛才发（说明书 32 的 E-46 写"单笔 ≥ 5,000 的……TG-1 前退回"）；不算进审批人的当天累计（不是审批）。调用方在退回的事务里调。
    */
   public void refunded(String txNo, BigDecimal amount, long staffId, String staffName) {
     BigDecimal a = amount.abs().setScale(2, RoundingMode.HALF_UP);
-    if (a.compareTo(LARGE) < 0) return;
+    if (a.compareTo(params.largeAmount()) < 0) return;
     String money = a.toPlainString();
     mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
         .put("what", "TG-1 前人工核对后退回出金：" + txNo + " " + money + " USD", "Withdrawal refunded after a manual check (before TG-1): " + txNo + " " + money + " USD")
@@ -81,14 +79,15 @@ public class LargeAmountAlerts {
     jdbc.update("INSERT INTO approval_day_total (reviewer_id, server_day, total, alerted_tier, updated_at) VALUES (?,?,?,0,?)"
         + " ON DUPLICATE KEY UPDATE total = total + VALUES(total), updated_at = VALUES(updated_at)", reviewerId, day, amount, now);
     BigDecimal total = jdbc.queryForObject("SELECT total FROM approval_day_total WHERE reviewer_id = ? AND server_day = ?", BigDecimal.class, reviewerId, day);
-    int tier = total.divideToIntegralValue(TIER).intValueExact();
+    BigDecimal tierSize = params.largeTier();
+    int tier = total.divideToIntegralValue(tierSize).intValueExact();
     if (tier < 1) return;
     // 只往上走：已经提醒过这一档（或更高）就是 0 行
     if (jdbc.update("UPDATE approval_day_total SET alerted_tier = ? WHERE reviewer_id = ? AND server_day = ? AND alerted_tier < ?", tier, reviewerId, day, tier) != 1) {
       return;
     }
     // 金额带千分位（20,000、20,100.00），合计固定两位小数（说明书 32 的 TZ-4）
-    String line = String.format(java.util.Locale.ROOT, "%,d", TIER.multiply(BigDecimal.valueOf(tier)).setScale(0, RoundingMode.UNNECESSARY).longValueExact());
+    String line = String.format(java.util.Locale.ROOT, "%,d", tierSize.multiply(BigDecimal.valueOf(tier)).setScale(0, RoundingMode.UNNECESSARY).longValueExact());
     String sum = String.format(java.util.Locale.ROOT, "%,.2f", total.setScale(2, RoundingMode.HALF_UP));
     mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
         .put("what", "审批人当天累计通过金额跨过 " + line + " USD：" + who + "（员工号 " + reviewerId + "）", "Approver's total for the day passed " + line + " USD: " + who + " (staff ID " + reviewerId + ")")

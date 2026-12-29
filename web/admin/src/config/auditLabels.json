@@ -16,6 +16,8 @@
     "补单入账": { "zh": "对账差异补单入账", "en": "Credit missing deposit from reconciliation diff" },
     "出金改判已完成": { "zh": "出金改判已完成（退回后 TopUP 又付了）", "en": "Withdrawal re-judged as completed (paid after refund)" },
     "改出金设置": { "zh": "改出金设置", "en": "Change withdrawal settings" },
+    "改系统参数": { "zh": "改系统参数", "en": "Change system parameter" },
+    "导入系统参数": { "zh": "导入系统参数（第一次迁移，从 .env）", "en": "Import system parameter (first migration, from .env)" },
     "提交认证": { "zh": "提交 KYC 认证", "en": "Submit KYC application" },
     "撤销认证": { "zh": "撤销 KYC 认证", "en": "Revoke KYC verification" },
     "重置 KYC 驳回次数": { "zh": "重置 KYC 驳回次数", "en": "Reset KYC rejection count" },

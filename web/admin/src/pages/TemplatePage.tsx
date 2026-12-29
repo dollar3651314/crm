@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import { Alert, Button, Checkbox, Input, Modal, Space, Spin, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, errorText } from '../api';
-import { can, useMe } from '../auth/me';
+import { can, useMe, type Me } from '../auth/me';
 import { REASON_COUNT, codePoints } from '../config/limits';
 import { useNarrow } from '../hooks';
 import { Bidi } from '../safeText';
@@ -102,10 +102,15 @@ type Part = 'subject' | 'body';
 function tooLargeText(t: (k: string, o?: Record<string, unknown>) => string, e: unknown, bodyMax: number | undefined) {
   return e instanceof ApiError && e.code === 'REQUEST_TOO_LARGE' && bodyMax ? t('tpl.tooLarge', { max: bodyMax }) : undefined;
 }
-export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' | 'types' | 'switch' }) {
+/** 系统参数页：XT-03 而且是超管（#225 审查 🔴1：XT-03 不是 ★、能分给自定义角色，后端另判超管，前端同口径不给入口） */
+export function canParams(me: Me | null | undefined): boolean {
+  return !!me?.superAdmin && can(me, 'XT-03');
+}
+
+export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' | 'types' | 'switch' | 'params' }) {
   const { t } = useTranslation();
   const me = useMe();
-  // 顺序照原型 v6：提醒邮箱、账户类型、应急开关、……、通知模板、审计日志（账户类型、应急开关第 2 批收尾从 MT5 页挪来）
+  // 顺序照原型 v6：提醒邮箱、账户类型、应急开关、系统参数（crm-proto-gap#1 第 4 项，XT-03）、……、通知模板、审计日志（账户类型、应急开关第 2 批收尾从 MT5 页挪来）
   return (
     <div className="tabs" role="tablist">
       {can(me, 'XT-04') && (
@@ -123,6 +128,11 @@ export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' | 'types' | 'switch'
           {t('sw.tab')}
         </Link>
       )}
+      {canParams(me) && (
+        <Link to="/settings/params" role="tab" aria-selected={tab === 'params'} className={tab === 'params' ? 'on' : ''}>
+          {t('param.tab')}
+        </Link>
+      )}
       {can(me, 'XT-06') && (
         <Link to="/settings/templates" role="tab" aria-selected={tab === 'tpl'} className={tab === 'tpl' ? 'on' : ''}>
           {t('tpl.tab')}
@@ -137,12 +147,13 @@ export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' | 'types' | 'switch'
   );
 }
 
-/** /settings：进第一个看得到的标签——有 XT-04 进提醒邮箱（原型默认标签），否则按 账户类型（XT-02）、应急开关（XT-05）、通知模板（XT-06）的顺序；都没有的（只有别的设置权限点）看占位页 */
+/** /settings：进第一个看得到的标签——有 XT-04 进提醒邮箱（原型默认标签），否则按 账户类型（XT-02）、应急开关（XT-05）、系统参数（XT-03）、通知模板（XT-06）的顺序；都没有的（只有别的设置权限点）看占位页 */
 export function SettingsIndex() {
   const me = useMe();
   if (can(me, 'XT-04')) return <Navigate to="/settings/alert-recipients" replace />;
   if (can(me, 'XT-02')) return <Navigate to="/settings/account-types" replace />;
   if (can(me, 'XT-05')) return <Navigate to="/settings/switches" replace />;
+  if (canParams(me)) return <Navigate to="/settings/params" replace />;
   if (can(me, 'XT-06')) return <Navigate to="/settings/templates" replace />;
   return <PlaceholderPage menuKey="settings" batch={1} />;
 }
@@ -153,6 +164,7 @@ export function SettingsIndex() {
  * "提醒收件人被改"发给安全提醒邮箱 + 这一类原来的收件人（SECURITY_AND_ALERT）；以前都按 audience 写成"安全提醒邮箱"（D4-1 研发自查）。
  * B147：时钟告警发给提醒邮箱"MT5 异常"那一类现在的收件人（ALERT_LIST）。
  * B6-6：E-44 只发客户站内信、不发邮件（CUSTOMER_NOTICE）。
+ * #225 审查 🟡1："系统参数被改"发给安全提醒邮箱 + 全部在职超管（SECURITY_AND_SA）。
  */
 export function audienceText(t: (k: string) => string, audience: string): string {
   if (audience === 'STAFF') return t('tpl.toStaff');
@@ -160,6 +172,7 @@ export function audienceText(t: (k: string) => string, audience: string): string
   if (audience === 'SECURITY') return t('tpl.toSecurity');
   if (audience === 'ALERT_NEW') return t('tpl.toAlertNew');
   if (audience === 'SECURITY_AND_ALERT') return t('tpl.toSecurityAndAlert');
+  if (audience === 'SECURITY_AND_SA') return t('tpl.toSecurityAndSa');
   if (audience === 'ALERT_LIST') return t('tpl.toAlertList');
   if (audience === 'CUSTOMER_NOTICE') return t('tpl.toCustomerNotice');
   return audience;
