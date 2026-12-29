@@ -54,6 +54,18 @@
    "guard": "内部记录：出金单视图（门户本人、服务之间用；后台按 LB-11 / KH-06）"
   },
   {
+   "file": "funds/ledger/FundLedgerService.java",
+   "kind": "key:address",
+   "count": 1,
+   "guard": "crm-funds-list#1 后台全部流水详情的出金地址（ZJ-01 + 客户所属销售的数据范围，范围外 404 并记越权访问；同出金详情；AdminFundLedgerTest、SensitiveExitScanTest）"
+  },
+  {
+   "file": "funds/ledger/FundLedgerService.java",
+   "kind": "key:login",
+   "count": 2,
+   "guard": "后台全部流水列表 / 详情的 MT5 账号（ZJ-01 + 数据范围；同划转列表）"
+  },
+  {
    "file": "funds/internal/FundTxServiceImpl.java",
    "kind": "key:login",
    "count": 1,
