@@ -349,20 +349,15 @@ public class TransferService {
         Instant from = f.sentAtUtc().toInstant(ZoneOffset.UTC).minusSeconds(600);
         Instant to = clock.instant();
         List<Map<String, Object>> deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), from, to);
-        Map<String, Object> match = null;
-        boolean amountMismatch = false;
-        Object mt5Amount = null;
-        for (Map<String, Object> d : deals) {
-          Object action = value(d, "action");
-          if (action != null && !"2".equals(String.valueOf(action))) continue;
-          if (matches(f, d)) {
-            match = d;
-            break;
-          }
-          amountMismatch = true;
-          mt5Amount = value(d, "profit");
+        // crm-fund-dup-detect#1：数全部同单号的余额类成交，不再找到第一笔对上的就记完成
+        SameNoDeals scan = SameNoDeals.of(deals, d -> matches(f, d));
+        if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
+          if (duplicateToManual(id, scan)) n++;
+          continue;
         }
-        final Object seen = mt5Amount;
+        Map<String, Object> match = scan.match();
+        boolean amountMismatch = scan.kind() == SameNoDeals.Kind.MISMATCH;
+        final Object seen = scan.onlyAmount();
         if (match != null) {
           Object ticket = value(match, "ticket");
           apply(id, new GatewayResult("DONE", "0", null, false, false), ticket == null ? null : String.valueOf(ticket));
@@ -441,17 +436,17 @@ public class TransferService {
       if (fails >= RESTORE_QUERY_TRIES && toRestoreManual(id, "恢复确认后按 CRM# 查 MT5 连续 " + fails + " 次失败，转人工")) return Resumed.MANUAL;
       return Resumed.RETRY;
     }
-    Map<String, Object> match = null;
-    boolean sameNoOtherAmount = false;
-    for (Map<String, Object> d : deals) {
-      Object action = value(d, "action");
-      if (action != null && !"2".equals(String.valueOf(action))) continue;
-      if (matches(f, d)) {
-        match = d;
-        break;
+    // crm-fund-dup-detect#1：MT5 已有同单号两笔及以上 → 不发、不记完成，转人工 + 高级提醒
+    SameNoDeals scan = SameNoDeals.of(deals, d -> matches(f, d));
+    if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
+      if (toRestoreManual(id, "恢复确认后在 MT5 找到" + scan.reason() + "，不发，转人工")) {
+        alertDuplicateAlone(f, scan);
+        return Resumed.MANUAL;
       }
-      sameNoOtherAmount = true;
+      return Resumed.SKIPPED;
     }
+    Map<String, Object> match = scan.match();
+    boolean sameNoOtherAmount = scan.kind() == SameNoDeals.Kind.MISMATCH;
     if (match != null) {
       // MT5 已经有这一笔（备份后发过）：认领成处理中再按已完成结算，不再发
       if (!claim(id, true)) return Resumed.SKIPPED; // 同一事务清标记（崩了由超时转状态不明 → 按单号查接住）
@@ -561,6 +556,54 @@ public class TransferService {
    * （条件转换只成功一次，下一轮查到同一笔不再发）。财务待办由 FundManualTodoSource 按 MANUAL 单子出。收件人是提醒邮箱"资金单状态不明"那一类（Amos 12-22 确认按默认：
    * 说明书只写"提醒邮箱：高级"，6 类里这一类最贴近，原型写的是"资金单状态不明（转人工）"）。互转的子单也走这里（{@link AccountTransferService}）。
    */
+  /**
+   * 按单号在 MT5 找到同单号两笔及以上（crm-fund-dup-detect#1，技术方案 4.2 第 4 条）：不记完成，转待人工、发高级提醒，冻结不变。
+   * 状态不明 → 待人工（原因写两笔的成交号和金额）；已经是待人工（满 30 分钟转的、金额不一致转的）→ 只把原因改成多笔并补发提醒；
+   * 原因已经是多笔的 → 不再提醒（每 5 分钟查一次，不重复发）。锁资金单行、锁后重看，两个并发的查只有一个发提醒。
+   * 互转子单（{@link AccountTransferService#resolveRound}）也走这里。
+   */
+  boolean duplicateToManual(long id, SameNoDeals scan) {
+    Boolean changed = tx.execute(s -> {
+      FundTx now = lock(id);
+      if (now == null) return false;
+      String why = scan.reason();
+      if (now.status() == FundTxStatus.UNKNOWN) {
+        funds.transition(id, FundTxStatus.MANUAL, Audit.Actor.system(), why);
+      } else if (now.status() == FundTxStatus.MANUAL) {
+        if (now.reason() != null && now.reason().startsWith(SameNoDeals.DUP_REASON)) return false;
+        jdbc.update("UPDATE fund_tx SET reason=?, updated_at=? WHERE id=? AND status='MANUAL'", why, ClockConfig.utc(clock), id);
+        audit.write(new Audit.Entry(Audit.Actor.system(), AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "资金单原因变更",
+            now.reason() == null ? null : Map.of("reason", now.reason()), Map.of("reason", why), null, null, why, true));
+      } else {
+        return false;
+      }
+      alertDuplicate(now, scan);
+      return true;
+    });
+    return Boolean.TRUE.equals(changed);
+  }
+
+  /** 事务外单独发（恢复后转人工已在自己的事务里提交） */
+  private void alertDuplicateAlone(FundTx f, SameNoDeals scan) {
+    tx.executeWithoutResult(s -> alertDuplicate(f, scan));
+  }
+
+  /** E-43 同一类提醒（"资金异常"类收件人，高级）：同单号多笔，写明每笔成交号和金额 */
+  void alertDuplicate(FundTx f, SameNoDeals scan) {
+    String crm = money(f.amount());
+    String kindZh = f.type() == FundTxType.WALLET_TO_MT5 ? "钱包 → MT5 划转" : f.type() == FundTxType.MT5_TO_WALLET ? "MT5 → 钱包划转" : "互转";
+    String kindEn = f.type() == FundTxType.WALLET_TO_MT5 ? "wallet → MT5 transfer" : f.type() == FundTxType.MT5_TO_WALLET ? "MT5 → wallet transfer" : "account transfer";
+    int n = scan.balance().size();
+    mailer.alertList(app.crm.notify.api.TemplateKey.FUND_ALERT, alertRecipients.emailsOf(app.crm.alert.api.AlertCategory.UNK), app.crm.notify.api.MailVars.of()
+        .put("level", "高级", "High")
+        .put("what", "MT5 同一单号有 " + n + " 笔（" + f.txNo() + "）", "MT5 has " + n + " deals for one order (" + f.txNo() + ")")
+        .put("detail", kindZh + " " + f.txNo() + "（账号 " + f.login() + "）：crm 单上 " + crm + "，MT5 按单号查到 " + n + " 笔：" + scan.describe()
+                + "。可能被执行了不止一次；没有自动记完成，已转待人工，冻结不变。请到 MT5 核对，多出来的那笔人工处理。",
+            "The " + kindEn + " " + f.txNo() + " (account " + f.login() + "): crm order " + crm + ", MT5 has " + n + " deals for this order number: "
+                + scan.describe() + ". It may have been executed more than once; nothing was completed automatically, the order is waiting for a manual"
+                + " check and the frozen amount stays. Check MT5 and handle the extra deal manually."));
+  }
+
   void alertAmountMismatch(FundTx f, Object mt5Amount) {
     String crm = money(f.amount());
     String seen = mt5Amount == null ? "?" : mt5Amount.toString().strip();
