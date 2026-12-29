@@ -61,6 +61,8 @@ class PagingEndpointsTest {
   /** 不是列表的 GET 接口（路径 → 理由） */
   static final Map<String, String> NOT_LIST = Map.ofEntries(
       Map.entry("/api/admin/me", "我是谁（一个对象）"),
+      // crm-sim-mailbox#1：模拟邮箱（仅测试环境、只给超管）：mt5-sim 假邮箱最近固定 20 封（假邮箱自己最多存 200 封、重启清空），不是业务数据列表，不按客户归属
+      Map.entry("/api/admin/sim-mailbox", "模拟邮箱最近 20 封（仅测试环境、只给超管；假邮箱在内存里最多 200 封，不翻页）"),
       // 第 5 批 B5-9：业绩看板（一个服务器日一个对象：合计 + 每人一行，行数 = 数据范围内当天有业绩的销售，主管是本团队人数）
       Map.entry("/api/admin/perf/board", "业绩看板（一个服务器日的合计 + 每人一行，按数据范围；不翻页）"),
       // 第 5 批 B5-6：升级为 IB 三步向导的预填（一位客户的一份草稿 + 按钮状态；行数 = 方案的格子数）

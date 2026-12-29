@@ -44,6 +44,7 @@
     "启用角色": { "zh": "启用角色", "en": "Enable role" },
     "停用角色": { "zh": "停用角色", "en": "Disable role" },
     "越权访问": { "zh": "越权访问（被拒）", "en": "Unauthorized access (denied)" },
+    "查看模拟邮箱": { "zh": "查看模拟邮箱（仅测试环境）", "en": "View mock mailbox (test env only)" },
     "越权·★": { "zh": "越权·★（被拒）", "en": "★ action denied" },
     "拒绝·服务器命令": { "zh": "拒绝服务器命令", "en": "Server command refused" },
     "重置 2FA": { "zh": "重置 2FA", "en": "Reset 2FA" },
@@ -164,6 +165,7 @@
     "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" },
     "restore_state": { "zh": "恢复数据状态", "en": "Restore state" },
     "server": { "zh": "服务器", "en": "Server" },
+    "sim_mailbox": { "zh": "模拟邮箱（仅测试环境）", "en": "Mock mailbox (test env only)" },
     "restore_orphan_import": { "zh": "恢复后付款清单", "en": "Post-restore payout list" }
   },
   "categories": {
@@ -223,6 +225,9 @@
     "tasks": { "zh": "任务数", "en": "Tasks" },
     "result": { "zh": "结果", "en": "Result" },
     "api": { "zh": "接口", "en": "API" },
+    "simRecipient": { "zh": "查的收件人", "en": "Recipient looked up" },
+    "simMails": { "zh": "看到几封", "en": "Emails shown" },
+    "simAvailable": { "zh": "模拟邮箱可用", "en": "Mock mailbox available" },
     "perm": { "zh": "缺的权限点", "en": "Missing permission" },
     "source": { "zh": "来源", "en": "Source" },
     "emailCode": { "zh": "邮箱验证码", "en": "Email code" },

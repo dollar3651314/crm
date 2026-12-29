@@ -88,6 +88,7 @@
     "/api/admin/funds/deposit-exceptions": ["after", "from", "size", "span", "status", "to"],
     "/api/admin/approvals": ["from", "span", "tab", "to"],
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
+    "/api/admin/sim-mailbox": ["to"],
     "/api/admin/audit/options": ["from", "span", "to"],
     "/api/admin/customers": ["after", "from", "hasFollowUp", "q", "salesId", "size", "span", "status", "tagId", "to", "unassigned", "verified"],
     "/api/admin/customers/handover-preview": ["fromStaff"],

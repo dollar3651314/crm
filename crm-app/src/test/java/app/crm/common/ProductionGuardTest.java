@@ -255,6 +255,31 @@ class ProductionGuardTest {
     assertThat(ProductionGuard.problems(real("prod"))).isEmpty();
   }
 
+  /** crm-sim-mailbox#1：模拟邮箱页的接口和读假邮箱的客户端都带 @NonProductionOnly——万一 @Profile 被删、生产里注册了，拒绝启动 */
+  @Test
+  void 模拟邮箱注册进生产_拒绝启动() {
+    var bf = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    bf.registerBeanDefinition("a", new org.springframework.beans.factory.support.RootBeanDefinition(classOf("app.crm.admin.auth.SimMailboxController")));
+    bf.registerBeanDefinition("b", new org.springframework.beans.factory.support.RootBeanDefinition(classOf("app.crm.admin.auth.SimMailboxClient")));
+    assertThat(ProductionGuard.testOnlyBeans(bf)).hasSize(2).anySatisfy(p -> assertThat(p).contains("SimMailboxController"))
+        .anySatisfy(p -> assertThat(p).contains("SimMailboxClient"));
+    ProductionGuard prod = new ProductionGuard();
+    prod.setEnvironment(real("prod"));
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> prod.postProcessBeanFactory(bf)).isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("SimMailboxController");
+    ProductionGuard test = new ProductionGuard();
+    test.setEnvironment(real("staging"));
+    test.postProcessBeanFactory(bf);
+  }
+
+  private static Class<?> classOf(String name) {
+    try {
+      return Class.forName(name);
+    } catch (ClassNotFoundException e) {
+      throw new AssertionError(e);
+    }
+  }
+
   /** 第 7 批 B7-6：只记录的两个 Bean 都带 @NonProductionOnly——万一 @Profile 被删、生产里注册了，第二道照样拦 */
   @Test
   void 演练模式的只记录Bean注册进生产_拒绝() {
