@@ -23,7 +23,8 @@
     "invite": "Referral links",
     "ibClients": "My clients",
     "ibRates": "My rates",
-    "messages": "Inbox"
+    "messages": "Inbox",
+    "ib": "IB"
   },
   "commission": {
     "title": "Commission",
@@ -685,6 +686,14 @@
     "transferHint": "Move between wallet and MT5",
     "withdrawHint": "Withdraw to an on-chain address",
     "recordsHint": "Deposits, withdrawals, transfers, adjustments"
+  },
+  "ibHub": {
+    "title": "IB",
+    "backHome": "Back to overview",
+    "commissionHint": "Commission wallet, details, withdraw",
+    "inviteHint": "Referral links and codes to share",
+    "ibClientsHint": "Trading accounts under you and their trades",
+    "ibRatesHint": "Your rebate per lot by symbol"
   },
   "msg": {
     "title": "Messages",

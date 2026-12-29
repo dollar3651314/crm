@@ -70,9 +70,12 @@ public class CommissionWithdrawalRepo {
    * 登记在 LockOrder.SITES「提佣单」；锁过钱包的事务里要在锁日结单之前调（钱包 → 提佣单 → 日结单 → 审批单）。
    */
   public List<Long> lockPendingByCustomer(long customerId) {
-    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.customer_id = ? AND f.type = '" + TYPE + "' AND f.status = 'PENDING' ORDER BY f.id FOR UPDATE OF f",
-        Long.class, customerId);
+    return jdbc.queryForList(PENDING_SQL, Long.class, customerId);
   }
+
+  /** 这位 IB 待审的提佣单：钉死 idx_fund_tx_customer_type_status（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
+  static final String PENDING_SQL = "SELECT f.id FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id = ? AND f.type = '" + TYPE
+      + "' AND f.status = 'PENDING' ORDER BY f.id FOR UPDATE OF f";
 
   /**
    * 按钱包 id 从小到大锁这位客户的佣金钱包和主钱包（技术方案 6.11），返回锁住那一刻的值（kind → 值）。之后 WalletOps 再锁的是本事务已锁着的同一行（RELOCK）。

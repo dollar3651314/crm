@@ -28,7 +28,7 @@ class RebatePermissionTest extends AdminTestSupport {
   private int seq;
 
   String role(String... perms) {
-    String real = "RBP_" + (++seq) + "_" + (System.nanoTime() % 100000);
+    String real = "RBP_" + (++seq) + "_" + app.crm.testsupport.TestNames.suffix();
     jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?, 'ALL', 0, 'ACTIVE', UTC_TIMESTAMP(3))", real, real);
     long id = roleId(real);
     for (String p : perms) jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?,?)", id, p);
