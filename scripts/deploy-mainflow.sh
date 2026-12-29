@@ -145,8 +145,19 @@ PY
 step "③ 发布并启动：等定时器每分钟的 crm update 第一次起来（新装库跑全部迁移）"
 # 上限 600 秒：e2e job 30 分钟，前面冒烟用到约 16 分钟，这一步正常约 6 分钟；以前 1200 秒比剩余时间长，卡住时 job 被"取消"、
 # 诊断那一步不跑（B8-3 协调）。新装库跑全部迁移本机 / CI 约 68 秒（V13 种 100 万登录号），600 秒仍有余量
+t3="$(date '+%Y-%m-%d %H:%M:%S')"
 wait_for 600 "crm-app 健康" app_healthy
 wait_for 120 "记下第一版" releases_at_least 1
+# crm-prod-first-start#1：只看最后状态会漏掉"中途失败一次、下一分钟自己好了"（以前 39 次里 13 次：第一次 crm update 时 mysql 还在初始化，
+# crm-app 连不上库退出、被 restart 拉起，--wait 当场失败，告警"健康检查没通过"）。这一步开始以来 crm-deploy.service 不能失败过、不能发过健康告警。
+# crm-app 重启次数打印出来当证据（新容器第一次起，正常是 0；只打印不判，判的是上面两条）
+echo "crm-app 重启次数：$(docker inspect -f '{{.RestartCount}}' crm-crm-app-1 2>/dev/null || echo 读不到)"
+bad="$(sudo journalctl -u crm-deploy.service --since "$t3" --no-pager -o cat | grep -E "Failed with result|健康检查没通过" || true)"
+[ -z "$bad" ] || {
+  sudo journalctl -u crm-deploy.service --since "$t3" --no-pager -n 80 || true
+  # 同一个容器被 restart 拉起过时，docker logs 里还留着上一次退出前的输出：挑连库失败、启动失败的行
+  docker logs crm-crm-app-1 2>&1 | grep -E "Communications link failure|Connection refused|APPLICATION FAILED TO START|FlywayException" | head -n 8 || true
+  fail "第一次启动时 crm update 中途失败过或发过健康告警（最后虽然好了，生产上 Amos 会收到误报）：$bad"; }
 [ "$(running_rev)" = 1111111 ] || fail "跑的不是第一版（$(running_rev)）"
 for s in mysql redis mt-gateway crm-app web; do
   [ -n "$(docker ps -q --filter label=com.docker.compose.project=crm --filter "label=com.docker.compose.service=$s")" ] || fail "$s 没在跑"
