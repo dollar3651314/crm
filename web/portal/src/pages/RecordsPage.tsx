@@ -73,6 +73,8 @@ export function RecordsPage() {
     if (r.type === 'TRANSFER_PARENT') return t('rec.loginTo', { from: r.login ?? '—', to: r.toLogin ?? '—' });
     if (r.type === 'WALLET_TO_MT5') return t('rec.toMt5', { login: r.login ?? '—' });
     if (r.type === 'MT5_TO_WALLET') return t('rec.fromMt5', { login: r.login ?? '—' });
+    // crm-usdt-wording#1：入金实付和入账不一样（入账按两位小数）时附上实付，能和入金邮件、站内信对上
+    if (r.kind === 'DEPOSIT' && r.paidAmount) return [r.chain, t('rec.paid', { v: r.paidAmount })].filter(Boolean).join(' · ');
     if (r.kind === 'DEPOSIT' || r.kind === 'WITHDRAW') return r.chain ?? '';
     return r.note ?? '';
   };

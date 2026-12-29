@@ -63,8 +63,9 @@ class PortalFundRecordsTest extends PortalTestSupport {
     long me = seedVerifiedCustomer(email, PASSWORD, "SG", now().minusDays(60));
     long other = seedVerifiedCustomer(uniqueEmail("l16-other"), PASSWORD, "SG", now().minusDays(60));
     LocalDateTime t = now().minusHours(1);
-    tx(me, "DEPOSIT", "RECEIVED", "100.00", "to_chain", t, "TRC20");
-    tx(me, "DEPOSIT", "RECEIVED", "50.00", "reversed", t.minusMinutes(1), 1);
+    // crm-usdt-wording#1：入金带 TopUP 原始金额 paid_raw；和入账不一样（100.004 → 入账 100.00）才回 paidAmount，一样（50.0 = 50.00）不回
+    tx(me, "DEPOSIT", "RECEIVED", "100.00", "to_chain, paid_raw", t, "TRC20", "100.004");
+    tx(me, "DEPOSIT", "RECEIVED", "50.00", "reversed, paid_raw", t.minusMinutes(1), 1, "50.0");
     tx(me, "WITHDRAW", "DONE", "30.00", "to_chain", t.minusMinutes(2), "TRC20");
     tx(me, "WITHDRAW", "PENDING", "20.00", "", t.minusMinutes(3));
     tx(me, "WITHDRAW", "REJECTED", "10.00", "", t.minusMinutes(4));
@@ -99,6 +100,10 @@ class PortalFundRecordsTest extends PortalTestSupport {
         .doesNotContain("DEP-").doesNotContain("\n");
     assertThat(r.get("items").get(9).get("note").isNull()).as("MT5 余额调整不写原因（S-Q25）").isTrue();
     assertThat(r.get("items").get(7).get("toLogin").asLong()).isEqualTo(5100002L);
+    assertThat(r.get("items").get(0).get("paidAmount").asString()).as("实付按 TopUP 原始精度，和入金邮件、站内信对得上").isEqualTo("100.004");
+    assertThat(r.get("items").get(0).get("amount").asString()).as("金额列仍是入账").isEqualTo("100.00");
+    assertThat(r.get("items").get(1).has("paidAmount")).as("实付和入账一样不给").isFalse();
+    assertThat(r.get("items").get(2).has("paidAmount")).as("出金没有实付").isFalse();
     assertThat(r.toString()).as("不露单号、自增 id（C162）").doesNotContain("TST").doesNotContain("\"id\"");
 
     getAs("/api/portal/fund-records?kind=DEPOSIT", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2))
