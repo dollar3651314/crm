@@ -901,3 +901,11 @@ test('B6-11c #148 审查：有更早的处理中单时上方提示"另有 N 条"
   expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/customers/7/transfers?size=20&span=all')).toBe(true);
   expect(within(card).queryByTestId('xf-older')).toBeNull();
 });
+
+test('crm-regression-fix-b 🟡16：客户没填姓名时列表不把客户号写两遍（名字位置写"（未填姓名）"，客户号只在下一行）', async () => {
+  loggedIn({ [LIST]: () => json(page([row(1, { name: null })])), [TAGS]: tags }, SL);
+  renderAt('/customers');
+  const link = await screen.findByRole('link', { name: '（未填姓名）' });
+  const cell = link.closest('td, .dl-card') as HTMLElement;
+  expect(cell.textContent?.split('KH-20261209-0001').length).toBe(2);
+});

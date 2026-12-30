@@ -45,7 +45,7 @@ public class TransferSettings {
     Snapshot before = snapshot();
     if (enabled && !before.enabled()) {
       if (restore.pending()) {
-        throw new BizException(409, RestoreGate.CODE, "恢复数据待确认，划转开关打不开：财务核对完、Amos 在服务器上确认后再打开");
+        throw new BizException(409, RestoreGate.CODE, "恢复数据待确认，划转开关打不开：财务核对完、负责人在服务器上确认后再打开");
       }
       RestoreOrphans o = orphans.getIfAvailable();
       int open = o == null ? 0 : o.notDone().size();

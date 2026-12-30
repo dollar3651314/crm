@@ -126,6 +126,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 /* 手机宽度的审批列表：单元格里的长文字（没空格的长英文、单号）换行，截止时刻可以折行 */
 @media (max-width:860px){
   .filters .f-q,.filters .f-sel{width:100%;min-width:0;flex:1 1 100%}
+  /* 下拉包在 label.field 里时（离职交接）：label 才是 flex 子项，要整行宽，否则下拉只有 40px（crm-regression-fix-b 🟡16） */
+  .filters > .field{flex:1 1 100%;min-width:0}
   .apr-table .ant-table-cell{word-break:break-word;overflow-wrap:anywhere}
   .apr-table .due-at{white-space:normal}
   .apr-table .ant-tag.tag-wrap{white-space:nowrap;max-width:none}
@@ -348,6 +350,10 @@ tr.click,.dl-card.click{cursor:pointer}
 .cust-grid .ant-descriptions-item-label{white-space:nowrap}
 /* 后台 MT5 页面（第 2 批 B2-7）：同步状态条、超 24 小时没处理的提醒标红、开户暂停条、账户类型标题行 */
 .mt-syncbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+/* 一行几段短文字（客户档案划转汇总"笔数 / 合计 / 处理中 / 失败"）：以前 .row 没有样式，几段挤成一串（crm-regression-fix-b 🟡16） */
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+/* 长文字（客户名、说明、没有空格的长单号）在单元格里折行 */
+.wrap-any,.ant-table-cell.wrap-any{overflow-wrap:anywhere;word-break:break-word;white-space:normal}
 .mt-pause,.row.between{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:12px}
 .row.between .hint{margin:0}
 .red{color:var(--danger)}
@@ -357,6 +363,9 @@ td .row-actions{margin-top:0}
 .chain-box{border:1px solid var(--hair);border-radius:8px;padding:10px 12px;margin:10px 0;overflow-x:auto}
 .chain-box > b{display:block;margin-bottom:6px;overflow-wrap:anywhere}
 .row-danger > td{background:color-mix(in srgb, var(--danger) 10%, transparent) !important}
+/* 钉在左右的列（表格横滑时）底色要不透明，否则滑过去的单元格从下面透出来（crm-regression-fix-b 🟡16 操作列钉右边） */
+.row-danger > td.ant-table-cell-fix-left,.row-danger > td.ant-table-cell-fix-right{background:color-mix(in srgb, var(--danger) 10%, var(--s1)) !important}
+tr.row-overdue>td.ant-table-cell-fix-left,tr.row-overdue>td.ant-table-cell-fix-right{background:color-mix(in srgb,var(--danger) 8%,var(--s1))}
 .text-danger{color:var(--danger)}
 .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media (max-width:860px){.grid-2{grid-template-columns:1fr}}
@@ -435,3 +444,9 @@ td .row-actions{margin-top:0}
 .sub-nav .ant-segmented-group{flex-wrap:nowrap}
 .sub-nav .ant-tabs-nav{margin:0 !important}
 .sub-nav .ant-tabs-nav::before{display:none}
+/* 模拟邮箱：信的主题折行显示全；收信时间放不下就换到下一行（crm-regression-fix-b 🟡16：390 宽下主题只剩 3 个字） */
+.sim-mail .ant-card-head-wrapper{flex-wrap:wrap;gap:0 8px}
+.sim-mail .ant-card-head-title{white-space:normal;overflow-wrap:anywhere;flex:1 1 200px;min-width:0}
+.sim-mail .ant-card-extra{margin-inline-start:0;color:var(--muted);font-size:12px}
+/* 佣金明细手机宽度：只剩 4 列，表头可以折行（英文"Commission USD"不把状态挤出屏外；crm-regression-fix-b 🟡16） */
+@media (max-width:767px){.comm-table .ant-table-thead .dl-nowrap{white-space:normal}}
