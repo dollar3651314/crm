@@ -38,6 +38,7 @@ test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade �
   const disabled = await admin.request.post(`/api/admin/customers/${offId}/disable`, { data: { reason: 'e2e：核对禁用客户也补 TopUP 登记、也能入金' } });
   expect(disabled.status(), await disabled.text()).toBe(200);
   expect(sql(`SELECT status FROM customer WHERE id = ${offId};`)).toBe('DISABLED');
+  let enableResult = '';
   try {
     // ① 卷丢了：模拟器从空的开始
     wipeSimState();
@@ -88,10 +89,15 @@ test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade �
     expect(sql(`SELECT CONCAT(f.amount, ' ', f.customer_id) FROM fund_tx f WHERE f.provider = 'TOPUP' AND f.provider_event_id = ${q(offEvt ?? '')};`)).toBe(`12.00 ${offId}`);
     expect(offNotices(), '禁用客户不发站内信').toBe(offNoticesBefore);
   } finally {
-    const enabled = await admin.request.post(`/api/admin/customers/${offId}/enable`, { data: { reason: 'e2e：测完解禁' } });
-    expect(enabled.status(), await enabled.text()).toBe(200);
-    await admin.close();
+    // 解禁的结果先记下、出了 finally 再断言：不盖住上面的原始错误；后台页面无论如何都关掉（crm-sim-restore-topup-review#2 🟡3）
+    try {
+      const res = await admin.request.post(`/api/admin/customers/${offId}/enable`, { data: { reason: 'e2e：测完解禁' } });
+      enableResult = `${res.status()} ${await res.text()}`;
+    } finally {
+      await admin.close();
+    }
   }
+  expect(enableResult, '测完解禁').toMatch(/^200 /);
   expect(sql(`SELECT status FROM customer WHERE id = ${offId};`), '解禁后回到已认证').toBe('ACTIVE');
   // crm-sim-restore-escape#1：补回去的组名和 crm 库里的一字不差。演示组名带反斜杠（real\standard，mt5-sim application.yml），
   // 工具以前用 mysql -B 读、没带 -r，发过去的是 real\\standard，模拟器把它当新组建了、照样补上，上面按登录号核"齐的"抓不到
