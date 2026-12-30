@@ -6,6 +6,7 @@ import { can, useMe, type Me } from '../auth/me';
 import { DataList, type DataListHandle, type FilterDef, type ListState } from '../components/DataList';
 import { NoPermission } from './StaffPage';
 import { FollowUpModal, SalesCell, at, type CustomerRow } from './CustomerPage';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 销售跟进（原型 v6 follow 页；说明书 12 的 R-12-02）：看这一页要 XS-02。按数据范围列客户（销售只看名下），每行最近一次跟进的内容和时间，可筛"有跟进 / 没有跟进"，
@@ -48,9 +49,9 @@ function Follow({ me }: { me: Me | null }) {
   );
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{all ? t('menu.follow') : t('fu.titleOwn')}</h1>
-      </div>
+      </PageHead>
       <p className="hint">{t('fu.sub')}</p>
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       <DataList<CustomerRow, object, Filters>

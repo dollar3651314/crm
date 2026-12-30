@@ -12,6 +12,7 @@ import { IbApplyButton } from './IbApplyPage';
 import { AddressCard, NoteCard, UnbanModal } from './CustomerActions';
 import { ActivityCard, LoginLogCard } from './CustomerBlocks';
 import { TransferCard } from './CustomerTransfers';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 后台第 2 批：客户列表（L1）+ 客户档案（原型 v6 的 customers / customer 页；说明书 12、30、35）。
@@ -335,9 +336,9 @@ function CustomerList({ me }: { me: Me | null }) {
   const open = (r: CustomerRow) => navigate(`/customers/${r.id}`);
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{all ? t('cust.title') : t('cust.titleOwn')}</h1>
-      </div>
+      </PageHead>
       <p className="hint">{t('cust.sub')}</p>
       {salesInfo.dstFreeze && can(me, 'XS-04') && <DstHint />}
       <DataList<CustomerRow, Stats, Filters>
@@ -772,7 +773,7 @@ function CustomerDetailView({ me }: { me: Me | null }) {
   const isDefault = !!d && !!dp.v && dp.v.customerId === String(d.id);
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>
           <Link to="/customers">{t('cust.title')}</Link> / {d ? `${d.name || d.customerNo} · ${t('cust.profile')}` : ''}
         </h1>
@@ -781,7 +782,7 @@ function CustomerDetailView({ me }: { me: Me | null }) {
             {t('cust.fuAdd')}
           </Button>
         )}
-      </div>
+      </PageHead>
       <div ref={doneRef} />
       {error && <Alert type="error" message={error.text} style={{ marginBottom: 12 }} action={<Button size="small" onClick={load}>{t('list.retry')}</Button>} />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}

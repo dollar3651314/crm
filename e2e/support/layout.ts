@@ -280,3 +280,37 @@ export async function expectNoLayoutProblems(page: Page, label: string, opts: La
   const p = [...(await layoutProblems(page, opts)), ...(await contrastProblems(page, { scope: opts.scope }))];
   expect(p, `${label}：${p.length} 处排版问题\n${p.slice(0, 10).join('\n')}`).toEqual([]);
 }
+
+/**
+ * 页头贴顶的部分不能太高（crm-sticky-tabs#2 审查 🟡4：员工详情、模板编辑、客户详情、审批详情在 390 宽按钮换行后页头很高，整个贴顶占屏太多）。
+ * 贴顶时露出来的高度 = 页头高 −（顶栏高 --top-h − 页头的 sticky top），按样式算，不靠页面够不够长：不超过屏幕高度的 1/6。
+ * 页头不贴顶（position 不是 sticky，例如有二级菜单的页）不量。再往下翻 600px（翻不了那么多就翻到底）：标题整行在顶栏下面、看得见。
+ * 返回页头本身的高度（报告里写"实际多高"用）。
+ */
+export async function expectPinnedHeadShort(page: Page, label: string): Promise<number> {
+  const head = page.locator('.page-head').first();
+  const title = head.locator('h1').first();
+  const bar = page.locator('.topbar, .ptop').first();
+  await expect(head).toBeVisible();
+  await expect(title).toBeVisible();
+  await expect(bar).toBeVisible();
+  const s = await head.evaluate((h) => {
+    const cs = getComputedStyle(h);
+    const topH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-h'));
+    return { sticky: cs.position === 'sticky', headH: h.getBoundingClientRect().height, shift: topH - parseFloat(cs.top), vh: window.innerHeight };
+  });
+  if (s.sticky) {
+    const shown = s.headH - s.shift;
+    expect(shown, `${label}：贴顶的页头高 ${Math.round(shown)}px（页头本身 ${Math.round(s.headH)}px），超过屏幕 ${s.vh}px 的 1/6`).toBeLessThanOrEqual(s.vh / 6);
+  }
+  await page.evaluate(() => window.scrollTo(0, Math.min(600, document.documentElement.scrollHeight - window.innerHeight)));
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const [t, b, scrolled] = await Promise.all([title.boundingBox(), bar.boundingBox(), page.evaluate(() => window.scrollY)]);
+  const m = { scrolled, titleTop: t!.y, titleBottom: t!.y + t!.height, barBottom: b!.y + b!.height, vh: s.vh };
+  if (s.sticky && m.scrolled > 0) {
+    expect(m.titleTop, `${label}：页头标题被顶栏盖住（标题上沿 ${Math.round(m.titleTop)}，顶栏下沿 ${Math.round(m.barBottom)}）`).toBeGreaterThanOrEqual(m.barBottom - 1);
+    expect(m.titleBottom, `${label}：页头标题出了屏幕`).toBeLessThanOrEqual(m.vh);
+  }
+  await page.evaluate(() => window.scrollTo(0, 0));
+  return Math.round(s.headH);
+}

@@ -28,6 +28,7 @@ import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
 import { LoadError } from './common';
 import { serverTimeText } from './KycPage';
+import { PageHead } from '../components/PageHead';
 
 /** 本页的错误文案：先找 acc.err.<码>（开户、改杠杆、改密码的业务码），没有再走通用的 errorText */
 export function accError(t: ReturnType<typeof useTranslation>['t'], e: unknown): string {
@@ -69,7 +70,7 @@ export function AccountsPage() {
     // R-03-01 / AC-03-04：没认证引导去认证，不建单（这里不发开户请求，也不读账号）
     return (
       <div className="acc-page">
-        <h1>{t('acc.title')}</h1>
+        <PageHead><h1>{t('acc.title')}</h1></PageHead>
         <Card className="acc-empty" data-testid="acc-need-kyc">
           <h2>{t('acc.needKyc')}</h2>
           <p>{t('acc.needKycDesc')}</p>
@@ -103,7 +104,7 @@ function Verified() {
 
   return (
     <div className="acc-page">
-      <h1>{t('acc.title')}</h1>
+      <PageHead><h1>{t('acc.title')}</h1></PageHead>
       <p className="acc-sub">{t('acc.sub', { limit: limitOf(view) })}</p>
       {error ? <LoadError error={error} onRetry={reload} /> : null}
       {view.paused && (

@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, useSpanState } from '../components/ListFilters';
+import { PageHead, subNavTabBar } from '../components/PageHead';
 
 /**
  * 后台「返佣 › 返佣方案」（第 5 批 B5-1；原型 内部后台.html 的 plans / qedit 页，说明书 09 ⑨-1～⑨-10）。
@@ -227,13 +228,13 @@ function PlanList() {
   useEffect(() => { void load(); }, [load]);
   return (
     <>
-      <div className="ph-row">
+      <PageHead className="ph-row">
         <div>
           <h1>{t('plans.title')}</h1>
           <p className="muted">{t('plans.sub')}</p>
         </div>
         {can(me, 'FY-01') && <Link to="/plans/new"><Button type="primary">{t('plans.new')}</Button></Link>}
-      </div>
+      </PageHead>
       {error && <Alert type="error" showIcon message={error} />}
       <Table<PlanDetail>
         rowKey="id"
@@ -348,7 +349,7 @@ function PlanNew() {
   };
   return (
     <>
-      <h1>{t('plans.new')}</h1>
+      <PageHead><h1>{t('plans.new')}</h1></PageHead>
       <p className="muted">{t('plans.newSub')}</p>
       {(error || optErr) && <Alert type="error" showIcon message={error || optErr} style={{ marginBottom: 12 }} />}
       <div className="card">
@@ -619,13 +620,14 @@ function PlanPage() {
   if (!p) return null;
   return (
     <>
-      <div className="ph-row">
+      <PageHead className="ph-row">
         <div>
           <h1>{p.name}</h1>
           <p className="muted"><Link to="/plans">{t('plans.title')}</Link></p>
         </div>
-      </div>
+      </PageHead>
       <Tabs
+        renderTabBar={subNavTabBar}
         activeKey={tab === 'chains' ? 'chains' : 'set'}
         onChange={(k) => nav(k === 'chains' ? `/plans/${p.id}/chains` : `/plans/${p.id}`)}
         items={[
@@ -678,7 +680,7 @@ function ApplyPage() {
   if (!pre) return null;
   return (
     <>
-      <h1>{t('plans.applyTitle', { plan: pre.plan.name, top: pre.top.name })}</h1>
+      <PageHead><h1>{t('plans.applyTitle', { plan: pre.plan.name, top: pre.top.name })}</h1></PageHead>
       <p className="muted">{t('plans.applySub')}</p>
       {pre.blocked && (
         <Alert type="error" showIcon style={{ marginBottom: 12 }}
@@ -741,7 +743,7 @@ function QuotaPage() {
   };
   return (
     <>
-      <h1>{t('plans.quotaTitle')}</h1>
+      <PageHead><h1>{t('plans.quotaTitle')}</h1></PageHead>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
       {chain && (
         <div className="card">

@@ -7,6 +7,7 @@ import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
 import { atSecond, loadFundRecords, signedMoney, type FundRecord } from '../fundRecords';
 import { LoadError, Wrap } from './common';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 门户 › 入金（B3-1 前端半；AC-04-02 未认证不给地址、AC-04-03 开关关隐藏地址并给原因、AC-04-04 开地址失败可重试）。
@@ -73,7 +74,7 @@ export function DepositPage() {
   if (!approved) {
     return (
       <div className="deposit">
-        <h1>{t('deposit.title')}</h1>
+        <PageHead><h1>{t('deposit.title')}</h1></PageHead>
         <Alert
           type="warning"
           showIcon
@@ -102,7 +103,7 @@ export function DepositPage() {
 
   return (
     <div className="deposit">
-      <h1>{t('deposit.title')}</h1>
+      <PageHead><h1>{t('deposit.title')}</h1></PageHead>
       <p className="hint">{t('deposit.sub')}</p>
 
       {load.kind === 'loading' && <Skeleton active paragraph={{ rows: 6 }} data-testid="dep-loading" />}

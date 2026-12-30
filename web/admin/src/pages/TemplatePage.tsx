@@ -9,6 +9,7 @@ import { useNarrow } from '../hooks';
 import { Bidi } from '../safeText';
 import { NoPermission } from './StaffPage';
 import { PlaceholderPage } from './PlaceholderPage';
+import { PageHead, SubNav } from '../components/PageHead';
 
 /**
  * 设置 › 通知模板（原型 v6 settings 页的 tpl 标签；说明书 32 的 TZ-3、TZ-4，技术方案 9.2；第 1 批 D3b）。要 XT-06。
@@ -112,38 +113,40 @@ export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' | 'types' | 'switch'
   const me = useMe();
   // 顺序照原型 v6：提醒邮箱、账户类型、应急开关、系统参数（crm-proto-gap#1 第 4 项，XT-03）、……、通知模板、审计日志（账户类型、应急开关第 2 批收尾从 MT5 页挪来）
   return (
-    <div className="tabs" role="tablist">
-      {can(me, 'XT-04') && (
-        <Link to="/settings/alert-recipients" role="tab" aria-selected={tab === 'mail'} className={tab === 'mail' ? 'on' : ''}>
-          {t('alert.tab')}
-        </Link>
-      )}
-      {can(me, 'XT-02') && (
-        <Link to="/settings/account-types" role="tab" aria-selected={tab === 'types'} className={tab === 'types' ? 'on' : ''}>
-          {t('sw.typesTab')}
-        </Link>
-      )}
-      {can(me, 'XT-05') && (
-        <Link to="/settings/switches" role="tab" aria-selected={tab === 'switch'} className={tab === 'switch' ? 'on' : ''}>
-          {t('sw.tab')}
-        </Link>
-      )}
-      {canParams(me) && (
-        <Link to="/settings/params" role="tab" aria-selected={tab === 'params'} className={tab === 'params' ? 'on' : ''}>
-          {t('param.tab')}
-        </Link>
-      )}
-      {can(me, 'XT-06') && (
-        <Link to="/settings/templates" role="tab" aria-selected={tab === 'tpl'} className={tab === 'tpl' ? 'on' : ''}>
-          {t('tpl.tab')}
-        </Link>
-      )}
-      {can(me, 'XT-08') && (
-        <Link to="/audit" role="tab" aria-selected={false}>
-          {t('menu.audit')}
-        </Link>
-      )}
-    </div>
+    <SubNav>
+      <div className="tabs" role="tablist">
+        {can(me, 'XT-04') && (
+          <Link to="/settings/alert-recipients" role="tab" aria-selected={tab === 'mail'} className={tab === 'mail' ? 'on' : ''}>
+            {t('alert.tab')}
+          </Link>
+        )}
+        {can(me, 'XT-02') && (
+          <Link to="/settings/account-types" role="tab" aria-selected={tab === 'types'} className={tab === 'types' ? 'on' : ''}>
+            {t('sw.typesTab')}
+          </Link>
+        )}
+        {can(me, 'XT-05') && (
+          <Link to="/settings/switches" role="tab" aria-selected={tab === 'switch'} className={tab === 'switch' ? 'on' : ''}>
+            {t('sw.tab')}
+          </Link>
+        )}
+        {canParams(me) && (
+          <Link to="/settings/params" role="tab" aria-selected={tab === 'params'} className={tab === 'params' ? 'on' : ''}>
+            {t('param.tab')}
+          </Link>
+        )}
+        {can(me, 'XT-06') && (
+          <Link to="/settings/templates" role="tab" aria-selected={tab === 'tpl'} className={tab === 'tpl' ? 'on' : ''}>
+            {t('tpl.tab')}
+          </Link>
+        )}
+        {can(me, 'XT-08') && (
+          <Link to="/audit" role="tab" aria-selected={false}>
+            {t('menu.audit')}
+          </Link>
+        )}
+      </div>
+    </SubNav>
   );
 }
 
@@ -237,10 +240,10 @@ function TemplateList() {
     );
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.settings')}</h1>
         <p className="hint" style={{ margin: "4px 0 0" }}>{t('tpl.sub')}</p>
-      </div>
+      </PageHead>
       <SettingsTabs tab="tpl" />
       {done && <Alert type="success" showIcon message={t('tpl.saved', { name: done.name, n: done.version })} style={{ marginBottom: 12 }} data-testid="done" />}
       <p className="hint">{t('tpl.listHint')}</p>
@@ -502,7 +505,7 @@ function TemplateEdit() {
   const tail = src.fixedTail?.[lang] ?? null;
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>
           <Link to="/settings/templates">{t('tpl.tab')}</Link> / {name(src)}
         </h1>
@@ -519,7 +522,7 @@ function TemplateEdit() {
             </>
           )}
         </p>
-      </div>
+      </PageHead>
       {locked ? (
         <Alert type="warning" showIcon message={t('tpl.lockedHint', { who: audienceText(t, recipientsOf(src)) })} style={{ marginBottom: 12 }} data-testid="locked-hint" />
       ) : (

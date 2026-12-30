@@ -8,6 +8,7 @@ import { useMe } from '../auth/me';
 import { DataList, type DataListHandle, type FilterDef, type ListState } from '../components/DataList';
 import { ErrorRetry, spanParams } from '../components/ListFilters';
 import { Bidi, hasControls, visibleControls } from '../safeText';
+import { PageHead } from '../components/PageHead';
 
 /** 站内信有变化（标已读、全部标已读）：顶栏铃铛重取未读数 */
 export const NOTICES_CHANGED_EVENT = 'crm:notices-changed';
@@ -200,14 +201,14 @@ export function NoticeListPage() {
   ];
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>{t('notices.title')}</h1>
         {!!unread && (
           <Popconfirm title={t('notices.readAllConfirm')} okText={t('notices.readAll')} cancelText={t('notices.cancel')} onConfirm={() => void readAll()}>
             <Button data-testid="read-all">{t('notices.readAll')}</Button>
           </Popconfirm>
         )}
-      </div>
+      </PageHead>
       <p className="hint">{t('notices.sub')}</p>
       <DataList<NoticeRow, Stats, Filters>
         id="notices"

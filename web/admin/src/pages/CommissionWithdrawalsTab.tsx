@@ -5,6 +5,7 @@ import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { money } from './CommissionPage';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 后台「佣金与日结 › 提佣单」（第 5 批 B5-4，SP-07；接口写死 GET /api/admin/commission/withdrawals）。
@@ -87,7 +88,7 @@ export function CommissionWithdrawalsTab() {
 
   return (
     <>
-      <h1>{t('cwd.listTitle')}</h1>
+      <PageHead><h1>{t('cwd.listTitle')}</h1></PageHead>
       <p className="muted">{t('cwd.listSub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
