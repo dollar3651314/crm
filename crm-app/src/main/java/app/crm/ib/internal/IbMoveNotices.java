@@ -15,6 +15,9 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -43,7 +46,15 @@ public class IbMoveNotices {
   private final Notices notices;
   private final StaffDirectory staffDir;
 
-  public IbMoveNotices(Customers customers, IbTrees trees, Notices notices, StaffDirectory staffDir) {
+  /**
+   * 提交后回调里直接写的（站内信、发件箱）各自另开事务（#273 审查 🟡2，crm-regression-fix-a#3）：监听器在提交后、清理前跑，线程上还挂着刚提交完的连接，
+   * 不开事务直接写会落进那条连接、回调全部跑完清理时才提交（arch/AfterCommitTxGuard 查）
+   */
+  private final TransactionTemplate own;
+
+  public IbMoveNotices(Customers customers, IbTrees trees, Notices notices, StaffDirectory staffDir, PlatformTransactionManager txm) {
+    this.own = new TransactionTemplate(txm);
+    this.own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.customers = customers;
     this.trees = trees;
     this.notices = notices;
@@ -57,7 +68,7 @@ public class IbMoveNotices {
       for (long id : staffDir.activeWithPerm(REVIEW_PERM)) {
         if (id == e.initiatorStaffId()) continue;
         try {
-          notices.add(id, "APPROVAL", "E-26", params, OBJ, e.no(), "E-26:" + e.no() + ":" + id);
+          own.executeWithoutResult(s -> notices.add(id, "APPROVAL", "E-26", params, OBJ, e.no(), "E-26:" + e.no() + ":" + id));
         } catch (RuntimeException ex) {
           log.warn("{} E-26 站内信没发出去：{}", e.no(), id, ex);
         }
@@ -113,7 +124,7 @@ public class IbMoveNotices {
     params.put("at", at);
     for (Long id : staff) {
       try {
-        notices.add(id, "APPROVAL", "E-27", params, OBJ, e.no(), "E-27:" + e.no() + ":" + id);
+        own.executeWithoutResult(s -> notices.add(id, "APPROVAL", "E-27", params, OBJ, e.no(), "E-27:" + e.no() + ":" + id));
       } catch (RuntimeException ex) {
         log.warn("{} E-27 员工站内信没发出去：{}", e.no(), id, ex);
       }

@@ -116,3 +116,39 @@ test('crm-funds-list#1 B 最近入金：读资金记录接口（只要入金、�
   await userEvent.click(screen.getByTestId('dep-recent-all'));
   expect(await screen.findByRole('heading', { level: 1, name: '资金记录' })).toBeInTheDocument();
 });
+
+// crm-proto-gap-2 新 14："等待确认，请不要重复转账"只在有在途入金（到了还没入账）时显示；读失败当没有（不挡地址）
+describe('crm-proto-gap-2 新 14 在途入金提示', () => {
+  const base = {
+    'GET /api/portal/fund-records?span=30d&kind=DEPOSIT': NO_RECORDS,
+    'GET /api/portal/deposit/address?chain=TRC20': { body: { chain: 'TRC20', enabled: true, address: 'TAddrTRC20', coin: 'USDT' } },
+  };
+  test('没有在途：不显示提示（以前常驻显示）', async () => {
+    const calls = backend({ ...base, 'GET /api/portal/deposit/in-transit': { body: { count: 0 } } });
+    renderAt();
+    expect(await screen.findByTestId('dep-address')).toHaveTextContent('TAddrTRC20');
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/portal/deposit/in-transit')).toBe(true));
+    await screen.findByTestId('dep-recent-empty');
+    expect(screen.queryByTestId('dep-wait')).toBeNull();
+  });
+  test('有 2 笔在途：显示"请不要重复转账"并写笔数', async () => {
+    backend({ ...base, 'GET /api/portal/deposit/in-transit': { body: { count: 2 } } });
+    renderAt();
+    const hint = await screen.findByTestId('dep-wait');
+    expect(hint).toHaveTextContent('有 2 笔入金已经到账、正在核对');
+    expect(hint).toHaveTextContent('请不要重复转账');
+  });
+  test('读在途失败：不显示提示，地址照常', async () => {
+    backend({ ...base, 'GET /api/portal/deposit/in-transit': { status: 500, body: { code: 'BOOM' } } });
+    renderAt();
+    expect(await screen.findByTestId('dep-address')).toHaveTextContent('TAddrTRC20');
+    await screen.findByTestId('dep-recent-empty');
+    expect(screen.queryByTestId('dep-wait')).toBeNull();
+  });
+  test('未认证：不请求在途接口', async () => {
+    const calls = backend({}, { body: { status: 'NONE', canEdit: true } });
+    renderAt();
+    await screen.findByTestId('dep-need-kyc');
+    expect(calls.some((c) => c.path.startsWith('/api/portal/deposit/'))).toBe(false);
+  });
+});

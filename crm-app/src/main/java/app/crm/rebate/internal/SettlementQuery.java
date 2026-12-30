@@ -163,21 +163,49 @@ public class SettlementQuery {
    * EXPLAIN 见 PR：按 IB 筛加时间段，走 idx_commission_item_ib_day 或 idx_commission_item_time（测试库行少，结果写在 PR）。
    */
   public Paging.Page<Map<String, Object>> myItems(long customerId, Integer size, String after, String span, String from, String to) {
+    return myItems(customerId, size, after, span, from, to, null);
+  }
+
+  /** 门户佣金明细的筛选（crm-proto-gap-2 H3）：成交号（只认数字，整号匹配）、状态（{@link #MY_STATUSES}）、产品（品种，整名匹配）；都可空 */
+  public record MyFilter(String deal, String status, String symbol) {}
+
+  /**
+   * 门户佣金明细三种状态（原型 ibcomm）：待结算 / 已结算 / 未配返佣·记 0。未配返佣的明细（reason = UNCONFIGURED，金额 0）单独一类，
+   * 不再算进待结算、已结算，三类互斥、加起来 = 全部。
+   */
+  public static final Set<String> MY_STATUSES = Set.of("PENDING", "SETTLED", "UNCONFIGURED");
+
+  /**
+   * 同上，再加成交号、状态、产品筛选（crm-proto-gap-2 H3，原型 外部门户 ibcomm）。
+   * <p>回应的 {@code stats} 按<b>筛完的全部行</b>算（不是只算这一页，LB-3）：成交笔数 {@code deals}、计佣手数 {@code lots}、我拿合计 {@code amount}；
+   * 另给 {@code symbols}（这个时间段里出现过的品种，给"产品"下拉用，不受成交号、状态、产品筛选影响）。
+   * <p>每行加"按哪版规则"：{@code plan}（方案名）、{@code planVersion}（方案版本号）、{@code chainVersion}（链路额度版本号，没有为空）、
+   * {@code unconfigured}（未配返佣、记 0 时为 true，这时三个版本字段都为空）。只给版本号，不给自增 id（C162）。
+   */
+  public Paging.Page<Map<String, Object>> myItems(long customerId, Integer size, String after, String span, String from, String to, MyFilter f) {
     long ib = ibOf(customerId);
     app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging pg = Paging.of(size, after);
-    List<Object> args = new ArrayList<>();
-    args.add(ib);
-    String base = " FROM commission_item i WHERE i.ib_id = ?";
+    List<Object> rangeArgs = new ArrayList<>();
+    rangeArgs.add(ib);
+    String rangeBase = " FROM commission_item i WHERE i.ib_id = ?";
     if (range != null) {
-      base += range.sql("i.time_utc");
-      args.addAll(range.args());
+      rangeBase += range.sql("i.time_utc");
+      rangeArgs.addAll(range.args());
     }
-    long total = jdbc.queryForObject("SELECT COUNT(*)" + base, Long.class, args.toArray());
+    List<Object> args = new ArrayList<>(rangeArgs);
+    String base = rangeBase + myFilterSql(f, args);
+    Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS cnt, COALESCE(SUM(i.volume_raw), 0) AS vol, COALESCE(SUM(i.amount), 0) AS amt" + base,
+        args.toArray());
+    long total = ((Number) agg.get("cnt")).longValue();
+    List<String> symbols = jdbc.queryForList("SELECT DISTINCT i.symbol" + rangeBase + " ORDER BY i.symbol", String.class, rangeArgs.toArray());
     String keyset = pg.keyset(ITEM_CURSOR, false, args);
     args.add(pg.fetch());
-    List<Map<String, Object>> rows = jdbc.queryForList("SELECT i.id, i.deal, i.login, i.symbol, i.volume_raw, i.rate_per_lot, i.amount, i.status, i.server_day, i.settle_day, i.time_utc"
-        + base + keyset + " ORDER BY i.time_utc DESC, i.id DESC LIMIT ?", args.toArray());
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT i.id, i.deal, i.login, i.symbol, i.volume_raw, i.rate_per_lot, i.amount, i.status, i.server_day,"
+        + " i.settle_day, i.time_utc, i.reason, pv.version_no AS plan_ver, p.name AS plan_name, cv.version_no AS chain_ver"
+        + " FROM (SELECT i.*" + base + keyset + " ORDER BY i.time_utc DESC, i.id DESC LIMIT ?) i"
+        + " LEFT JOIN plan_version pv ON pv.id = i.plan_version_id LEFT JOIN rebate_plan p ON p.id = pv.plan_id"
+        + " LEFT JOIN chain_quota_version cv ON cv.id = i.chain_version_id ORDER BY i.time_utc DESC, i.id DESC", args.toArray());
     List<Map<String, Object>> items = new ArrayList<>();
     String next = null;
     for (int k = 0; k < rows.size(); k++) {
@@ -198,9 +226,51 @@ public class SettlementQuery {
       m.put("rate", ((BigDecimal) r.get("rate_per_lot")).toPlainString());
       m.put("amount", ((BigDecimal) r.get("amount")).toPlainString());
       m.put("status", r.get("status"));
+      boolean unconfigured = UNCONFIGURED.equals(r.get("reason"));
+      m.put("unconfigured", unconfigured);
+      m.put("plan", unconfigured ? null : r.get("plan_name"));
+      m.put("planVersion", unconfigured || r.get("plan_ver") == null ? null : ((Number) r.get("plan_ver")).intValue());
+      m.put("chainVersion", unconfigured || r.get("chain_ver") == null ? null : ((Number) r.get("chain_ver")).intValue());
       items.add(m);
     }
-    return new Paging.Page<>(items, total, pg.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
+    Map<String, Object> stats = new LinkedHashMap<>();
+    stats.put("deals", total);
+    stats.put("lots", lots(((Number) agg.get("vol")).longValue()));
+    stats.put("amount", new BigDecimal(String.valueOf(agg.get("amt"))).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+    stats.put("symbols", symbols);
+    return new Paging.Page<>(items, total, pg.size(), next, app.crm.common.web.DayRange.withRange(stats, range));
+  }
+
+  static final String UNCONFIGURED = "UNCONFIGURED";
+
+  /** 门户佣金明细筛选的 SQL 片段（参数追加进 args）；成交号不是数字、状态不认识回 400 BAD_FILTER */
+  static String myFilterSql(MyFilter f, List<Object> args) {
+    if (f == null) return "";
+    StringBuilder sql = new StringBuilder();
+    String deal = f.deal() == null ? "" : f.deal().strip().replaceFirst("^#", "");
+    if (!deal.isEmpty()) {
+      if (!deal.matches("\\d{1,19}")) throw new BizException(400, "BAD_FILTER", "成交号只能是数字");
+      sql.append(" AND i.deal = ?");
+      args.add(new java.math.BigInteger(deal));
+    }
+    String st = f.status() == null ? "" : f.status().strip();
+    if (!st.isEmpty()) {
+      if (!MY_STATUSES.contains(st)) throw new BizException(400, "BAD_FILTER", "状态只能是待结算、已结算、未配返佣");
+      if (UNCONFIGURED.equals(st)) {
+        sql.append(" AND i.reason = ?");
+        args.add(UNCONFIGURED);
+      } else {
+        sql.append(" AND i.status = ? AND (i.reason IS NULL OR i.reason <> ?)");
+        args.add(st);
+        args.add(UNCONFIGURED);
+      }
+    }
+    String sym = f.symbol() == null ? "" : f.symbol().strip();
+    if (!sym.isEmpty()) {
+      sql.append(" AND i.symbol = ?");
+      args.add(sym);
+    }
+    return sql.toString();
   }
 
   private long ibOf(long customerId) {
