@@ -6,8 +6,8 @@ import { api } from './api';
  */
 export type FundKind = 'DEPOSIT' | 'WITHDRAW' | 'TRANSFER' | 'ADJUSTMENT';
 export const FUND_KINDS: FundKind[] = ['DEPOSIT', 'WITHDRAW', 'TRANSFER', 'ADJUSTMENT'];
-export type FundState = 'DONE' | 'IN_PROGRESS' | 'PARTIAL' | 'FAILED' | 'CANCELLED' | 'REVERSED';
-export const FUND_STATES: FundState[] = ['DONE', 'IN_PROGRESS', 'PARTIAL', 'FAILED', 'CANCELLED', 'REVERSED'];
+export type FundState = 'DONE' | 'IN_PROGRESS' | 'PARTIAL' | 'FAILED' | 'REJECTED' | 'PAY_FAILED' | 'CANCELLED' | 'REVERSED';
+export const FUND_STATES: FundState[] = ['DONE', 'IN_PROGRESS', 'PARTIAL', 'FAILED', 'REJECTED', 'PAY_FAILED', 'CANCELLED', 'REVERSED'];
 
 export interface FundRecord {
   kind: FundKind;

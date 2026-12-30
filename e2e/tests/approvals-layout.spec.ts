@@ -13,7 +13,7 @@ const row = (id: number, over: object = {}) => ({
   no: `APR-20261209-${String(id).padStart(4, '0')}`,
   type: 'TEST',
   typeName: { zh: '测试审批', en: 'Test approval' },
-  summary: id % 2 ? `出金 1,200.00 USD · TRC20 · 新地址（只提示）· 客户 王小明 C10021 第 ${id} 张` : LONG_EN,
+  summary: id % 2 ? `出金 1,200.00 USDT · TRC20 · 新地址（只提示）· 客户 王小明 C10021 第 ${id} 张` : LONG_EN,
   initiatorType: id % 3 ? 'STAFF' : 'CUSTOMER',
   initiatorName: id % 3 ? '发起人I' : 'Nguyen Van An',
   createdAt: '2026-12-09 10:00:00',
@@ -37,7 +37,7 @@ const ROWS = [
 const LIST = { rows: ROWS, types: [{ type: 'TEST', zh: '测试审批', en: 'Test approval' }], limit: 500, claimMinutes: 30, canCreateTest: true };
 const DETAIL = {
   ...ROWS[2],
-  summary: `${LONG_EN}：出金 8,000.00 USD（大额）· TRC20 · 客户有欠款 25.00`,
+  summary: `${LONG_EN}：出金 8,000.00 USDT（大额）· TRC20 · 客户有欠款 25.00`,
   refId: 'W0016',
   resultReason: null,
   canWithdraw: false,

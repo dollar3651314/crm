@@ -122,7 +122,7 @@ public class PortalWithdrawalsController {
     m.put("requestId", r.requestId());
     // B7-2：恢复数据后的"待财务确认"对门户就是付款处理中（不露恢复数据的内部状态），不能撤回
     m.put("status", "PENDING_FIN_CONFIRM".equals(r.status()) ? "PAYING" : r.status());
-    m.put("statusText", statusText(r.status()));
+    m.put("statusText", WithdrawStatusTexts.of(r.status()));
     m.put("cancellable", "PENDING".equals(r.status())
         || ("WAIT_PAYMENT".equals(r.status()) && !service.activeReasons(r.id()).isEmpty()));
     if ("PAYOUT_UNKNOWN".equals(r.status())) {
@@ -137,18 +137,6 @@ public class PortalWithdrawalsController {
     m.put("createdAt", r.createdAt());
     m.put("sentAt", r.sentAt());
     return m;
-  }
-
-  private static String statusText(String status) {
-    return switch (status == null ? "" : status) {
-      case "PENDING" -> "待审批";
-      case "PAYING", "WAIT_PAYMENT", "PAYOUT_UNKNOWN", "PENDING_FIN_CONFIRM" -> "付款处理中";
-      case "REFUNDED" -> "已退回钱包";
-      case "DONE" -> "已完成";
-      case "FAILED", "REJECTED" -> "已拒绝";
-      case "WITHDRAWN" -> "已撤回";
-      default -> "处理中";
-    };
   }
 
 }

@@ -31,7 +31,7 @@ public class FundRecordsService {
   static final int REASON_SUMMARY = 60;
 
   public static final Set<String> KINDS = Set.of("DEPOSIT", "WITHDRAW", "TRANSFER", "ADJUSTMENT");
-  public static final Set<String> STATES = Set.of("DONE", "IN_PROGRESS", "PARTIAL", "FAILED", "CANCELLED", "REVERSED");
+  public static final Set<String> STATES = Set.of("DONE", "IN_PROGRESS", "PARTIAL", "FAILED", "REJECTED", "PAY_FAILED", "CANCELLED", "REVERSED");
 
   private static final String TYPES = "('DEPOSIT','WITHDRAW','WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT','ADJUSTMENT','MT5_BALANCE')";
 
@@ -225,10 +225,15 @@ public class FundRecordsService {
     }
   }
 
+  /**
+   * 出金单 → 门户资金记录的状态（crm-regression-fix-a#1 🟡14：和出金页同一个说法）：审批驳回是"已驳回"（REJECTED），
+   * 付款失败退回钱包是"付款失败"（PAY_FAILED），不再都叫"失败"；"失败"（FAILED）只留给划转
+   */
   static String withdrawState(String s) {
     return switch (s) {
       case "DONE" -> "DONE";
-      case "REJECTED", "REFUNDED" -> "FAILED";
+      case "REJECTED" -> "REJECTED";
+      case "REFUNDED" -> "PAY_FAILED";
       case "WITHDRAWN" -> "CANCELLED";
       default -> "IN_PROGRESS";
     };

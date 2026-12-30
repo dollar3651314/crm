@@ -224,7 +224,7 @@ test('筛选和搜索：按状态、来源筛，搜单号 / 内容 / 提交人�
       '/api/admin/approvals?tab=all&span=30d': () =>
         json(
           list([
-            row({ id: 1, no: 'B1', summary: '出金 1,200 USD' }),
+            row({ id: 1, no: 'B1', summary: '出金 1,200 USDT' }),
             row({ id: 2, no: 'B2', summary: '改杠杆', initiatorType: 'CUSTOMER', initiatorName: 'Sarah' }),
             row({ id: 3, no: 'B3', status: 'REJECTED', due: null, canAct: false, why: 'FINISHED' }),
           ]),

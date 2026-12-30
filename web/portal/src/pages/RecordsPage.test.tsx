@@ -125,6 +125,26 @@ test('crm-usdt-wording#1 入金实付和入账不一样：说明栏附"实付 10
   expect(await screen.findByText('TRC20 · Paid 100.004 USDT (credited to 2 decimals)')).toBeInTheDocument();
 });
 
+test('🟡14 被驳回的出金写"已驳回"、付款失败退回的写"付款失败，已退回钱包"，和出金页同一个说法；划转失败仍是"失败"；状态筛选有这两项', async () => {
+  const calls = backend({ 'GET /api/portal/fund-records': { body: { ...PAGE, items: [
+    rec({ kind: 'WITHDRAW', type: 'WITHDRAW', status: 'REJECTED', state: 'REJECTED', amount: '-10.00' }),
+    rec({ kind: 'WITHDRAW', type: 'WITHDRAW', status: 'REFUNDED', state: 'PAY_FAILED', amount: '-11.00', createdAt: '2026-12-15T07:00:00' }),
+    rec({ kind: 'TRANSFER', type: 'MT5_TO_WALLET', status: 'FAILED', state: 'FAILED', amount: '15.00', chain: null, login: 5100001, createdAt: '2026-12-14T07:00:00' }),
+  ], total: 3 } } });
+  renderAt('/records');
+  const table = await screen.findByTestId('rec-table');
+  const rows = within(table).getAllByRole('row').slice(1);
+  expect(rows[0]).toHaveTextContent('已驳回');
+  expect(rows[0]).not.toHaveTextContent('失败');
+  expect(rows[1]).toHaveTextContent('付款失败，已退回钱包');
+  expect(rows[2]).toHaveTextContent('失败');
+  await userEvent.click(within(screen.getByTestId('rec-state')).getByRole('combobox'));
+  await userEvent.click(await screen.findByTitle('已驳回'));
+  await waitFor(() => expect(calls.some((c) => c.path.includes('state=REJECTED'))).toBe(true));
+  await userEvent.click(within(screen.getByTestId('rec-state')).getByRole('combobox'));
+  expect(await screen.findByTitle('付款失败，已退回钱包')).toBeInTheDocument();
+});
+
 // crm-proto-gap-2 H1：搜索框（交易哈希、MT5 账号）发 q 参数、统计卡跟着后端回的变；入金 / 出金行写交易哈希；清除筛选把搜索也清掉
 describe('crm-proto-gap-2 H1 资金记录搜索', () => {
   test('搜交易哈希：带 q 和时间段一起发；统计卡按搜到的；行里写交易哈希；清除筛选回到不带 q', async () => {

@@ -92,7 +92,7 @@ class PortalFundRecordsTest extends PortalTestSupport {
     List<String> shape = new ArrayList<>();
     for (JsonNode it : r.get("items")) shape.add(it.get("type").asString() + "|" + it.get("state").asString() + "|" + it.get("amount").asString());
     assertThat(shape).as("按时间新 → 旧；出金、钱包 → MT5 为负，MT5 → 钱包、入金为正").containsExactly(
-        "DEPOSIT|DONE|100.00", "DEPOSIT|REVERSED|50.00", "WITHDRAW|DONE|-30.00", "WITHDRAW|IN_PROGRESS|-20.00", "WITHDRAW|FAILED|-10.00",
+        "DEPOSIT|DONE|100.00", "DEPOSIT|REVERSED|50.00", "WITHDRAW|DONE|-30.00", "WITHDRAW|IN_PROGRESS|-20.00", "WITHDRAW|REJECTED|-10.00",
         "WALLET_TO_MT5|DONE|-40.00", "MT5_TO_WALLET|FAILED|15.00", "TRANSFER_PARENT|PARTIAL|25.00", "ADJUSTMENT|DONE|-3.00",
         "MT5_BALANCE|DONE|7.00");
     JsonNode adj = r.get("items").get(8);
@@ -108,7 +108,10 @@ class PortalFundRecordsTest extends PortalTestSupport {
 
     getAs("/api/portal/fund-records?kind=DEPOSIT", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2))
         .andExpect(jsonPath("$.stats.depositSum").value("100.00")).andExpect(jsonPath("$.stats.withdrawSum").value("0.00"));
-    getAs("/api/portal/fund-records?state=FAILED", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2));
+    // 🟡14：被驳回的出金是"已驳回"（REJECTED），"失败"只剩划转那一笔
+    getAs("/api/portal/fund-records?state=FAILED", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+    getAs("/api/portal/fund-records?state=REJECTED", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("WITHDRAW"));
     getAs("/api/portal/fund-records?kind=TRANSFER&state=PARTIAL", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
     getAs("/api/portal/fund-records?span=all", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(11))
         .andExpect(jsonPath("$.stats.depositSum").value("140.00"));

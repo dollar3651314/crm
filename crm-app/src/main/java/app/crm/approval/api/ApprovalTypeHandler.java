@@ -79,7 +79,7 @@ public interface ApprovalTypeHandler {
   default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 
   /**
-   * 金额类审批通过的金额（B6-10，说明书 32 的 E-46 / E-47、技术方案 98 的 N13）：出金、调账、提佣返回单上的金额（绝对值，USD），别的类型返回 null。
+   * 金额类审批通过的金额（B6-10，说明书 32 的 E-46 / E-47、技术方案 98 的 N13）：出金、调账、提佣返回单上的金额（绝对值，USDT），别的类型返回 null。
    * 在 {@link #onApproved} 之后、同一事务里调，subject 是 {@link #lockSubject} 锁住时读到的（金额不再普通读）。
    */
   default java.math.BigDecimal approvedAmount(Approval a, Object subject) {

@@ -38,7 +38,7 @@ test('AC-04-51 后台日报页：按服务器日显示，出金 / 手数 / 佣�
   expect(await screen.findByTestId('report-asof', {}, LONG)).toHaveTextContent('按服务器日；数据截至 09:30:00。');
   expect(await screen.findByText('2026-10-15', {}, LONG)).toBeInTheDocument();
   const table = screen.getByRole('table');
-  for (const h of ['服务器日', '注册', '认证', '首次入金人数', '入金 USD', '出金 USD', '净入金 USD', '手数', '佣金 USD']) {
+  for (const h of ['服务器日', '注册', '认证', '首次入金人数', '入金 USDT', '出金 USDT', '净入金 USDT', '手数', '佣金 USDT']) {
     expect(within(table).getAllByText(h).length).toBeGreaterThan(0);
   }
   expect(within(table).queryByText('手续费')).toBeNull();
@@ -47,7 +47,7 @@ test('AC-04-51 后台日报页：按服务器日显示，出金 / 手数 / 佣�
   expect(screen.getByTestId('report-note')).toHaveTextContent('入金按客户实付金额；手续费线下算账，日报不显示（FL-Q21 Amos 12-08）。');
 });
 
-test('B4-1 后台日报页：出金 USD 显示已完成出金，净入金 = 入金 − 出金；手数 / 佣金仍为—', async () => {
+test('B4-1 后台日报页：出金 USDT 显示已完成出金，净入金 = 入金 − 出金；手数 / 佣金仍为—', async () => {
   const withWithdraw = {
     ...page,
     items: [{ ...page.items[0], withdrawTotal: '40.00', netDeposit: '60.12' }],
