@@ -13,7 +13,7 @@ const ADDR = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE';
 const EMPTY = { items: [], total: 0, size: 20, next: null, stats: {} };
 
 const PORTAL_PAGES = ['/', '/money', '/deposit', '/withdraw', '/transfer', '/records', '/accounts', '/kyc', '/me', '/messages', '/ib', '/ib/clients', '/ib/rates', '/commission', '/invite'];
-const ADMIN_PAGES = ['/home', '/customers', '/follow', '/assign', '/approvals', '/funds', '/funds/recon', '/funds/restore-check', '/mt5', '/ibtree', '/ibapps', '/commission',
+const ADMIN_PAGES = ['/home', '/customers', '/follow', '/assign', '/approvals', '/funds', '/funds?tab=withdraw', '/funds/recon', '/funds/restore-check', '/mt5', '/ibtree', '/ibapps', '/commission',
   '/plans', '/report', '/perf', '/risk', '/staff', '/staff/roles', '/audit', '/notices', '/settings', '/settings/params', '/settings/switches', '/settings/templates',
   '/settings/account-types', '/settings/alert-recipients', '/sim-mailbox', '/sim-console', '/customers/7'];
 
@@ -32,8 +32,13 @@ const PORTAL_DATA: Record<string, unknown> = {
     credit: '0', status: 'ACTIVE', openedAt: '2026-12-01T10:00:00', equity: '1234567.89', positions: 0 })), orders: [], paused: false, serverName: 'Broker-Live', accountLimit: 5 },
   '/api/portal/accounts/types': { items: [{ code: 'STD', nameZh: '标准账户', nameEn: 'Standard', tiers: [100, 200] }] },
   '/api/portal/leverage': { orders: [] },
-  '/api/portal/fund-records': { items: [{ kind: 'WITHDRAW', status: 'DONE', amount: '-1234567.89', at: '2026-12-08T09:00:00', note: LONG, chain: 'TRC20', login: null }],
-    total: 1, size: 20, next: null, stats: { count: 1, depositSum: '0.00', withdrawSum: '-1234567.89', net: '-1234567.89', from: '2026-11-11', to: '2026-12-10' } },
+  // 形状照 RecordsPage.test.tsx 的 rec()（#272 审查 🟡1：原来写的 at 字段不对，行没画出来）
+  '/api/portal/fund-records': { items: [
+    { kind: 'WITHDRAW', type: 'WITHDRAW', status: 'PAYING', state: 'IN_PROGRESS', amount: '-1234567.89', login: null, toLogin: null, chain: 'TRC20', note: null, createdAt: '2026-12-08T09:00:00' },
+    { kind: 'ADJUSTMENT', type: 'ADJUSTMENT', status: 'DONE', state: 'DONE', amount: '-1234567.89', login: null, toLogin: null, chain: null, note: LONG, createdAt: '2026-12-08T08:00:00' },
+    { kind: 'TRANSFER', type: 'TRANSFER_PARENT', status: 'PARTIAL', state: 'PARTIAL', amount: '1234567.89', login: 5100231, toLogin: 5100232, chain: null, note: null, createdAt: '2026-12-08T07:00:00' }],
+    total: 3, truncated: false, size: 20, next: null,
+    stats: { count: 3, depositSum: '0.00', depositCount: 0, withdrawSum: '1234567.89', withdrawCount: 1, net: '-1234567.89', from: '2026-11-11', to: '2026-12-10' } },
   '/api/portal/ib/rates': { plan: LONG, version: { chainVersion: 1, effectiveFrom: '2026-12-01T00:00:00' }, columns: [{ kind: 'DIRECT', via: null }],
     rows: [{ typeZh: '标准账户', typeEn: 'Standard', product: 'FX', single: false, rates: ['6.00'] }] },
 };
@@ -67,7 +72,23 @@ const ADMIN_DATA: Record<string, unknown> = {
   '/api/admin/alert-recipients': { categories: [], securityEmails: [], emailMax: 10 },
   '/api/admin/perf/board': { day: '2026-12-10', today: true, asOf: null, snapshot: false, scope: 'ALL',
     totals: { deposit: '0.00', withdraw: '0.00', netDeposit: '0.00', lots: '0.00', newAccounts: 0, firstDeposits: 0 }, rows: [] },
-  '/api/admin/approvals': { rows: [], types: [], limit: 50, claimMinutes: 30, canCreateTest: false, now: '2026-12-10 10:00:00' },
+  // #272 审查 🟡1：手机上常用、会出现长串的页都带一行长数据（审批中心、客户列表、出金、风控限制、审计日志；门户资金记录、交易账号在 PORTAL_DATA）
+  '/api/admin/approvals': { rows: [{ id: 31, no: 'APR-20261210-000031', type: 'WITHDRAW', typeName: { zh: '出金审批', en: 'Withdrawal approval' },
+    summary: `${LONG} 出金 1,234,567.89 USDT 到 ${ADDR}（${LONG}）`, initiatorType: 'CUSTOMER', initiatorName: LONG, createdAt: '2026-12-10 09:00:00', status: 'CLAIMED',
+    claimedByName: LONG, claimedByMe: true, due: { state: 'RED', seconds: -3600, deadline: '2026-12-10 08:00:00' }, finishedAt: null, canAct: true }],
+    types: [{ type: 'WITHDRAW', zh: '出金审批', en: 'Withdrawal approval' }], limit: 50, claimMinutes: 30, canCreateTest: false, now: '2026-12-10 10:00:00' },
+  '/api/admin/customers': { items: [{ id: 7, customerNo: 'C8M3QZ7KD2X6', email: 'konstantinopolskaya.wahlberg@example.invalid', name: LONG, countryCode: 'MY', status: 'ACTIVE',
+    salesId: 3, salesName: LONG, parentIbName: LONG, parentIbNo: 'C8M3QZ7KD2X1', tags: [{ id: 1, name: LONG }], createdAt: '2026-12-09T11:00', refSource: 'PROMO_LINK',
+    kycVerifiedAt: '2026-12-09T12:00:00', lastLoginAt: '2026-12-10T08:00:00', lastFollowUp: LONG, lastFollowUpAt: '2026-12-10T09:00:00' }], total: 1, size: 10, next: null, stats: { verified: 1 } },
+  '/api/admin/funds/withdrawals': { items: [{ id: 9, txNo: 'WDR-261208-000009', customerNo: 'C8M3QZ7KD2X6', customerName: LONG, status: 'PAYOUT_UNKNOWN', amount: '1234567.89',
+    chain: 'TRC20', address: ADDR, payoutNo: 'PO-2612080000000009', payoutState: 'UNKNOWN', suspended: true, suspendReasons: ['RISK'], payoutMismatch: false, reason: LONG,
+    unknownAt: '2026-12-08T10:00:00', txHash: HASH, createdAt: '2026-12-08T08:00:00' }], total: 1, size: 20, next: null, stats: { from: '2026-11-11', to: '2026-12-10' } },
+  '/api/admin/risk/restrictions': { items: [{ id: 1, customerId: 7, customerNo: 'C8M3QZ7KD2X6', customerName: LONG, type: 'WITHDRAWAL', status: 'ACTIVE', reason: LONG,
+    addedByName: LONG, addedAt: '2026-12-09T02:00:00', releasedByName: null, releasedAt: null, releaseReason: null }], total: 1, size: 20, next: null, stats: { from: '2026-11-10', to: '2026-12-09' } },
+  '/api/admin/audit': { items: [{ id: 1, at: '2026-12-10 09:00:00', actorType: 'STAFF', actorId: 7, actorName: LONG, category: '资金', objectType: 'customer', objectId: '7',
+    objectName: LONG, action: '驳回', before: '{"status":"CLAIMED"}', after: `{"status":"REJECTED","address":"${ADDR}"}`, extra: null, ip: '2001:db8:85a3::8a2e:370:7334', reason: LONG,
+    highRisk: true }], total: 1, size: 10, next: null, stats: {} },
+  '/api/admin/audit/options': { categories: ['资金'], actors: [], actions: [] },
   '/api/admin/funds/ledger': { items: [{ id: 5, txNo: 'TRF-261208-000005', type: 'WALLET_TO_MT5', status: 'DONE', reversed: false, customerNo: 'C8M3QZ7KD2X1', customerName: LONG,
     amount: '1234567.89', login: 5100231, toLogin: null, chain: null, topupNo: null, payoutNo: null, mt5Deal: '880001', reason: '钱包 → MT5 划转', paidAmount: null, creditedAmount: null,
     diffAmount: null, pendingDiff: 0, createdAt: '2026-12-08T09:00:00' }], total: 1, size: 20, next: null,
@@ -133,6 +154,13 @@ for (const lang of ['zh-CN', 'en'] as const) {
         expect(b.x + b.width, `门户 ${p}（${lang}）：第 ${i + 1} 个选项右边出界（${Math.round(b.x + b.width)}）`).toBeLessThanOrEqual(W - 16);
       }
     }
+    // 资金记录、交易账号带长数据（#272 审查 🟡1）：那一行真的画出来了
+    await page.goto('/records');
+    await expect(page.getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/).first(), `门户 /records（${lang}）：长数据那一行没画出来`).toBeAttached();
+    await pageWidth(page, `门户 /records 带长数据（${lang}）`);
+    await page.goto('/accounts');
+    await expect(page.getByText(/5100232/).first(), `门户 /accounts（${lang}）：账号卡片没画出来`).toBeAttached();
+    await pageWidth(page, `门户 /accounts 带数据（${lang}）`);
     // 出金页：哈希折行显示完整
     await page.goto('/withdraw');
     const hash = page.getByTestId('wd-txhash');
@@ -152,6 +180,12 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.goto(`/admin${p}`);
       await pageWidth(page, `后台 ${p}（${lang}）`);
       expect(errors, `后台 ${p}：页面报错（假数据对不上就补进 ADMIN_DATA，别让页面白屏了还算量过）`).toEqual([]);
+    }
+    // 带了长数据的页（#272 审查 🟡1）：长名字真的显示出来了（接口形状对不上、页面没画行，整页宽量过也不算数）
+    for (const p of ['/approvals', '/customers', '/funds?tab=withdraw', '/risk', '/audit']) {
+      await page.goto(`/admin${p}`);
+      await expect(page.getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/).first(), `后台 ${p}（${lang}）：长数据那一行没画出来`).toBeAttached();
+      await pageWidth(page, `后台 ${p} 带长数据（${lang}）`);
     }
     // 客户档案的出金钱包地址表（🟡5）：两行都出来了，整页不横滑（表格自己横滑）
     await page.goto('/admin/customers/7');

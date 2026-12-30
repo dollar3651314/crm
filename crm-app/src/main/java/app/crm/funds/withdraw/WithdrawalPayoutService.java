@@ -488,7 +488,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (topUp.tg1Online()) {
       TopUpPayout.PayoutResponse found = topUp.queryByMerchantRef(peek.txNo());
       if (found.ok() && found.withdrawalNo() != null) {
-        markUnknown(withdrawalId, attempts(peek), "TG-1 查到 TopUP 已有付款，客户撤回被拒，转财务待办");
+        markUnknown(withdrawalId, attempts(peek), "按单号在 TopUP 查到已有付款，客户撤回被拒，转财务待办");
         throw new BizException(409, STATE_CHANGED, "状态已变化，请刷新");
       }
     }

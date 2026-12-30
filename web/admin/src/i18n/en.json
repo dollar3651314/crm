@@ -2382,7 +2382,7 @@
   },
   "restore": {
     "pending": "Data restore pending confirmation (restored at {{at}})",
-    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, the owner confirms on the server; then super admins turn the switches back on one by one.",
+    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, the administrator in charge confirms on the server; then super admins turn the switches back on one by one.",
     "toCheck": "Go to restore check"
   },
   "restoreCheck": {
@@ -2414,7 +2414,7 @@
     "title": "Restore check",
     "noPerm": "No permission for restore check (ZJ-06)",
     "none": "No data restore on record; nothing to check",
-    "listTitle": "Checklist (check every item before the owner confirms on the server)",
+    "listTitle": "Checklist (check every item before the administrator in charge confirms on the server)",
     "restored": "Restored at {{at}} to the backup of {{point}}",
     "group": "Category",
     "total": "Total",
@@ -2424,7 +2424,7 @@
       "marked": "Approving withdrawals, adjustments and transfers marked after restore",
       "waiting": "Approved, waiting adjustments and commission withdrawals"
     },
-    "allDone": "All checked; ready for the owner to confirm on the server",
+    "allDone": "All checked; ready for the administrator in charge to confirm on the server",
     "left": "{{n}} item(s) left to check",
     "gateNote": "\"Not found\" can be marked for resend only after the gate: the later of the last send and the restore command + 24 hours (TopUP may still be processing).",
     "wdTitle": "Withdrawals pending finance confirmation (attach a TopUP record no. or screenshot file name; high-risk audit)",
