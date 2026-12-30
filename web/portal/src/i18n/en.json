@@ -87,7 +87,7 @@
   "err": {
     "network": "Can't reach the server. What you entered is kept.",
     "TOO_FREQUENT": "Too many attempts. Try again in {{minutes}} min.",
-    "WITHDRAW_RATE_LIMITED": "Too many withdrawal submissions: up to {{limit}} per minute, and rejected ones count too. Try again in {{minutes}} min; your verification code is still valid.",
+    "WITHDRAW_RATE_LIMITED": "Too many withdrawal submissions: up to {{limit}} per minute, including ones rejected for amount, address or similar rules. Try again in {{minutes}} min.",
     "LIMITER_code": "System busy. No code was sent. Please try later.",
     "LIMITER_submit": "System busy. Nothing was submitted. Please try later.",
     "BUSY": "Too busy right now. Please retry shortly.",

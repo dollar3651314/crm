@@ -93,6 +93,17 @@ test('绕过：脚本里的豁免对象（check-usdt 的 ALLOW）加一个键报
   assert.throws(() => read(JS, src(`Object.fromEntries([])`)), /对象字面量/);
 });
 
+test('绕过：声明以外往 ALLOW 加键（下标、点、重新赋值、Object.assign / defineProperty）都报；只读用法不报（#267 审查 🟡5）', () => {
+  const JS = { kind: 'jsKeys', field: 'ALLOW' };
+  const base = "export const ALLOW = {};\n";
+  for (const late of ["ALLOW['web/a.tsx'] = '理由一二三四五六七八九';", "ALLOW.x = '理由';", "Object.assign(ALLOW, { 'web/a.tsx': '理由' });",
+    "Object.defineProperty(ALLOW, 'web/a.tsx', { value: '理由' });", "Object.defineProperties(ALLOW, {});"]) {
+    assert.throws(() => read(JS, base + late), /只许在声明里写/, late);
+  }
+  assert.deepEqual(read(JS, base + 'export function problems(files, allow = ALLOW) { return Object.keys(allow); }\nif (ALLOW === null) {}'), []);
+  assert.throws(() => read(JS, "export let ALLOW = {};\nALLOW = { 'x': 'y' };"), /只许在声明里写|找不到常量/);
+});
+
 test('绕过：模板种子允许写 USD 的最后版本 LAST_LEGACY_VERSION 调大要报（#265 审查 🟡4）', () => {
   const L = LISTS.find((l) => l.field === 'LAST_LEGACY_VERSION');
   assert.ok(L && L.kind === 'int');
