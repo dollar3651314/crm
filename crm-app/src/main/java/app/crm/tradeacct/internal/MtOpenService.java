@@ -1,5 +1,6 @@
 package app.crm.tradeacct.internal;
 
+import app.crm.risk.api.Restrictions;
 import app.crm.restore.api.RestoreGate;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
@@ -93,13 +94,18 @@ public class MtOpenService {
   /** 每个客户最多几个交易账号（D-Q14；crm-proto-gap#1 第 4 项起在后台"系统参数"改，默认 5，1～20） */
   private final app.crm.common.param.SystemParams systemParams;
 
+  /** 风控限制（禁开新账号）；只经 risk.api 问 */
+  private final Restrictions restrictions;
+
   public int accountLimit() {
     return systemParams.accountLimit();
   }
 
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
       Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params,
-      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf, RestoreGate restore, app.crm.common.param.SystemParams systemParams) {
+      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf, RestoreGate restore, app.crm.common.param.SystemParams systemParams,
+      @org.springframework.context.annotation.Lazy Restrictions restrictions) {
+    this.restrictions = restrictions;
     this.systemParams = systemParams;
     this.restore = restore;
     this.perf = perf;
@@ -142,7 +148,7 @@ public class MtOpenService {
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
-    if (banned(customerId)) throw new BizException(409, "MT_OPEN_BANNED", "风控禁止开新账号，请联系客服");
+    if (restrictions.active(customerId, Restrictions.OPEN_ACCOUNT_BAN)) throw banned(); // 先不加锁看一眼；定论在开户事务里
     // 先不加锁看一眼（满了就不取单号）；真正的判断在开户事务里锁住客户行之后再数一次（🟡3）
     if (accountsInUse(customerId) >= accountLimit()) throw accountLimitError();
     // R-03-03：MT5 连接断开 → 开户暂停中，不建单（放在认证、上限这些客户自己能改的检查之后：先告诉客户他自己的问题）
@@ -167,6 +173,9 @@ public class MtOpenService {
   private Pending create(long customerId, String group, int leverage, String email, String no, String typeCode) {
     List<String> st = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
     if (!st.isEmpty()) app.crm.customer.api.CustomerLocks.registerHeld(customerId, st.get(0));
+    // crm-regression-fix-a#1 禁开新账号：锁住客户行后加锁读限制（锁顺序 客户行 → 客户限制 → 号池）；风控加限制也先锁客户行，
+    // 所以和"加禁开"并发时要么先开成（之后才禁），要么被拒，不会漏过；被拒整个事务回滚，不占号、不建单
+    if (restrictions.activeLocked(customerId, Restrictions.OPEN_ACCOUNT_BAN)) throw banned();
     // 规则 15 #28（crm-rule15-legacy#1）：先做完加锁读（客户行 → 号池取号），再普通读数账号；超限抛错整个事务回滚，取的号跟着放回。
     // 事务外已经预检过超限（open 里），正常情况报错先后不变
     long login = pool.claimReserved();
@@ -290,9 +299,8 @@ public class MtOpenService {
   }
 
   /** 风控禁开：sys_param 里按客户单独置 1（风控批次前的最小实现） */
-  private boolean banned(long customerId) {
-    List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key=?", (rs, i) -> rs.getString(1), "MT_OPEN_BANNED_" + customerId);
-    return !v.isEmpty() && "1".equals(v.get(0));
+  private static BizException banned() {
+    return new BizException(409, "MT_OPEN_BANNED", "风控禁止开新账号，请联系客服");
   }
 
   // ------------------------------------------------------------------ 不明核对

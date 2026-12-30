@@ -63,7 +63,7 @@ export function RiskPage() {
   const fy = can(me, 'FY-06');
   const canView = can(me, 'FK-02') || fy;
   const canWrite = fk || fy;
-  const addTypes = [...(fk ? ['WITHDRAWAL'] : []), ...(fy ? ['COMMISSION_FREEZE'] : [])];
+  const addTypes = [...(fk ? ['WITHDRAWAL', 'OPEN_ACCOUNT_BAN'] : []), ...(fy ? ['COMMISSION_FREEZE'] : [])];
   const [type, setType] = useState('WITHDRAWAL');
   const canRelease = (r: Row) => (r.type === 'COMMISSION_FREEZE' ? fy : fk);
 
@@ -106,7 +106,7 @@ export function RiskPage() {
   const doAdd = async (reason: string) => {
     const kind = addTypes.includes(type) ? type : addTypes[0];
     if (kind === 'COMMISSION_FREEZE') await api(FREEZE_URL, { customerNo: customerNo.trim(), reason, confirm: true });
-    else await api(URL, { customerNo: customerNo.trim(), type: 'WITHDRAWAL', reason, confirm: true });
+    else await api(URL, { customerNo: customerNo.trim(), type: kind, reason, confirm: true });
     setAddOpen(false);
     setCustomerNo('');
     await load();
@@ -181,7 +181,7 @@ export function RiskPage() {
       <ReasonModal
         open={addOpen}
         title={t('risk.addTitle')}
-        warn={t((addTypes.includes(type) ? type : addTypes[0]) === 'COMMISSION_FREEZE' ? 'risk.freezeWarn' : 'risk.addWarn')}
+        warn={t(({ COMMISSION_FREEZE: 'risk.freezeWarn', OPEN_ACCOUNT_BAN: 'risk.banWarn' } as Record<string, string>)[addTypes.includes(type) ? type : addTypes[0]] ?? 'risk.addWarn')}
         okText={t('risk.add')}
         onCancel={() => setAddOpen(false)}
         onOk={doAdd}
@@ -202,7 +202,7 @@ export function RiskPage() {
       <ReasonModal
         open={!!releaseRow}
         title={t('risk.releaseTitle')}
-        warn={t(releaseRow?.type === 'COMMISSION_FREEZE' ? 'risk.unfreezeWarn' : 'risk.releaseWarn')}
+        warn={t(({ COMMISSION_FREEZE: 'risk.unfreezeWarn', OPEN_ACCOUNT_BAN: 'risk.unbanWarn' } as Record<string, string>)[releaseRow?.type ?? ''] ?? 'risk.releaseWarn')}
         okText={t('risk.release')}
         onCancel={() => setReleaseRow(null)}
         onOk={doRelease}
