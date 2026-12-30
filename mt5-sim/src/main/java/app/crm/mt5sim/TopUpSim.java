@@ -355,6 +355,94 @@ public class TopUpSim {
     return send(id, "deposit", copy);
   }
 
+  /** crm 库 deposit_address 里的一条入金地址：客户号、crm 的链名（TRC20 / ERC20 / BSC）、地址（crm-sim-restore-topup#1） */
+  public record CrmAddress(String customerId, String chain, String address) {}
+
+  /**
+   * 核对 crm 库里的入金地址和模拟器的客户登记（crm-sim-restore-topup#1）：模拟器卷丢了（或测试服 compose.yml 没有 crm-mt5-sim 卷、每次换版本从空开始）
+   * 以后，crm 库里还有地址，门户不会再找 TopUP 要地址，模拟器里就一直没有这个客户，{@code topup-sim deposit} 报"还没在门户的入金页取过地址"。
+   * 回 {missing: 模拟器没登记的 [{customerId, chain, address}], mismatched: 对不上的 [{customerId, chain, address, expected, reason}], total}。
+   * 对不上 = 客户号或链不认识、按 {@link #addressOf} 算出的地址和 crm 库里的不一样、模拟器里已登记的地址和 crm 库里的不一样。
+   */
+  public synchronized Map<String, Object> checkCustomers(List<CrmAddress> list) {
+    List<Map<String, String>> missing = new ArrayList<>();
+    List<Map<String, String>> mismatched = new ArrayList<>();
+    for (CrmAddress a : list) {
+      String bad = mismatch(a);
+      if (bad != null) {
+        Map<String, String> m = view(a);
+        m.put("expected", expected(a));
+        m.put("reason", bad);
+        mismatched.add(m);
+      } else if (customers.getOrDefault(a.customerId(), Map.of()).get(providerChain(a.chain())) == null) {
+        missing.add(view(a));
+      }
+    }
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("missing", missing);
+    m.put("mismatched", mismatched);
+    m.put("total", list.size());
+    return m;
+  }
+
+  /**
+   * 按 crm 库里的入金地址补登记模拟器里没有的客户和链（crm-sim-restore-topup#1）。先整批核对：有一条对不上就一条都不补（绝不按模拟器的算法静默覆盖 crm 的地址），
+   * 回 {added: [], skipped: [], mismatched: [...]}；都对得上才补，回 {added: 补上的 [{customerId, chain, address}], skipped: 已登记的条数, mismatched: []}。
+   * 可以重复执行：已登记的不动。禁用的客户（登不进门户，没法重新取地址）一样补。
+   */
+  public synchronized Map<String, Object> restoreCustomers(List<CrmAddress> list) {
+    Map<String, Object> check = checkCustomers(list);
+    List<?> mismatched = (List<?>) check.get("mismatched");
+    @SuppressWarnings("unchecked")
+    List<Map<String, String>> missing = (List<Map<String, String>>) check.get("missing");
+    Map<String, Object> m = new LinkedHashMap<>();
+    if (!mismatched.isEmpty()) {
+      m.put("added", List.of());
+      m.put("skipped", 0);
+      m.put("mismatched", mismatched);
+      return m;
+    }
+    for (Map<String, String> a : missing) {
+      customers.computeIfAbsent(a.get("customerId"), x -> new ConcurrentHashMap<>()).put(providerChain(a.get("chain")), a.get("address"));
+    }
+    if (!missing.isEmpty()) {
+      mod.incrementAndGet();
+      log.info("TopUP 模拟器按 crm 库补登记了 {} 条客户入金地址", missing.size());
+    }
+    m.put("added", missing);
+    m.put("skipped", list.size() - missing.size());
+    m.put("mismatched", List.of());
+    return m;
+  }
+
+  /** 一条 crm 地址为什么对不上；对得上 → null */
+  private String mismatch(CrmAddress a) {
+    String id = a.customerId() == null ? "" : a.customerId();
+    if (!id.matches("[A-Za-z0-9_.@-]{1,128}")) return "客户号格式不对";
+    String c = providerChain(a.chain());
+    if (c == null) return "链不认识（只认 TRC20、ERC20、BSC）";
+    if (!addressOf(id, c).equals(a.address())) return "按模拟器的算法算出的地址和 crm 库里的不一样";
+    String now = customers.getOrDefault(id, Map.of()).get(c);
+    if (now != null && !now.equals(a.address())) return "模拟器里已登记的地址和 crm 库里的不一样";
+    return null;
+  }
+
+  private String expected(CrmAddress a) {
+    String id = a.customerId() == null ? "" : a.customerId();
+    String c = providerChain(a.chain());
+    if (c == null || !id.matches("[A-Za-z0-9_.@-]{1,128}")) return "";
+    String now = customers.getOrDefault(id, Map.of()).get(c);
+    return now != null && !now.equals(a.address()) ? now : addressOf(id, c);
+  }
+
+  private static Map<String, String> view(CrmAddress a) {
+    Map<String, String> m = new LinkedHashMap<>();
+    m.put("customerId", String.valueOf(a.customerId()));
+    m.put("chain", String.valueOf(a.chain()));
+    m.put("address", String.valueOf(a.address()));
+    return m;
+  }
+
   private static BigDecimal amount(String amount) {
     BigDecimal amt;
     try {
