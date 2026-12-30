@@ -1505,7 +1505,7 @@ if a.get("behind"): print("@@behind")' <<< "$res"
 # 和 sim_crm_accounts 一样原样读（-r）、逐行核对"正好 3 列、客户号 / 链 / 地址像样"，有一行不对就整个不读（返回 3），不按读乱的行补
 sim_crm_topup_addresses() {
   local rows
-  rows="$(printf '%s\n' "SELECT c.customer_no, d.chain, d.address FROM deposit_address d JOIN customer c ON c.id = d.customer_id WHERE c.status <> 'DISABLED' ORDER BY c.customer_no, d.chain;" | crm_mysql -N -B -r)" || return 4
+  rows="$(printf '%s\n' "SELECT c.customer_no, d.chain, d.address FROM deposit_address d JOIN customer c ON c.id = d.customer_id ORDER BY c.customer_no, d.chain;" | crm_mysql -N -B -r)" || return 4
   printf '%s' "$rows" | python3 -c '
 import re, sys
 bad = 0
