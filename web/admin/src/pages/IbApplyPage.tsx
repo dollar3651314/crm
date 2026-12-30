@@ -6,6 +6,7 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe, type Me } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
+import { PageHead } from '../components/PageHead';
 
 /**
  * IB 申请（第 5 批 B5-6；说明书 07 ⑦-1～⑦-18，原型 截图-后台-升级为IB / 销售发起升级 / IB邀请申请单）：
@@ -314,10 +315,10 @@ export function IbApplyWizard() {
   const newName = p?.customer.name || p?.customer.no || '';
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1><Link to={`/customers/${id}`}>{newName}</Link> / {t('ibapp.upgrade')}</h1>
         <p className="muted">{t('ibapp.wizardSub')}</p>
-      </div>
+      </PageHead>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} data-testid="error" />}
       {p && !p.verified && <Alert type="error" showIcon message={t('ibapp.needKyc')} style={{ marginBottom: 12 }} />}
       {p?.pending && <Alert type="info" showIcon message={t('ibapp.pending')} style={{ marginBottom: 12 }} />}
@@ -602,7 +603,7 @@ export function IbAppsPage() {
   if (no) {
     return (
       <>
-        <div className="ph"><h1><Link to="/ibapps">{t('ibapp.listTitle')}</Link> / {no}</h1></div>
+        <PageHead className="ph"><h1><Link to="/ibapps">{t('ibapp.listTitle')}</Link> / {no}</h1></PageHead>
         <IbApplyReviewBlock no={no} />
       </>
     );
@@ -612,10 +613,10 @@ export function IbAppsPage() {
   const filtered = !!(status || source) || spanFiltered(span);
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('ibapp.listTitle')}</h1>
         <p className="muted">{t('ibapp.listSub')}</p>
-      </div>
+      </PageHead>
       <Space wrap style={{ marginBottom: 12 }}>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear aria-label={t('ibapp.status')} placeholder={t('ibapp.status')} style={{ width: 160 }} value={status} onChange={setStatus}

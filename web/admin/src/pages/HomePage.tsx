@@ -7,6 +7,7 @@ import { can, useMe } from '../auth/me';
 import { Bidi } from '../safeText';
 import { APPROVAL_VIEW_PERM, APPROVALS_CHANGED_EVENT } from './ApprovalPage';
 import { HOME_REFRESH_EVENT, hoursLeft, refreshHome, safeLink, useTodos, type Todo } from './homeTodos';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 待领取的审批单数（能审的类型、不是自己发起的；后端 /api/admin/approvals/badge），菜单"审批中心"的角标。没有 SP-01 或取不到时是 undefined。
@@ -253,10 +254,10 @@ export function HomePage() {
   }, []);
   const dash = can(me, DASHBOARD_PERM) ? <DashboardFrame /> : null;
   const head = (
-    <div className="ph">
+    <PageHead className="ph">
       <h1>{t('menu.home')}</h1>
       <p className="hint" style={{ margin: '4px 0 0' }}>{t('home.sub')}</p>
-    </div>
+    </PageHead>
   );
   if (error && !data) {
     return (

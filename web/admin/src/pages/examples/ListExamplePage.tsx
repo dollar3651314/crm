@@ -8,6 +8,7 @@ import { spanParams } from '../../components/ListFilters';
 import { Bidi } from '../../safeText';
 import type { Page } from '../listPaging';
 import './exampleText';
+import { PageHead } from '../../components/PageHead';
 
 /** 构建检查用的记号：生产构建的包里不许出现（examplesBuild.test.ts） */
 export const EXAMPLE_MARKER = 'crm-examples-datalist';
@@ -151,9 +152,9 @@ export default function ListExamplePage() {
       // 只认"重试"按钮；点错误框里别的地方（文字、关闭）不算重试（PR #27 第 3 轮复审 🟢D）
       if ((e.target as HTMLElement).closest('[data-testid="retry"]')) retried.current = true;
     }}>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('ex.title')}</h1>
-      </div>
+      </PageHead>
       <p className="hint">{t('ex.sub')}</p>
       <div className="filters">
         <span className="hint-inline">{t('ex.state')}</span>

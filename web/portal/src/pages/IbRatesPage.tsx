@@ -3,6 +3,7 @@ import { Alert, Skeleton, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api } from '../api';
 import { LoadError } from './common';
+import { PageHead } from '../components/PageHead';
 
 /** GET /api/portal/ib/rates：只有自己每手拿多少；栏 = 直属客户 + 每个直属下级（只给打码名）；一格没填为 null */
 interface IbRates {
@@ -53,7 +54,7 @@ export function IbRatesPage() {
   ];
   return (
     <>
-      <h1>{t('ibPortal.ratesTitle')}</h1>
+      <PageHead><h1>{t('ibPortal.ratesTitle')}</h1></PageHead>
       <p className="muted">{t('ibPortal.ratesSub')}</p>
       {data.version && (
         <p className="muted" data-testid="ib-rates-version">

@@ -3,6 +3,7 @@ import { Alert, Button, Card, Form, Input, InputNumber, Select, Skeleton, Space,
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, errorText } from '../api';
 import { useSession } from '../session';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 门户 › 资金 · 出金（第 4 批 B4-1）。只调 /api/portal/withdrawals 下五个接口；
@@ -160,7 +161,7 @@ export function WithdrawPage() {
 
   return (
     <div className="deposit">
-      <h1>{t('wd.title')}</h1>
+      <PageHead><h1>{t('wd.title')}</h1></PageHead>
       <p className="hint">{t('wd.sub')}</p>
       {quoteError && <Alert type="error" showIcon message={quoteError} data-testid="wd-quote-error" />}
       <Card>

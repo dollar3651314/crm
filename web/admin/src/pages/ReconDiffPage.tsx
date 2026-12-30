@@ -8,6 +8,7 @@ import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { useNarrow } from '../hooks';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 资金管理 › 对账差异（第 6 批 B6-3，W⑬-1）：看要 ZJ-09，领取 / 放回 / 认领 / 核实后标已处理 / 发起扣回调账要 ZJ-06。
@@ -314,7 +315,7 @@ export function ReconDiffPage() {
 
   return (
     <>
-      <h1>{t('recon.title')}</h1>
+      <PageHead><h1>{t('recon.title')}</h1></PageHead>
       <p><Link to="/funds">{t('recon.back')}</Link></p>
       <section className="recon-batches" aria-labelledby="recon-batches-h">
         <h2 id="recon-batches-h">{t('recon.batch.title')}</h2>

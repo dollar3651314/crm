@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { SubNav } from './PageHead';
 
 /**
  * 列表页上面的统计卡（原型 v6 的 .lstats / .kpi：名称、数字、可选的一行说明）。
@@ -27,13 +28,15 @@ export function StaffTabs({ tab, staffN, roleN }: { tab: 'staff' | 'roles'; staf
     ['roles', '/staff/roles', t('staff.tabRoles'), roleN],
   ];
   return (
-    <div className="tabs" role="tablist">
-      {items.map(([k, to, label, n]) => (
-        <Link key={k} to={to} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''}>
-          {label}
-          {n !== undefined && <span className="tab-n">{n}</span>}
-        </Link>
-      ))}
-    </div>
+    <SubNav>
+      <div className="tabs" role="tablist">
+        {items.map(([k, to, label, n]) => (
+          <Link key={k} to={to} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''}>
+            {label}
+            {n !== undefined && <span className="tab-n">{n}</span>}
+          </Link>
+        ))}
+      </div>
+    </SubNav>
   );
 }

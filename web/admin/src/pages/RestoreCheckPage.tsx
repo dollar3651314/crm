@@ -6,6 +6,7 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { at } from './CustomerPage';
 import { RestoreOrphanCard } from './RestoreOrphanCard';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 资金管理 › 恢复核对（第 7 批 B7-3，R-43-02、R-43-03；原型"恢复核对"标签）：看、下结论都要 ZJ-06。
@@ -165,7 +166,7 @@ export function RestoreCheckPage() {
 
   return (
     <>
-      <h1>{t('restoreCheck.title')}</h1>
+      <PageHead><h1>{t('restoreCheck.title')}</h1></PageHead>
       <p><Link to="/funds">{t('recon.back')}</Link></p>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
       {data && !data.present && <Alert type="info" showIcon message={t('restoreCheck.none')} />}

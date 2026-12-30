@@ -8,6 +8,7 @@ import { REASON_COUNT } from '../config/limits';
 import { DataList, type DataListHandle, type FilterDef, type ListState } from '../components/DataList';
 import { NoPermission } from './StaffPage';
 import { DstHint, ParentIb, assignSales, at, sourceText, useAssignBatch, useSalesInfo, type CustomerRow } from './CustomerPage';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 分配销售（原型 v6 assign 页；说明书 12 的 R-12-01～07）：待分配池（没有销售的客户，逐个或批量分，XS-04）、转移客户（选一位销售 → 勾他名下的客户 → 转给另一位，XS-04）、
@@ -82,9 +83,9 @@ function Assign({ me }: { me: Me | null }) {
   );
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.assign')}</h1>
-      </div>
+      </PageHead>
       <p className="hint">{t('asg.sub')}</p>
       {dst && <DstHint />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
