@@ -9,8 +9,9 @@
 //                                                     自证"一条不丢"：base 上第 7、9 节还有内容（即这是搬家的那个 PR）时，
 //                                                     base 两节的每一行（多重集合，不只比行数）都必须原样出现在 head 的小文件或两节里，
 //                                                     head 小文件里也不许多出 base 没有的行（生成的标题、表头、说明行除外）。base 上已经搬过就跳过。
-//                                                     目标分支是 main（发版 PR，staging → main）时跳过：内容在合进 staging 时已经查过（crm-doc-split-review#1 🔴1）。
-//                                                     只按 --base-ref 是不是 main 判断（CI 里它只由目标分支 BASE_REF 决定），没有别的开关。
+//                                                     发版 PR（目标是 main、来源是 staging）时跳过：内容在合进 staging 时已经查过（crm-doc-split-review#1 🔴1）。
+//                                                     来源由环境变量 HEAD_REF 给（CI 里是 github.head_ref，经 env 传）；热修 PR（目标 main、来源不是 staging，
+//                                                     Amos 2026-12-22 允许）照查、以 main 为基准（crm-doc-split#4，复审 🟡1）。没有别的开关。
 //
 // 分到哪个模块：按整行（第 9 节按整个 ### 小节）里的关键词打分，分高的赢，同分按 MODULES 的先后；一个都没命中进"其他"。
 // 分错了不影响"不丢"，事后人工挪到对的文件即可（挪行不算改内容）。
@@ -240,7 +241,11 @@ function diff(a, b) { const out = []; for (const [l, n] of a) { const k = n - (b
 export function targetsMain(baseRef) {
   return baseRef === 'main' || /^[^/]+\/main$/.test(String(baseRef));
 }
-export const MAIN_SKIP = '目标是 main：内容在合进 staging 时已经查过，跳过';
+export const MAIN_SKIP = '目标是 main、来源是 staging（发版 PR）：内容在合进 staging 时已经查过，跳过';
+/** 发版 PR：目标是 main 且来源分支正好是 staging（热修 PR 不跳过） */
+export function isRelease(baseRef, headRef) {
+  return targetsMain(baseRef) && headRef === 'staging';
+}
 
 export function verify(root, baseText, headText = readText(root, INDEX)) {
   const bl = baseText.split('\n');
@@ -270,7 +275,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const i = args.indexOf('--base-ref');
     const ref = i >= 0 ? args[i + 1] : null;
     if (!ref) { console.error('要给 --base-ref'); process.exit(2); }
-    if (targetsMain(ref)) { console.log(`拆分自证：${MAIN_SKIP}（--base-ref ${ref}）`); process.exit(0); }
+    if (isRelease(ref, process.env.HEAD_REF)) { console.log(`拆分自证：${MAIN_SKIP}（--base-ref ${ref}，HEAD_REF=staging）`); process.exit(0); }
     let baseText;
     try { baseText = execFileSync('git', ['show', `${ref}:${INDEX}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }); }
     catch { console.error(`取不到 ${ref}:${INDEX}（先 git fetch）`); process.exit(2); }

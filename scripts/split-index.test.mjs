@@ -134,7 +134,7 @@ test('分类和文件名：关键词分高的赢、没命中进其他；任务�
 // ---- 发版 PR（目标是 main）跳过、目标是 staging 照查（crm-doc-split-review#1 🔴1）
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { targetsMain } from './split-index.mjs';
+import { targetsMain, isRelease } from './split-index.mjs';
 const SCRIPT = fileURLToPath(new URL('./split-index.mjs', import.meta.url));
 
 /** 临时 git 仓库：main、staging 两个分支都是拆之前的索引，工作区拆完后再删掉一行（自证该红） */
@@ -150,24 +150,43 @@ function gitRepo() {
   writeFileSync(f, readFileSync(f, 'utf8').replace('| 天气不好 | 不知道 | 未查到 |\n', ''));
   return d;
 }
-const cli = (d, ref) => spawnSync(process.execPath, [SCRIPT, '--verify', '--base-ref', ref], { cwd: d, encoding: 'utf8' });
+/** 跑 --verify；head 是来源分支（HEAD_REF，undefined = 不设，例如 push 事件） */
+const cli = (d, ref, head) => {
+  const env = { ...process.env };
+  delete env.HEAD_REF;
+  if (head !== undefined) env.HEAD_REF = head;
+  return spawnSync(process.execPath, [SCRIPT, '--verify', '--base-ref', ref], { cwd: d, encoding: 'utf8', env });
+};
 
-test('目标是 main（main、origin/main）：自证跳过并打印理由；目标是 staging：照查（删了一行就红）', () => {
+test('发版 PR（目标 main、来源 staging）：自证跳过并打印理由；热修 PR（目标 main、来源别的分支）和进 staging 的 PR：照查（删了一行就红）', () => {
   const d = gitRepo();
-  const main = cli(d, 'main');
-  assert.equal(main.status, 0, main.stderr);
-  assert.match(main.stdout, /目标是 main：内容在合进 staging 时已经查过/);
-  const st = cli(d, 'staging');
+  const release = cli(d, 'main', 'staging');
+  assert.equal(release.status, 0, release.stderr);
+  assert.match(release.stdout, /目标是 main、来源是 staging（发版 PR）：内容在合进 staging 时已经查过/);
+  const hotfix = cli(d, 'main', 'claude/hotfix-x');
+  assert.equal(hotfix.status, 1, hotfix.stdout);
+  assert.match(hotfix.stderr, /丢了.*天气不好/);
+  const st = cli(d, 'staging', 'claude/dev-x');
   assert.equal(st.status, 1, st.stdout);
   assert.match(st.stderr, /丢了.*天气不好/);
-  assert.equal(targetsMain('origin/main'), true);
+  assert.equal(isRelease('origin/main', 'staging'), true);
+});
+
+test('绕过：目标是 main 但没给来源（push、本机）、来源只是像 staging（staging-x、origin/staging、Staging）——都不跳过，照查', () => {
+  const d = gitRepo();
+  for (const head of [undefined, '', 'staging-x', 'origin/staging', 'Staging', 'claude/staging']) {
+    const r = cli(d, 'main', head);
+    assert.equal(r.status, 1, `${head}\n${r.stdout}`);
+    assert.match(r.stderr, /丢了/, String(head));
+    assert.equal(isRelease('main', head), false, String(head));
+  }
 });
 
 test('绕过：base 名字只是带 main（mainline、origin/main-x、origin/staging-main、feature/main/x）——不算目标是 main，照查', () => {
   for (const ref of ['mainline', 'origin/main-x', 'origin/staging-main', 'feature/main/x', 'origin/staging']) assert.equal(targetsMain(ref), false, ref);
   const d = gitRepo();
   execFileSync('git', ['branch', 'mainline', 'staging'], { cwd: d });
-  const r = cli(d, 'mainline');
+  const r = cli(d, 'mainline', 'staging');
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stderr, /丢了/);
 });
