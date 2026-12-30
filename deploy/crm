@@ -1466,10 +1466,10 @@ demo_refuse_production() { # $1 命令名，$2 经办人
 sim_crm_accounts() {
   local rows
   rows="$(printf '%s\n' "SELECT login, IFNULL(NULLIF(group_name, ''), '-'), IFNULL(leverage, '-'), balance, credit FROM mt_account ORDER BY login;" | crm_mysql -N -B -r)" || return 4
-  python3 -c '
+  printf '%s' "$rows" | python3 -c '
 import re, sys
 bad = 0
-for l in sys.argv[1].splitlines():
+for l in sys.stdin.read().splitlines():
     f = l.split("\t")
     if not (len(f) == 5 and re.fullmatch(r"[1-9][0-9]{0,18}", f[0]) and re.fullmatch(r"-|[0-9]{1,9}", f[2])
             and all(re.fullmatch(r"-?[0-9]{1,20}(\.[0-9]{1,10})?", x) for x in f[3:])):
@@ -1477,7 +1477,7 @@ for l in sys.argv[1].splitlines():
 if bad:
     print("crm 库里的 MT5 账号镜像有 %d 行读不懂（组名里带制表符或换行？）：一个都不补，找研发" % bad, file=sys.stderr)
     sys.exit(3)
-' "$rows" || return 3
+' || return 3
   printf '%s' "$rows${rows:+$'\n'}"
 }
 # crm 见过的最大成交号 / 持仓号 / 资金单 deal 号（只读；crm-demo-env-review#4 🔴1：模拟器丢了数据从 1 重新数，新成交会和这些号撞上，
@@ -1494,41 +1494,43 @@ sim_missing_logins() {
   body="$(printf '%s\n' "$rows" | python3 -c 'import json, sys; print(json.dumps({"logins": [int(l.split("\t")[0]) for l in sys.stdin.read().splitlines() if l.strip()], "dealFloor": int(sys.argv[1] or 0)}))' "${1:-0}")"
   out="$(sim_call POST /sim/demo/missing "$body")" || return 4
   { read -r code; read -r res; } < <(ops_json <<< "$out")
-  [ "$code" = 200 ] || { say "✗ 问不了模拟器缺哪些账号（$code）：$(restore_refusal "$res")"; return 1; }
+  [ "$code" = 200 ] || { say "✗ 问不了模拟器缺哪些账号（$code）：$(restore_refusal <<< "$res")"; return 1; }
   python3 -c '
 import json, sys
-a = json.loads(sys.argv[1]).get("answer") or {}
+a = json.loads(sys.stdin.read()).get("answer") or {}
 for x in a.get("missing") or []: print(x)
-if a.get("behind"): print("@@behind")' "$res"
+if a.get("behind"): print("@@behind")' <<< "$res"
 }
 # crm 库里的入金地址（crm-sim-restore-topup#1，只读，迁移账号 SELECT；禁用的客户也算）：每行 客户号 \t 链 \t 地址。
 # 和 sim_crm_accounts 一样原样读（-r）、逐行核对"正好 3 列、客户号 / 链 / 地址像样"，有一行不对就整个不读（返回 3），不按读乱的行补
 sim_crm_topup_addresses() {
   local rows
   rows="$(printf '%s\n' "SELECT c.customer_no, d.chain, d.address FROM deposit_address d JOIN customer c ON c.id = d.customer_id ORDER BY c.customer_no, d.chain;" | crm_mysql -N -B -r)" || return 4
-  python3 -c '
+  printf '%s' "$rows" | python3 -c '
 import re, sys
 bad = 0
-for l in sys.argv[1].splitlines():
+for l in sys.stdin.read().splitlines():
     f = l.split("\t")
     if not (len(f) == 3 and re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", f[0]) and f[1] in ("TRC20", "ERC20", "BSC") and re.fullmatch(r"[A-Za-z0-9]{20,128}", f[2])):
         bad += 1
 if bad:
     print("crm 库里的入金地址有 %d 行读不懂：TopUP 客户登记一个都不补，找研发" % bad, file=sys.stderr)
     sys.exit(3)
-' "$rows" || return 3
+' || return 3
   printf '%s' "$rows${rows:+$'\n'}"
 }
 # 入金地址（标准输入：sim_crm_topup_addresses 的输出）→ 发给模拟器的请求体 {customers: [{customerId, chain, address}]}
 sim_topup_body() { python3 -c '
 import json, sys
 print(json.dumps({"customers": [dict(zip(("customerId", "chain", "address"), l.split("\t"))) for l in sys.stdin.read().splitlines() if l.strip()]}))'; }
-# 模拟器回的 missing / mismatched 打成给人看的行；$1 = answer 的 JSON，$2 = missing | mismatched
+# 模拟器回的 missing / mismatched 打成给人看的行；标准输入 = answer 的 JSON（可能很长，不走命令行参数），$1 = missing | mismatched
 sim_topup_lines() { python3 -c '
 import json, sys
-for x in json.loads(sys.argv[1]).get(sys.argv[2]) or []:
-    if sys.argv[2] == "missing": print("  %s  %s  %s" % (x.get("customerId"), x.get("chain"), x.get("address")))
-    else: print("  %s  %s  crm 库里 %s，模拟器 %s（%s）" % (x.get("customerId"), x.get("chain"), x.get("address"), x.get("expected") or "-", x.get("reason")))' "$1" "$2"; }
+for x in json.loads(sys.stdin.read()).get(sys.argv[1]) or []:
+    if sys.argv[1] == "missing": print("  %s  %s  %s" % (x.get("customerId"), x.get("chain"), x.get("address")))
+    else: print("  %s  %s  crm 库里 %s，模拟器 %s（%s）" % (x.get("customerId"), x.get("chain"), x.get("address"), x.get("expected") or "-", x.get("reason")))' "$1"; }
+# 模拟器回应里的 answer（标准输入：整个回应 JSON）
+sim_answer() { python3 -c 'import json, sys; print(json.dumps(json.loads(sys.stdin.read()).get("answer") or {}, ensure_ascii=False))'; }
 sim_restore_usage() { say "用法：sudo crm sim-restore [--confirm]（不带 --confirm 只列出要补哪些）"; exit 2; }
 sim_restore_topup_check() { # 设 t_missing（要补的行数）、t_lines、t_bad_lines、t_body；问不了模拟器 → 返回非 0
   local out code res
@@ -1537,10 +1539,10 @@ sim_restore_topup_check() { # 设 t_missing（要补的行数）、t_lines、t_b
   t_body="$(sim_topup_body <<< "$addrs")"
   out="$(sim_call POST /sim/topup/missing-customers "$t_body")" || return 4
   { read -r code; read -r res; } < <(ops_json <<< "$out")
-  [ "$code" = 200 ] || { say "✗ 问不了 TopUP 模拟器缺哪些客户登记（$code）：$(restore_refusal "$res")"; return 1; }
-  res="$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]).get("answer") or {}, ensure_ascii=False))' "$res")"
-  t_lines="$(sim_topup_lines "$res" missing)"
-  t_bad_lines="$(sim_topup_lines "$res" mismatched)"
+  [ "$code" = 200 ] || { say "✗ 问不了 TopUP 模拟器缺哪些客户登记（$code）：$(restore_refusal <<< "$res")"; return 1; }
+  res="$(sim_answer <<< "$res")"
+  t_lines="$(sim_topup_lines missing <<< "$res")"
+  t_bad_lines="$(sim_topup_lines mismatched <<< "$res")"
   t_missing="$(printf '%s' "$t_lines" | grep -c .)" || true
 }
 # 按 crm 库补回模拟器丢的数据（crm-demo-env#5；crm-sim-restore-topup#1 起两块）：
@@ -1548,7 +1550,7 @@ sim_restore_topup_check() { # 设 t_missing（要补的行数）、t_lines、t_b
 #   TopUP：客户登记（crm 有入金地址、模拟器没登记的客户和链）。模拟器按自己的算法算出的地址必须和 crm 库里的一样，有一条不一样就整块不补、列出来。
 # 不带 --confirm 只列出、退出 2；都齐 → 0；有补不了的（组不明、地址对不上、模拟器拒）→ 1，能补的照补
 cmd_sim_restore() {
-  local confirm=0 rows addrs missing="" n=0 plan out code res floor=0 behind=0 mt5_todo=0 rc=0 na=0
+  local confirm=0 rows addrs missing="" n=0 plan out code res floor=0 behind=0 mt5_todo=0 rc=0 na=0 t_failed=0
   local t_missing=0 t_lines="" t_bad_lines="" t_body=""
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm sim-restore …）"; exit 2; }
   case "$#:${1:-}" in
@@ -1575,18 +1577,19 @@ cmd_sim_restore() {
     else
       mt5_todo=1
       # 要补的（按 crm 的镜像）；组、杠杆不明的补不了，单列
-      plan="$(python3 -c '
+      plan="$({ printf '%s\n' "$missing" | tr '\n' ' '; printf '\n%s\n' "$rows"; } | python3 -c '
 import json, sys
-miss = set(int(x) for x in sys.argv[2].split())
+first, _, rest = sys.stdin.read().partition("\n")
+miss = set(int(x) for x in first.split())
 ok, bad = [], []
-for l in sys.argv[1].splitlines():
+for l in rest.splitlines():
     f = l.split("\t")
     if len(f) < 5 or int(f[0]) not in miss: continue
     if f[1] == "-" or f[2] == "-": bad.append(f[0]); continue
     ok.append({"login": int(f[0]), "group": f[1], "leverage": int(f[2]), "balance": f[3], "credit": f[4], "name": "restored"})
-print(json.dumps({"accounts": ok, "dealFloor": int(sys.argv[3])}, ensure_ascii=False))
+print(json.dumps({"accounts": ok, "dealFloor": int(sys.argv[1])}, ensure_ascii=False))
 print(" ".join(bad))
-for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login"], a["group"], a["leverage"], a["balance"], a["credit"]))' "$rows" "$missing" "$floor")"
+for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login"], a["group"], a["leverage"], a["balance"], a["credit"]))' "$floor")"
       body="$(sed -n 1p <<< "$plan")"
       bad="$(sed -n 2p <<< "$plan")"
       list="$(sed -n '3,$p' <<< "$plan")"
@@ -1601,7 +1604,11 @@ for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login
   # ---- TopUP 客户登记（crm-sim-restore-topup#1）----
   na="$(printf '%s' "$addrs" | grep -c .)" || true
   if [ -n "$addrs" ]; then
-    sim_restore_topup_check || exit $?
+    # 问不了 TopUP 模拟器（没启动、拒绝、进不去容器）只影响 TopUP 这块：MT5 照补，最后退出 1（crm-sim-restore-topup-review#1 🟡2）
+    if ! sim_restore_topup_check; then
+      say "  TopUP 客户登记这次没有补；MT5 那块照常（等 TopUP 模拟器起来后再执行一次 sudo crm sim-restore）"
+      t_missing=0; t_lines=""; t_bad_lines=""; rc=1; t_failed=1
+    fi
     if [ -n "$t_bad_lines" ]; then
       say "✗ TopUP 模拟器按自己的算法算出的入金地址和 crm 库里的对不上（下面这些），TopUP 客户登记一条都不补（不按模拟器的地址覆盖 crm 的），找研发："
       say "$t_bad_lines"
@@ -1610,7 +1617,7 @@ for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login
     if [ "$t_missing" -gt 0 ]; then
       say "TopUP 模拟器里少了 $t_missing 条客户登记（crm 库里有入金地址的一共 $na 条；模拟器从空开始过）：门户不会再去 TopUP 取地址，不补的话 topup-sim deposit 对这些客户都报\"还没在门户的入金页取过地址\"。按 crm 库里的地址补登记（禁用的客户也补）："
       say "$t_lines"
-    elif [ -z "$t_bad_lines" ]; then
+    elif [ -z "$t_bad_lines" ] && [ "$t_failed" = 0 ]; then
       say "✓ TopUP 模拟器里客户登记是齐的（crm 有 $na 条入金地址，模拟器里都有），不用补"
     fi
   fi
@@ -1627,15 +1634,15 @@ for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login
       out="$(sim_call POST /sim/demo/restore-accounts "$body")" || exit 4
       { read -r code; read -r res; } < <(ops_json <<< "$out")
       if [ "$code" != 200 ]; then
-        say "✗ 没有补（模拟器回 $code）：$(restore_refusal "$res")"; rc=1
+        say "✗ 没有补（模拟器回 $code）：$(restore_refusal <<< "$res")"; rc=1
       else
         python3 -c '
 import json, sys
-a = json.loads(sys.argv[1]).get("answer") or {}
+a = json.loads(sys.stdin.read()).get("answer") or {}
 print("✓ 已补回 %d 个账号：%s" % (len(a.get("added") or []), " ".join(str(x) for x in a.get("added") or [])))
 if a.get("skipped"): print("  这期间模拟器里已经有了、没动：%s" % " ".join(str(x) for x in a["skipped"]))
-if sys.argv[2] == "1": print("✓ 成交号接上了：模拟器下一笔成交号从 %s 起（crm 见过的最大是 %s）" % (a.get("nextDeal"), sys.argv[3]))
-print("crm 下一次账号同步（每 10 分钟，或后台\"MT5\"页立即同步）余额对得上、不报差异；以前的成交、持仓补不回来，MT5 密码要客户在门户重设。")' "$res" "$behind" "$floor"
+if sys.argv[1] == "1": print("✓ 成交号接上了：模拟器下一笔成交号从 %s 起（crm 见过的最大是 %s）" % (a.get("nextDeal"), sys.argv[2]))
+print("crm 下一次账号同步（每 10 分钟，或后台\"MT5\"页立即同步）余额对得上、不报差异；以前的成交、持仓补不回来，MT5 密码要客户在门户重设。")' "$behind" "$floor" <<< "$res"
       fi
     fi
     [ -z "$bad" ] || rc=1
@@ -1647,11 +1654,11 @@ print("crm 下一次账号同步（每 10 分钟，或后台\"MT5\"页立即同�
     if [ "$code" = 200 ]; then
       python3 -c '
 import json, sys
-a = json.loads(sys.argv[1]).get("answer") or {}
-print("✓ 已补登记 %d 条 TopUP 客户入金地址（已经有的 %s 条没动）：现在可以 sudo crm topup-sim deposit <客户号> <金额> 了" % (len(a.get("added") or []), a.get("skipped", 0)))' "$res"
+a = json.loads(sys.stdin.read()).get("answer") or {}
+print("✓ 已补登记 %d 条 TopUP 客户入金地址（已经有的 %s 条没动）：现在可以 sudo crm topup-sim deposit <客户号> <金额> 了" % (len(a.get("added") or []), a.get("skipped", 0)))' <<< "$res"
     else
-      say "✗ TopUP 客户登记没有补（模拟器回 $code）：$(restore_refusal "$res")"
-      [ "$code" != 409 ] || sim_topup_lines "$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]).get("answer") or {}, ensure_ascii=False))' "$res")" mismatched
+      say "✗ TopUP 客户登记没有补（模拟器回 $code）：$(restore_refusal <<< "$res")"
+      [ "$code" != 409 ] || sim_answer <<< "$res" | sim_topup_lines mismatched
       rc=1
     fi
   fi
@@ -2929,10 +2936,11 @@ backup_seal() { # $1 文件名，$2 公钥
   rm -rf -- "$BACKUP_STAGE"; BACKUP_STAGE=""
 }
 # 全量的 meta.json（在加密包里面）：备份时刻（没有 binlog 可回放时就是恢复点）、binlog 位置、server_uuid、表行数、两个文件的 sha256
-backup_meta_full() { # $1 临时目录，$2 备份时刻，$3 表行数，$4 server_uuid，$5 用途
+backup_meta_full() { # $1 临时目录，$2 备份时刻，$3 server_uuid，$4 用途；标准输入 = 表行数（整段走标准输入，不当命令行参数：crm-sim-restore-topup-review#1 🟡3）
   python3 -c '
 import gzip, hashlib, json, os, re, sys, tarfile
-st, at, rows, uuid, why = sys.argv[1:6]
+st, at, uuid, why = sys.argv[1:5]
+rows = sys.stdin.read()
 pos = None
 with gzip.open(os.path.join(st, "db.sql.gz"), "rt", encoding="utf-8", errors="replace") as f:
     for i, line in enumerate(f):
@@ -2971,7 +2979,7 @@ backup_full() { # $1 用途（daily / before-topup / manual）
   if ! tables="$(table_counts)"; then backup_failed "全量备份失败：数不了表行数；上一份好的不动"; return 1; fi
   if ! uuid="$(printf 'SELECT @@server_uuid;\n' | crm_mysql_bk -N -B | sed -n 1p)" || [ -z "$uuid" ]; then backup_failed "全量备份失败：读不到 server_uuid；上一份好的不动"; return 1; fi
   if ! (umask 077; kyc_out < /dev/null > "$BACKUP_STAGE/kyc.tar"); then backup_failed "全量备份失败：证件卷 crm-kyc 打包没成功；上一份好的不动"; return 1; fi
-  if ! last="$(backup_meta_full "$BACKUP_STAGE" "$at" "$tables" "$uuid" "$why")"; then
+  if ! last="$(backup_meta_full "$BACKUP_STAGE" "$at" "$uuid" "$why" <<< "$tables")"; then
     backup_failed "全量备份失败：导出里没有 binlog 位置（mysqldump --source-data 没写），以后的 binlog 接不上；上一份好的不动"; return 1
   fi
   backup_seal "$name" "$r" || return 1
@@ -3328,7 +3336,8 @@ backup_test_only() {
   mv -- "$tmpf" "$dir/$name"
   python3 -c '
 import hashlib, json, os, sys
-path, at, rows = sys.argv[1], sys.argv[2], sys.argv[3]
+path, at = sys.argv[1], sys.argv[2]
+rows = sys.stdin.read()
 h = hashlib.sha256()
 with open(path, "rb") as f:
     for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
@@ -3340,7 +3349,7 @@ meta = {"format": 1, "kind": "test-only", "database": "crm", "backupAtUtc": at, 
 out = path[: -len(".sql.gz")] + ".meta.json"
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f: json.dump(meta, f, ensure_ascii=False, indent=1)
-print(out)' "$dir/$name" "$at" "$tables" >/dev/null
+print(out)' "$dir/$name" "$at" <<< "$tables" >/dev/null
   chmod 600 "$dir/$name"
   say "✓ 已备份 crm 库：$dir/$name（备份时刻 $at UTC，同名 .meta.json 记表行数和 sha256）"
   say "  只给测试环境：不加密、不异地，不要拷到别处；恢复用 sudo crm restore $dir/$name --operator <姓名>"
@@ -3637,9 +3646,9 @@ print("  合计：%d 笔，%s USDT" % (d.get("totalCount", 0), d.get("totalAmoun
 # 接口拒绝时的说明（message + 挡住的单号）
 restore_refusal() { python3 -c '
 import json, sys
-d = json.loads(sys.argv[1])
+d = json.loads(sys.argv[1] if len(sys.argv) > 1 else sys.stdin.read())
 print(d.get("message", ""))
-for b in (d.get("blockers") or []): print("  - " + str(b))' "$1"; }
+for b in (d.get("blockers") or []): print("  - " + str(b))' "$@"; }
 restore_confirm_body() { python3 -c '
 import json, sys
 op, ident, digest, n = sys.argv[1:5]
