@@ -73,6 +73,11 @@ public class WithdrawSettings {
     if (maxPerDay == null || maxPerDay.signum() <= 0) throw new BizException(400, "WITHDRAW_DAY_MAX_INVALID", "每日上限必须大于 0");
     if (min.compareTo(maxPerTx) > 0) throw new BizException(400, "WITHDRAW_RANGE_INVALID", "单笔下限不能高于单笔上限");
     if (maxPerTx.compareTo(maxPerDay) > 0) throw new BizException(400, "WITHDRAW_RANGE_INVALID", "单笔上限不能高于每日上限");
+    // crm-regression-fix-a#1 X09 扫同类：下限 ≤ 单笔上限 ≤ 每日上限，查每日上限就够；超过金额列能存的数以前会在比较 / 写库时出错
+    if (maxPerDay.compareTo(app.crm.common.money.Amounts.MAX) > 0) {
+      throw new BizException(400, "WITHDRAW_DAY_MAX_INVALID", "每日上限最多 " + app.crm.common.money.Amounts.MAX.toPlainString(),
+          java.util.Map.of("reason", app.crm.common.money.Amounts.TOO_LARGE, "max", app.crm.common.money.Amounts.MAX.toPlainString()));
+    }
     if (makeupHoldHours < 1 || makeupHoldHours > 168) throw new BizException(400, "WITHDRAW_HOLD_INVALID", "补单限制时长需在 1～168 小时");
     if (ratePerMinute < 1 || ratePerMinute > 60) throw new BizException(400, "WITHDRAW_RATE_INVALID", "每分钟提交次数需在 1～60 次");
     if (emailChangeHoldHours < 1 || emailChangeHoldHours > 168) {

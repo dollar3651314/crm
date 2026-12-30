@@ -67,7 +67,14 @@ public interface PortalAuth {
   /** 发/验出金验证码（B4-1；用途 WITHDRAW，门户出金页用，和注册/找回同一套限流和猜码保护） */
   void sendWithdrawCode(long customerId, String ip);
 
-  void verifyWithdrawCode(long customerId, String code, String ip);
+  /**
+   * 核对出金验证码、不用掉（crm-regression-fix-a#1 X11 / X34）：错了照样记一次、第 5 次作废；对上了返回码的编号。
+   * 出金所有业务检查过了，再在建单的事务里 {@link #consumeWithdrawCode} 用掉；被业务规则拒（金额、限制、地址……）码还能再用。
+   */
+  long checkWithdrawCode(long customerId, String code, String ip);
+
+  /** 用掉核对过的出金验证码（放在建单事务里；同一个码已被别的请求用掉 → 400 CODE_INVALID / USED_UP，事务回滚） */
+  void consumeWithdrawCode(long codeId);
 
   /** 发找回密码的验证码（限流口径和注册一组："不登录的"各 10 封，AC-01-65；不论邮箱是否注册，回应、计数、耗时一致） */
   void sendResetCode(String email, String ip);

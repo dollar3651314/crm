@@ -1,5 +1,6 @@
 package app.crm.funds.withdraw;
 
+import app.crm.common.money.Amounts;
 import app.crm.sales.api.PerfEvents;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
@@ -126,6 +127,15 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   @Override
   public View submit(long customerId, String chain, String address, BigDecimal amount, String requestId) {
+    return submit(customerId, chain, address, amount, requestId, () -> {});
+  }
+
+  /**
+   * 门户提交用：{@code inTxFirst} 在建单事务里锁完客户行后第一个跑（门户传"用掉出金验证码"）。所有业务检查都在它前面，
+   * 被拒的提交不用掉验证码；建单事务回滚（比如并发下余额不够冻结）码也跟着回滚（crm-regression-fix-a#1 X11 / X34）。
+   * 同一请求编号的重放不跑它（不建单）。
+   */
+  public View submit(long customerId, String chain, String address, BigDecimal amount, String requestId, Runnable inTxFirst) {
     // AC-05-73 / 限流规矩：同一请求编号的重复提交只算一次，所以先按（客户、请求编号）查回，查到就原样返回、不计数。
     String rid = requestId == null ? "" : requestId.strip();
     if (rid.isEmpty() || rid.length() > 64) throw new BizException(400, "REQUEST_ID_INVALID", "请求编号必填（最多 64 个字符）");
@@ -161,6 +171,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
       throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
     }
+    Amounts.requireNotTooLarge(amount);
     if (amount.compareTo(s.maxPerTx()) > 0) {
       throw new BizException(409, "WITHDRAW_LIMIT_PER_TX", "单笔最多 " + money(s.maxPerTx()) + " USDT");
     }
@@ -218,6 +229,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       FundTx fund = tx.execute(txSt -> {
         // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
         customers.lockForUpdate(customerId);
+        inTxFirst.run();
         FundTx f = funds.createInTx(cmd);
         wallet.freeze(customerId, Wallets.MAIN, amount, f.id());
         approvals.createWithNo(aprNo, WithdrawalApprovalHandler.TYPE, String.valueOf(f.id()), summary, payload,
@@ -1337,7 +1349,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
-  /** 后台出金详情：出金单 + 审批单（风险标记在 payload 里）+ 五项风险提示。 */
+  /** 后台出金详情：出金单 + 审批单 + 风险标记 riskFlags（提交时按这笔单算好、存在审批 payload 里）。 */
   public Map<String, Object> adminDetail(long id, AdminContext ctx) {
     return adminDetail(id, ctx, "GET /api/admin/funds/withdrawals/{id}");
   }
@@ -1374,7 +1386,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       if (!ctx.has(ADDRESS_PERM)) a.remove("payload_json");
     }
     out.put("customer", customers.get(row.customerId()));
-    out.put("riskHints", List.of("首次出金", "新地址", "大额", "有欠款", "地址与历史不同"));
+    // crm-regression-fix-a#1：删掉写死的 riskHints（五个固定词、和这笔单无关）；真实的风险标记是上面的 riskFlags（提交时算好存在审批 payload 里）
     out.put("suspendReasons", activeReasons(id));
     RefundInfo refund = refundInfo(row, paidDiffBlock(row.customerId(), row.txNo()));
     out.put("refundable", refund.ok());

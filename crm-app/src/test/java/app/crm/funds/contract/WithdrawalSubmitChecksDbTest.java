@@ -283,6 +283,25 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
+  @DisplayName("X09 扫同类：出金设置的每日上限超过金额上限（9999999999.99）→ 400 WITHDRAW_DAY_MAX_INVALID reason=TOO_LARGE，设置不变、审计不变；正好等于上限能存")
+  void settingsDayMaxTooLarge() {
+    WithdrawSettings.Snapshot before = settings.snapshot();
+    long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+    for (String day : java.util.List.of("10000000000.00", "12345678901234567890")) {
+      assertThatThrownBy(() -> settings.update(true, m("10.00"), m("100.00"), m(day), 24, 3, 24, "调上限", 1L, "测试", "127.0.0.1"))
+          .isInstanceOfSatisfying(BizException.class, e -> {
+            assertThat(e.status()).isEqualTo(400);
+            assertThat(e.code()).isEqualTo("WITHDRAW_DAY_MAX_INVALID");
+            assertThat(e.extra()).containsEntry("reason", "TOO_LARGE");
+          });
+      assertThat(settings.snapshot()).as(day + "：设置不变").isEqualTo(before);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).as(day + "：审计不变").isEqualTo(audits);
+    }
+    settings.update(true, m("10.00"), m("100.00"), m("9999999999.99"), 24, 3, 24, "调到上限", 1L, "测试", "127.0.0.1");
+    assertThat(settings.snapshot().maxPerDay()).isEqualByComparingTo("9999999999.99");
+  }
+
+  @Test
   @DisplayName("出金开关关：提交返回 503 WITHDRAW_DISABLED，不建单")
   void switchOffKept() {
     setParam("withdraw.enabled", "0");

@@ -1,5 +1,6 @@
 package app.crm.rebate.internal;
 
+import app.crm.common.money.Amounts;
 import app.crm.restore.api.RestoreGate;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
@@ -102,6 +103,7 @@ public class CommissionWithdrawalService {
     if (first != null) return replay(first, amount);
     restore.requireOpen("提佣"); // B7-2：409，不建单、不冻结
     if (amount == null || amount.signum() <= 0 || amount.scale() > 2) throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
+    Amounts.requireNotTooLarge(amount);
     // R-11-09：佣金冻结 → 按钮灰、后端也拦（冻结 / 解冻入口在 B5-8）。这里事务外先看一眼、快速给提示；定论在事务里锁住客户行之后（#96 审查 🟡2）
     if (restrictions.active(customerId, Restrictions.COMMISSION_FREEZE)) throw frozen();
     // 事务外先看一眼给出"最多可提多少"；真正的判断在事务里 freeze 锁住钱包之后（可用不足 → 拦）。没有佣金钱包 = 可提 0
