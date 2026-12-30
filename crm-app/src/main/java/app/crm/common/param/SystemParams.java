@@ -22,7 +22,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -106,7 +105,7 @@ public class SystemParams {
       @Value("${crm.registration.excluded-countries:}") String envCountries,
       @Value("${crm.approval.claim-minutes:30}") int envClaimMinutes,
       @Value("${crm.params.import-env:true}") boolean importEnv, Environment env) {
-    this(params, audit, txm, envCountries, envClaimMinutes, importEnv, env != null && env.acceptsProfiles(Profiles.of(ProductionGuard.NON_PROD)));
+    this(params, audit, txm, envCountries, envClaimMinutes, importEnv, env != null && !ProductionGuard.isProduction(env));
   }
 
   SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, boolean importEnv,
