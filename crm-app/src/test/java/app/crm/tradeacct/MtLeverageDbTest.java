@@ -333,7 +333,8 @@ class MtLeverageDbTest {
       var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC(), customers);
       Approval a = approval(approvalIdOf(orderNo));
       h.onApproved(a, null, h.lockSubject(a));
-    });    idle();
+    });
+    idle();
   }
 
   private long manualTodo() {
@@ -431,7 +432,6 @@ class MtLeverageDbTest {
             fs.add(ex.submit(() -> {
               try {
                 service.apply(customerId, 8_200_001L, to, "并发", null);
-                idle();
                 return "OK";
               } catch (BizException e) {
                 return e.code();
