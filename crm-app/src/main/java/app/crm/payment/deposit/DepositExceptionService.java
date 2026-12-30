@@ -35,6 +35,17 @@ public class DepositExceptionService {
     this.clock = clock;
   }
 
+  /**
+   * 门户入金页"等待确认，请不要重复转账"的依据（crm-proto-gap-2 新 14）：这位客户有几笔<b>到了、还没入账</b>的入金——
+   * 同号不同额进了财务待办、还没处理完（{@code finance_status} 待领取 / 已领取）。没有就不显示那条提示。
+   * 只数条数，不回金额、编号（C162）；走 {@code idx_provider_callback_customer (customer_id, id)}。
+   */
+  public int inTransit(long customerId) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback pc WHERE pc.customer_id=? AND pc.handle_result='DIFFERENT_AMOUNT'"
+        + " AND pc.finance_status IN ('PENDING','CLAIMED')", Integer.class, customerId);
+    return n == null ? 0 : n;
+  }
+
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
     return list(ctx, size, after, status, null, null, null);
   }

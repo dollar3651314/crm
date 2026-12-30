@@ -22,6 +22,8 @@ export interface FundRecord {
   createdAt: string;
   /** 入金：TopUP 给的原始金额（实付，和入金邮件、站内信同一个数）；和入账一样时后端不给（crm-usdt-wording#1） */
   paidAmount?: string | null;
+  /** 入金、出金的链上交易哈希（crm-proto-gap-2 H1；入金是 TopUP 回调的 txid，出金是付款的哈希）；没有时后端不给 */
+  txHash?: string | null;
 }
 
 export interface FundRecordsPage {
@@ -31,9 +33,9 @@ export interface FundRecordsPage {
   stats: { count: number; depositSum: string; depositCount: number; withdrawSum: string; withdrawCount: number; net: string; from?: string | null; to?: string };
 }
 
-export function fundRecordsUrl(p: { span?: string; from?: string; to?: string; kind?: string; state?: string }): string {
+export function fundRecordsUrl(p: { span?: string; from?: string; to?: string; kind?: string; state?: string; q?: string }): string {
   const qs = new URLSearchParams();
-  for (const k of ['span', 'from', 'to', 'kind', 'state'] as const) {
+  for (const k of ['span', 'from', 'to', 'kind', 'state', 'q'] as const) {
     const v = p[k];
     if (v) qs.set(k, v);
   }
