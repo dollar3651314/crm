@@ -107,6 +107,14 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public void markBadPromo(long id, String rawCode, String reason) {
+    String raw = rawCode == null ? "" : rawCode.strip();
+    // 按字符（码点）截，不把表情之类的代理对切成半个
+    if (raw.codePointCount(0, raw.length()) > 64) raw = raw.substring(0, raw.offsetByCodePoints(0, 64));
+    jdbc.update("UPDATE customer SET bad_promo_code = ?, bad_promo_reason = ? WHERE id = ?", raw, reason, id);
+  }
+
+  @Override
   public void loginOk(long id, LocalDateTime atUtc) {
     jdbc.update("UPDATE customer SET failed_count = 0, locked_until = NULL, last_login_at = ?, updated_at = ? WHERE id = ?", atUtc, atUtc, id);
   }

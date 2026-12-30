@@ -158,6 +158,9 @@ public class PortalAuthService implements PortalAuth {
     String inviteNo = inviter == null ? null : invites.allocateNo();
     Long parentIb = used == null ? null : used.customerId();
     String promoCode = used == null ? null : used.code();
+    // crm-proto-gap-2 新 13：手填了码但无效 → 后台记原文和原因（客户这边照常注册、回应一样，不提示，防探测哪些码有效）；
+    // 链接 Cookie 有效时归属照链接，手填的无效码照样记下
+    String badPromo = fromBody == null ? promos.whyInvalid(r.promoCode()).orElse(null) : null;
 
     // 建客户到发会话放在一个事务里；验证码校验在上面、事务外（🔴D）。
     // 密码哈希在事务外先算好（PR #23 联合审查 🟡1）：BCrypt 约 70 毫秒，放在事务里白占着连接。
@@ -180,6 +183,7 @@ public class PortalAuthService implements PortalAuth {
       }
       if (owners.staffUses(emailLc)) throw emailTaken();
       customers.markEmailVerified(id, now);
+      if (badPromo != null) customers.markBadPromo(id, r.promoCode(), badPromo);
       if (lang != null) customers.setPortalLang(id, lang);
       sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
       wallets.createBoth(id);
