@@ -27,7 +27,7 @@ public class AdminRestrictionsController {
     this.service = service;
   }
 
-  /** 加限制出金：客户号、类型（可不填；填了只认 WITHDRAWAL）、原因、二次确认。 */
+  /** 加限制：客户号、类型（可不填 = 限制出金；填了只认 WITHDRAWAL、OPEN_ACCOUNT_BAN）、原因、二次确认。 */
   public record AddReq(String customerNo, String type, String reason, Boolean confirm) {}
 
   /** 解除限制：原因、二次确认。 */
@@ -49,13 +49,15 @@ public class AdminRestrictionsController {
   @RequiresPermission("FK-01")
   public Map<String, Object> add(@RequestBody(required = false) AddReq body, HttpServletRequest req) {
     AddReq b = body == null ? new AddReq(null, null, null, false) : body;
-    if (b.type() != null && !b.type().isBlank() && !Restrictions.WITHDRAWAL.equalsIgnoreCase(b.type().strip())) {
-      throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "这里只加限制出金；冻结佣金请用冻结佣金入口");
+    String type = b.type() == null || b.type().isBlank() ? Restrictions.WITHDRAWAL : b.type().strip().toUpperCase(java.util.Locale.ROOT);
+    // crm-regression-fix-a#1：禁开新账号和限制出金同一个入口、同一个权限点（FK-01）
+    if (!Restrictions.WITHDRAWAL.equals(type) && !Restrictions.OPEN_ACCOUNT_BAN.equals(type)) {
+      throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "这里只加限制出金、禁开新账号；冻结佣金请用冻结佣金入口");
     }
-    return service.add(AdminContext.of(req), b.customerNo(), Restrictions.WITHDRAWAL, b.reason(), Boolean.TRUE.equals(b.confirm()));
+    return service.add(AdminContext.of(req), b.customerNo(), type, b.reason(), Boolean.TRUE.equals(b.confirm()));
   }
 
-  /** 解除限制出金（FK-01）；冻结佣金那行要走 {@code /commission-freezes/{id}/release} */
+  /** 解除限制出金、禁开新账号（FK-01）；冻结佣金那行要走 {@code /commission-freezes/{id}/release} */
   @PostMapping("/{id}/release")
   @RequiresPermission("FK-01")
   public Map<String, Object> release(@PathVariable long id, @RequestBody(required = false) ReleaseReq body,

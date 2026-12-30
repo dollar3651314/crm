@@ -155,8 +155,8 @@ public class RiskRestrictionService implements Restrictions {
   public Map<String, Object> add(AdminContext ctx, String customerNo, String type, String reason, boolean confirm) {
     if (!confirm) throw new BizException(400, "CONFIRM_REQUIRED", "请二次确认");
     String t = type == null ? "" : type.strip().toUpperCase(Locale.ROOT);
-    if (!Restrictions.WITHDRAWAL.equals(t) && !Restrictions.COMMISSION_FREEZE.equals(t)) {
-      throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "只能加限制出金、冻结佣金");
+    if (!Restrictions.WITHDRAWAL.equals(t) && !Restrictions.COMMISSION_FREEZE.equals(t) && !Restrictions.OPEN_ACCOUNT_BAN.equals(t)) {
+      throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "只能加限制出金、冻结佣金、禁开新账号");
     }
     requirePerm(ctx, t, api(t, false), null);
     String why = checkReason(reason, "加限制原因必填");
@@ -169,7 +169,15 @@ public class RiskRestrictionService implements Restrictions {
     // 冻结佣金只对 IB（R-17-01）
     if (Restrictions.COMMISSION_FREEZE.equals(t) && !freeze.isIb(customerId)) throw new BizException(409, "NOT_IB", "这位客户不是 IB，不能冻结佣金");
 
-    long id = Restrictions.COMMISSION_FREEZE.equals(t) ? tx.execute(s -> {
+    long id = Restrictions.OPEN_ACCOUNT_BAN.equals(t) ? tx.execute(s -> {
+      // crm-regression-fix-a#1：禁开新账号只插一行限制、记审计，不挂任何单（出金、提佣照常）；开户时 MtOpenService 锁客户行后加锁读它。
+      // 已经在开的开户单（已发给 MT5）不撤，照常出结论
+      long newId = insertLocked(ctx, customerId, t, why);
+      audit.write(new Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "风控", "restriction", String.valueOf(newId), "加限制", null,
+          Map.of("status", "ACTIVE", "customerNo", customerNoValue, "type", t, "suspendedCount", 0, "customerName",
+              customerName == null ? "" : customerName), null, ctx.ip(), why, true));
+      return newId;
+    }) : Restrictions.COMMISSION_FREEZE.equals(t) ? tx.execute(s -> {
       // B5-8：冻结佣金挂的是这位 IB 待审的提佣单（R-11-16），出金照常；两种限制分两个事务入口，锁顺序各走各的
       long newId = insertLocked(ctx, customerId, t, why);
       Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
@@ -232,6 +240,14 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   /** 解除限制出金（B4-6） */
+  /** 解除禁开新账号：只改限制行、记审计、发 E-48 提醒；没有挂起的单要撤，不发站内信（加的时候也没发） */
+  private void releaseOpenBan(AdminContext ctx, long id, Row peek, String why) {
+    tx.executeWithoutResult(s -> {
+      releaseLocked(ctx, id, peek, why);
+      securityAlert(ctx, peek, why, "解除禁开新账号", "New account ban lifted", null);
+    });
+  }
+
   private void releaseWithdrawal(AdminContext ctx, long id, Row peek, String why) {
     tx.executeWithoutResult(s -> {
       Audit.Actor actor = releaseLocked(ctx, id, peek, why);
@@ -315,7 +331,10 @@ public class RiskRestrictionService implements Restrictions {
     if (!"ACTIVE".equals(peek.status())) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
     visibleCustomer(ctx, peek.customerId());
     requirePerm(ctx, peek.type(), api(routeType, true), id);
-    if (!peek.type().equals(routeType)) {
+    // 禁开新账号和限制出金走同一个解除路径（/api/admin/risk/restrictions/{id}/release）
+    boolean sameRoute = peek.type().equals(routeType)
+        || (Restrictions.WITHDRAWAL.equals(routeType) && Restrictions.OPEN_ACCOUNT_BAN.equals(peek.type()));
+    if (!sameRoute) {
       throw new BizException(409, "RESTRICTION_TYPE_MISMATCH", Restrictions.COMMISSION_FREEZE.equals(peek.type())
           ? "这条是冻结佣金，请用解除冻结佣金" : "这条是限制出金，请用解除限制出金");
     }
@@ -326,6 +345,7 @@ public class RiskRestrictionService implements Restrictions {
     List<String> txNos = commission ? freeze.reserveTxNos(peek.customerId()) : List.of();
 
     if (commission) releaseCommission(ctx, id, peek, why, txNos);
+    else if (Restrictions.OPEN_ACCOUNT_BAN.equals(peek.type())) releaseOpenBan(ctx, id, peek, why);
     else releaseWithdrawal(ctx, id, peek, why);
     return byId(id);
   }
