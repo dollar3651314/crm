@@ -132,13 +132,19 @@ class TopUpCallbackDbTest {
         .isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId()))
         .isEqualTo("ACCEPTED");
-    // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"——站内信一条、邮件一封（中英两段，写实付金额两位小数，固定结尾），不带客户号、地址
+    // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"——站内信一条、邮件一封（中英两段，固定结尾），不带客户号、地址；
+    // crm-usdt-wording#1（#222 审查 🟡2）/ #2（#240 审查 🟡2）：实付（TopUP 回调原始金额，假 TopUP 按 USDT 6 位小数给 10.123456）和入账 10.12 不同，
+    // 站内信、邮件都写"实付 10.123456 USDT，入账 10.12 USDT"，和门户资金记录一致；邮件模板种子的单位还是"USD"（上生产前后台改成 USDT，上线检查清单 G1）
     String email = jdbc.queryForObject("SELECT email FROM customer WHERE id=?", String.class, c);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", Integer.class, c)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT body_zh FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", String.class, c))
+        .isEqualTo("你的入金 实付 10.123456 USDT，入账 10.12 USDT 已到账。");
+    assertThat(jdbc.queryForObject("SELECT body_en FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", String.class, c))
+        .isEqualTo("Your deposit of 10.123456 USDT paid, 10.12 USDT has been credited.");
     Map<String, Object> mail = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE to_addr=? AND kind='CUST_DEPOSIT_RECEIVED'", email);
-    assertThat((String) mail.get("subject")).contains("10.12 USD");
-    assertThat((String) mail.get("body")).contains("你的入金 10.12 USD 已到账").contains("Your deposit of 10.12 USD has been credited")
-        .contains("这不是你本人的操作？请马上联系客服。").doesNotContain("10.12345678").doesNotContain(address(c, "TRC20"))
+    assertThat((String) mail.get("subject")).contains("实付 10.123456 USDT，入账 10.12 USD").contains("10.123456 USDT paid, 10.12 USD");
+    assertThat((String) mail.get("body")).contains("你的入金 实付 10.123456 USDT，入账 10.12 USD 已到账")
+        .contains("Your deposit of 10.123456 USDT paid, 10.12 USD has been credited")
+        .contains("这不是你本人的操作？请马上联系客服。").doesNotContain(address(c, "TRC20"))
         .doesNotContain(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c));
   }
 
