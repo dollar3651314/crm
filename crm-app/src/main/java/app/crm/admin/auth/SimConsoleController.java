@@ -333,7 +333,7 @@ class SimConsoleController {
       o = new Outcome(false, List.of("✗ 没改（模拟器回 " + r.status() + " " + retcode + "）：" + r.body().path("message").asString("")), r.status(), pick(r.body(), RAW_ERROR));
     } else {
       o = new Outcome(true, List.of("✓ 已把模拟器里成交 " + deal + " 的手数改成 " + lots + "（模拟器发了一条成交修改事件 DealUpdate）",
-          "crm 下一轮 MT5 同步收到修改；这笔已经算过佣金的，按验收 R7 的 Z3 看 crm 怎么处理（后台\"佣金与日结\"、对账差异）。"), 200, pick(r.body(), RAW_DEAL));
+          "crm 下一轮 MT5 同步收到修改；这笔已经算过佣金的，看 crm 怎么处理（后台\"佣金与日结\"、对账差异）。"), 200, pick(r.body(), RAW_DEAL));
     }
     return done(ctx, "改成交手数", params, o);
   }

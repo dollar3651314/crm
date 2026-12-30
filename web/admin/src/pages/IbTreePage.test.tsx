@@ -103,7 +103,7 @@ describe('B5-7 IB 列表、换上级', () => {
       { bottom: 'C-3', rows: [{ group: 'real\\std', symbolGroup: 'Forex', symbol: '', values: ['2.00', '3.00', '6.00'] }] },
     ]);
     expect(typeof body.requestId).toBe('string');
-    expect(await screen.findByText('已提交换上级单 SP-9，等 O2 在审批中心批准', {}, LONG)).toBeInTheDocument();
+    expect(await screen.findByText('已提交换上级单 SP-9，等审批中心批准', {}, LONG)).toBeInTheDocument();
   });
 
   it('换上级单列表：单号点进审批单；审批页的换上级块写原上级、新上级和每条链的额度（只读）', async () => {

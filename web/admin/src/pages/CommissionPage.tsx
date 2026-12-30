@@ -159,23 +159,24 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
       onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} onPressEnter={() => setFilter(draft)} />
   );
 
+  // 手机宽度（< 768）只显示成交时刻、IB、佣金、状态，别的列宽屏才显示（crm-regression-fix-b 🟡16：390 宽下只露出前几列，金额、状态在屏外）
   const cols = [
-    { title: t('comm.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
+    { title: t('comm.time'), key: 'time', render: (_: unknown, r: Row) => (
       <span>
         {/* 只到秒：后端带毫秒（.486），列宽吃紧时把层、手数挤窄（#268 CI e2e） */}
         {r.timeUtc.replace('T', ' ').slice(0, 19)}
         {r.dstGmt && r.dstServerTime && <Tag style={{ marginLeft: 4 }}>{t('comm.dstGmt', { time: r.dstServerTime.replace('T', ' '), gmt: r.dstGmt })}</Tag>}
       </span>
     ) },
-    { title: t('comm.deal'), dataIndex: 'deal', key: 'deal', className: 'dl-nowrap' },
-    { title: t('comm.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
-    { title: t('comm.ib'), key: 'ib', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },
+    { title: t('comm.deal'), dataIndex: 'deal', key: 'deal', className: 'dl-nowrap', responsive: ['md' as const] },
+    { title: t('comm.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap', responsive: ['md' as const] },
+    { title: t('comm.ib'), key: 'ib', className: 'wrap-any', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },
     // 层、手数内容短，列多时被挤到 30～47px（#268 CI e2e 1440 宽）：格子里包一层最小宽的块撑住；产品 / 产品组表头不折
-    { title: <span className="comm-min">{t('comm.layer')}</span>, dataIndex: 'layer', key: 'layer', className: 'num dl-nowrap', render: (v: number) => <span className="comm-min">{v}</span> },
-    { title: t('comm.group'), dataIndex: 'group', key: 'group' },
-    { title: t('comm.symbol'), key: 'symbol', className: 'dl-nowrap', render: (_: unknown, r: Row) => r.symbol || r.symbolGroup || '—' },
-    { title: <span className="comm-min">{t('comm.lots')}</span>, dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap', render: (v: string) => <span className="comm-min">{v}</span> },
-    { title: t('comm.rate'), key: 'rate', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.rate) },
+    { title: <span className="comm-min">{t('comm.layer')}</span>, dataIndex: 'layer', key: 'layer', className: 'num dl-nowrap', render: (v: number) => <span className="comm-min">{v}</span>, responsive: ['md' as const] },
+    { title: t('comm.group'), dataIndex: 'group', key: 'group', responsive: ['md' as const] },
+    { title: t('comm.symbol'), key: 'symbol', className: 'dl-nowrap', render: (_: unknown, r: Row) => r.symbol || r.symbolGroup || '—', responsive: ['md' as const] },
+    { title: <span className="comm-min">{t('comm.lots')}</span>, dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap', render: (v: string) => <span className="comm-min">{v}</span>, responsive: ['md' as const] },
+    { title: t('comm.rate'), key: 'rate', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.rate), responsive: ['md' as const] },
     { title: t('comm.amount'), key: 'amount', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.amount) },
     { title: t('comm.status'), key: 'status', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
       <Space size={4}>
@@ -184,7 +185,7 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
         {r.reason === 'UNCONFIGURED' && !noRule && <Tag color="orange">{t('comm.unconfigured')}</Tag>}
       </Space>
     ) },
-    { title: t('comm.serverDay'), dataIndex: 'serverDay', key: 'serverDay', className: 'dl-nowrap' },
+    { title: t('comm.serverDay'), dataIndex: 'serverDay', key: 'serverDay', className: 'dl-nowrap', responsive: ['md' as const] },
   ];
 
   return (
@@ -209,7 +210,7 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
         <span>{t('comm.statAmount')}：<b>{stats ? money(stats.amount) : '—'}</b></span>
         <span data-testid="comm-stat-norule">{t('comm.statNoRule')}：<b>{stats ? (stats.unconfigured ?? 0).toLocaleString('en-US') : '—'}</b></span>
       </Space>
-      <Table<Row> rowKey={(r) => `${r.deal}-${r.ibId}`} size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
+      <Table<Row> className="comm-table" rowKey={(r) => `${r.deal}-${r.ibId}`} size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
         scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={noRule ? t('comm.noRuleEmpty') : t('comm.empty')} desc="" onClear={clearFilters} timed /> }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>

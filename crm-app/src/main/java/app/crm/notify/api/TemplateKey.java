@@ -203,7 +203,7 @@ public enum TemplateKey {
       Map.entry("diff", List.of("2", "2")),
       Map.entry("chain", List.of("TRC20", "TRC20")),
       Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")),
-      Map.entry("param", List.of("N13 单笔大额门槛", "N13 single large-amount threshold")),
+      Map.entry("param", List.of("单笔大额门槛", "Single large-amount threshold")),
       Map.entry("before", List.of("5000.00", "5000.00")),
       Map.entry("after", List.of("8000.00", "8000.00")),
       Map.entry("time", List.of("2026-12-29 10:05", "2026-12-29 10:05")),

@@ -205,7 +205,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
     svc.refund(small.id(), "核实失败", "TopUP 后台截图", finance());
     assertThat(n13To(big.txNo())).containsExactlyElementsOf(SECURITY);
     assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + big.txNo() + "%"))
-        .contains("TG-1").contains("5000.00 USDT");
+        .contains("人工核对").contains("5000.00 USDT").doesNotContain("TG-1");
     assertThat(n13To(small.txNo())).isEmpty();
   }
 }

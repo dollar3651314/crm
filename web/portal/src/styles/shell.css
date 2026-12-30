@@ -206,6 +206,16 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
 .pmain:has(.sub-nav) .page-head{position:static;border-bottom:0}
 .sub-nav{margin-bottom:12px;border-bottom:1px solid var(--hair);overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
 .sub-nav-anchor{height:0}
-.sub-nav .ant-segmented-group{flex-wrap:nowrap}
+/* 页面里的分段选择（入金选链、划转方向）：放不下就折行，不把页面撑宽（crm-regression-fix-b 🟡13：390 宽入金页 481、划转页 405）；二级菜单那条不折，自己横滑（下一行） */
+/* 前面加 .pmain：antd 的样式是运行时插进来的、同样的优先级会盖过这里 */
+.pmain .ant-segmented{max-width:100%}
+.pmain .ant-segmented .ant-segmented-group{flex-wrap:wrap}
+.pmain .ant-segmented .ant-segmented-item{min-width:0}
+.pmain .ant-segmented .ant-segmented-item-label{white-space:normal;overflow-wrap:anywhere}
+.pmain .sub-nav .ant-segmented .ant-segmented-group{flex-wrap:nowrap}
+.pmain .sub-nav .ant-segmented{max-width:none}
+.pmain .sub-nav .ant-segmented .ant-segmented-item-label{white-space:nowrap}
 .sub-nav .ant-tabs-nav{margin:0 !important}
 .sub-nav .ant-tabs-nav::before{display:none}
+/* 长串（交易哈希、地址）在任意位置折行（🟡13：出金页哈希把页面撑到 549） */
+.wrap-any{overflow-wrap:anywhere;word-break:break-word}

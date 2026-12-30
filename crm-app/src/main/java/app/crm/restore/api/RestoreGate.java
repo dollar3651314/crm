@@ -32,7 +32,7 @@ public interface RestoreGate {
    * @param what 被拦下的是什么（写进错误信息，如"提交出金"）
    */
   default void requireOpen(String what) {
-    if (pending()) throw new BizException(409, CODE, "恢复数据待确认，暂停" + what + "：财务核对完、Amos 在服务器上确认后才恢复");
+    if (pending()) throw new BizException(409, CODE, "恢复数据待确认，暂停" + what + "：财务核对完、负责人在服务器上确认后才恢复");
   }
 
   /**
