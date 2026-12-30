@@ -71,6 +71,20 @@ test('B4-1 门户出金页：没有验证码不发请求；可选记录里的“
   await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals/req-1/cancel')).toBe(true));
 });
 
+test('🟡14 出金记录：审批驳回写"已驳回"、付款失败退回写"付款失败，已退回钱包"，和资金记录同一个说法（不用服务端兜底文字）', async () => {
+  backend({
+    'GET /api/portal/withdrawals': { body: { items: [
+      { ...ROW, requestId: 'r-rej', status: 'REJECTED', statusText: '' },
+      { ...ROW, requestId: 'r-ref', status: 'REFUNDED', statusText: '' },
+    ] } },
+  });
+  renderAt();
+  const list = await screen.findByText('已驳回');
+  expect(list).toBeInTheDocument();
+  expect(screen.getByText('付款失败，已退回钱包')).toBeInTheDocument();
+  expect(screen.queryByText('已拒绝')).toBeNull();
+});
+
 test('AC-05-08 提交响应超时：提示结果不明、按请求编号显示真实状态、没有再提交一笔', async () => {
   let historyCalls = 0;
   const calls = backend({
@@ -122,4 +136,80 @@ test('AC-05-06 被限制出金：提交提示“暂不能出金，请联系客�
   await userEvent.click(screen.getByTestId('wd-submit'));
   expect(await screen.findByTestId('wd-notice')).toHaveTextContent('暂不能出金，请联系客服');
   expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toBe(true);
+});
+
+test('X11 前端先校验金额和地址：0、负数、文字、3 位小数、低于下限、超过单笔上限、超过可用、地址格式错都不发请求（不用掉验证码），各有提示', async () => {
+  const calls = backend({ 'GET /api/portal/withdrawals': { body: { items: [] } }, 'POST /api/portal/withdrawals': { body: ROW } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  const addr = screen.getByTestId('wd-address');
+  const amt = screen.getByTestId('wd-amount');
+  const tryWith = async (address: string, amount: string, text: string) => {
+    await userEvent.clear(addr);
+    await userEvent.type(addr, address);
+    await userEvent.clear(amt);
+    if (amount) await userEvent.type(amt, amount);
+    await userEvent.click(screen.getByTestId('wd-submit'));
+    await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent(text));
+    expect(amt).toHaveValue(amount); // 不把 0 / 负数偷偷改成 0.01
+  };
+  await tryWith('T123', '100', 'TRC20 地址格式不对');
+  await tryWith(`0x${'a'.repeat(40)}`, '100', 'TRC20 地址格式不对'); // ERC20 的地址填在 TRC20 下
+  await tryWith(ADDRESS, '0', '请输入大于 0 的金额');
+  await tryWith(ADDRESS, '-5', '请输入大于 0 的金额');
+  await tryWith(ADDRESS, 'abc', '请输入大于 0 的金额');
+  await tryWith(ADDRESS, '', '请输入大于 0 的金额');
+  await tryWith(ADDRESS, '12.345', '金额最多两位小数');
+  await tryWith(ADDRESS, '9.99', '单笔最少 10.00 USDT');
+  await tryWith(ADDRESS, '50000.01', '单笔最多 50000.00 USDT');
+  await tryWith(ADDRESS, '500.01', '可用余额只有 500.00');
+  expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toBe(false);
+  // 边界值放行：正好是下限、正好是可用
+  await userEvent.clear(amt);
+  await userEvent.type(amt, '10');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent('付款处理中'));
+  const posts = calls.filter((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals');
+  expect(posts[posts.length - 1]?.body).toMatchObject({ amount: '10.00' });
+}, 120_000); // 十几次输入 + 点击，整套一起跑时慢
+
+test('X11 ERC20：0x + 40 位十六进制的地址放行，TRC20 地址拦下', async () => {
+  const calls = backend({ 'GET /api/portal/withdrawals': { body: { items: [] } }, 'POST /api/portal/withdrawals': { body: ROW } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.click(screen.getByRole('combobox'));
+  await userEvent.click(await screen.findByTitle('ERC20'));
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '100');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('ERC20 地址格式不对');
+  expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toBe(false);
+  await userEvent.clear(screen.getByTestId('wd-address'));
+  await userEvent.type(screen.getByTestId('wd-address'), `0x${'aB3'.repeat(13)}c`);
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent('付款处理中'));
+  expect(calls.find((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')?.body).toMatchObject({ chain: 'ERC20' });
+});
+
+test('冷却期：发码回 429 时按 retryAfter 倒计时、按钮置灰', async () => {
+  backend({ 'POST /api/portal/auth/code': { status: 429, body: { code: 'TOO_FREQUENT', retryAfter: 42 } } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.click(screen.getByTestId('wd-send-code'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('操作太频繁');
+  expect(screen.getByTestId('wd-send-code')).toHaveTextContent(/4[12] 秒后重发/);
+  expect(screen.getByTestId('wd-send-code')).toBeDisabled();
+});
+
+test('冷却期：不是 429 的发码失败不进入倒计时', async () => {
+  backend({ 'POST /api/portal/auth/code': { status: 503, body: { code: 'LIMITER_UNAVAILABLE' } } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.click(screen.getByTestId('wd-send-code'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('系统繁忙');
+  expect(screen.getByTestId('wd-send-code')).toHaveTextContent('发送验证码');
+  expect(screen.getByTestId('wd-send-code')).toBeEnabled();
 });

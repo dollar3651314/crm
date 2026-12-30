@@ -139,7 +139,7 @@ class AdjustmentDbTest {
     }
     String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id=?", String.class, aid);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key=? AND level='HIGH'", Integer.class, "ADMIN_ALONE:" + no)).isEqualTo(1);
-    assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE open_key=?", String.class, "ADMIN_ALONE:" + no)).contains("30.00 USD");
+    assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE open_key=?", String.class, "ADMIN_ALONE:" + no)).contains("30.00 USDT");
   }
 
   @Test

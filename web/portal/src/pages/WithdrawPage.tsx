@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Form, Input, InputNumber, Select, Skeleton, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, Select, Skeleton, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { ApiError, api, errorText } from '../api';
+import { ApiError, api, cooldownSeconds, errorText } from '../api';
 import { useSession } from '../session';
 import { PageHead } from '../components/PageHead';
 
@@ -34,6 +34,14 @@ interface Quote {
 }
 
 const CHAINS = ['TRC20', 'ERC20', 'BSC'];
+/** 地址格式（和后端 WithdrawalPayoutService.validateAddress 一致）：前端先拦，不让填错的提交发到服务器（crm-regression-fix-a#1 X11） */
+const ADDRESS_RE: Record<string, RegExp> = {
+  TRC20: /^T[1-9A-HJ-NP-Za-km-z]{33}$/,
+  ERC20: /^0x[0-9a-fA-F]{40}$/,
+  BSC: /^0x[0-9a-fA-F]{40}$/,
+};
+/** 金额只收"数字 + 最多两位小数"；0、负数、文字都不改写成别的数，直接提示（以前输入框把 0 / 负数改成 0.01、不提示） */
+const AMOUNT_RE = /^\d+(\.\d+)?$/;
 /** 提交后等后端确认的上限；超时不能当失败让客户再提一笔（AC-05-08）。 */
 const SUBMIT_TIMEOUT_MS = 10_000;
 
@@ -65,7 +73,7 @@ export function WithdrawPage() {
   const { state } = useSession();
   const [chain, setChain] = useState('TRC20');
   const [address, setAddress] = useState('');
-  const [amount, setAmount] = useState<number | null>(null);
+  const [amount, setAmount] = useState('');
   const [code, setCode] = useState('');
   const [requestId, setRequestId] = useState(newRequestId);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -109,6 +117,8 @@ export function WithdrawPage() {
       setSeconds(60);
       setNotice({ kind: 'ok', text: t('wd.codeSent') });
     } catch (e: unknown) {
+      const wait = cooldownSeconds(e);
+      if (wait > 0) setSeconds(wait);
       setNotice({ kind: 'error', text: errorText(t, e, 'code') });
     } finally {
       setSending(false);
@@ -118,18 +128,24 @@ export function WithdrawPage() {
   const submit = async () => {
     setNotice(null);
     if (!address.trim()) return setNotice({ kind: 'error', text: t('wd.needAddress') });
-    if (amount == null || !(amount > 0)) return setNotice({ kind: 'error', text: t('wd.needAmount') });
-    if (quote && amount > Number(quote.available)) return setNotice({ kind: 'error', text: t('wd.overAvailable', { available: money(quote.available) }) });
+    if (!(ADDRESS_RE[chain] ?? /^$/).test(address.trim())) return setNotice({ kind: 'error', text: t('wd.addressFormat', { chain }) });
+    const raw = amount.trim();
+    if (!AMOUNT_RE.test(raw) || !(Number(raw) > 0)) return setNotice({ kind: 'error', text: t('wd.needAmount') });
+    if ((raw.split('.')[1] ?? '').length > 2) return setNotice({ kind: 'error', text: t('wd.amountDecimals') });
+    const value = Number(raw);
+    if (quote && value < Number(quote.min)) return setNotice({ kind: 'error', text: t('wd.belowMin', { min: money(quote.min) }) });
+    if (quote && value > Number(quote.max)) return setNotice({ kind: 'error', text: t('wd.overMax', { max: money(quote.max) }) });
+    if (quote && value > Number(quote.available)) return setNotice({ kind: 'error', text: t('wd.overAvailable', { available: money(quote.available) }) });
     if (!code.trim()) return setNotice({ kind: 'error', text: t('wd.needCode') });
     setBusy(true);
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), SUBMIT_TIMEOUT_MS);
     try {
       const r = await api<Row>('/api/portal/withdrawals', {
-        chain, address: address.trim(), amount: amount.toFixed(2), code: code.trim(), requestId,
+        chain, address: address.trim(), amount: value.toFixed(2), code: code.trim(), requestId,
       }, { signal: controller.signal });
       setNotice({ kind: 'warn', text: r.status === 'DONE' ? t('wd.done') : t('wd.processing') });
-      setAmount(null);
+      setAmount('');
       setCode('');
       setRequestId(newRequestId());
       loadHistory();
@@ -179,8 +195,8 @@ export function WithdrawPage() {
                 data-testid="wd-address" autoComplete="off" />
             </Form.Item>
             <Form.Item label={t('wd.amount')}>
-              <InputNumber min={0.01} step={0.01} precision={2} value={amount}
-                onChange={(v) => setAmount(typeof v === 'number' ? v : null)} style={{ width: '100%' }} data-testid="wd-amount" />
+              <Input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" autoComplete="off"
+                data-testid="wd-amount" />
             </Form.Item>
             <Form.Item label={t('wd.code')}>
               <Space.Compact style={{ width: '100%' }}>
