@@ -152,7 +152,8 @@ public class AdjustmentService implements AdjustmentOps {
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
     NewFundTx cmd = NewFundTx.of(FundTxType.ADJUSTMENT).customer(customerId).amount(amt).walletKind(kind)
         .source(src).reason(why).actor(actor).txNo(txNo);
-    String summary = customer.name() + " · " + (ADD.equals(dir) ? "+" : "-") + amt.setScale(2).toPlainString() + " · " + why;
+    // 审批摘要：客户没有姓名时用客户号（crm-sysparam-fix#1 第 3 项，回归 R4 看到"null · +10.00"）
+    String summary = customer.auditName() + " · " + (ADD.equals(dir) ? "+" : "-") + amt.setScale(2).toPlainString() + " · " + why;
     if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
     String payload = "{\"direction\":\"" + dir + "\",\"source\":\"" + src + "\",\"customerId\":" + customerId + "}";
     final String summaryFinal = summary;

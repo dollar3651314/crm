@@ -13,7 +13,9 @@ import org.springframework.stereotype.Component;
 /** {@link IbTrees} 的实现：普通读 ib_node（名字取客户姓名）、本事务加锁读的结果、改当前方案冗余列 */
 @Component
 public class IbTreesImpl implements IbTrees {
-  private static final String COLS = "SELECT n.id, n.parent_ib_id, n.customer_id, c.name, n.plan_id FROM ib_node n JOIN customer c ON c.id = n.customer_id";
+  /** 名字：客户姓名，空（自己注册的客户不填姓名）时用客户号——返佣审批摘要、链路名、页面搜索都拿它拼，不能是 null（crm-sysparam-fix#1 第 3 项） */
+  private static final String COLS = "SELECT n.id, n.parent_ib_id, n.customer_id, COALESCE(NULLIF(TRIM(c.name), ''), c.customer_no), n.plan_id"
+      + " FROM ib_node n JOIN customer c ON c.id = n.customer_id";
   private static final RowMapper<Node> MAP = (rs, i) -> new Node(rs.getLong(1), rs.getObject(2, Long.class), rs.getLong(3), rs.getString(4),
       rs.getObject(5, Long.class));
 

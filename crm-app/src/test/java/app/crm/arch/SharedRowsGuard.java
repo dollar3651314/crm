@@ -31,7 +31,8 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  * 用例不用写任何东西；没有豁免名单——要动共用表的用例自己在 {@code @AfterEach} / {@code @AfterAll} 改回去；被测代码自己往共用表写、
  * 用例拿不到主键的（同步按 MT5 目录建组、建产品，按名字建组，整表清掉重插提醒收件人）标 {@link RestoresSharedRows}，类结束时按开始时的快照改回，
  * 改回之后这里照样再核一次。
- * <p>不比 {@link #META_COLUMNS}（updated_at、updated_by、synced_at）：开关切回原值、同步刷新时刻，值是对的，只是"谁、什么时候改的"变了。
+ * <p>不比 {@link #META_COLUMNS}（updated_at、updated_by、synced_at）：开关切回原值、同步刷新时刻，值是对的，只是"谁、什么时候改的"变了；
+ * {@link #TABLE_META_COLUMNS} 另有 sys_param.version（写过几次的计数，同理）。
  * <p>{@code review_scope}（返佣在审登记）不在名单里：它是业务单据表，每条按审批单、IB 写，别的用例都按自己的 IB / 单号查，没有按整表数的
  * （RebatePermissionTest 只比同一个用例前后的差）；9 个返佣用例类都留行，这次没收（主会话定）。
  *
@@ -45,6 +46,12 @@ public class SharedRowsGuard implements BeforeAllCallback, AfterAllCallback {
 
   /** 只记"谁、什么时候改的"的列不比：值改回去了、只是这几列变了不算没改回（同步会刷新 synced_at，开关切回去 updated_at 也会变） */
   static final java.util.Set<String> META_COLUMNS = java.util.Set.of("updated_at", "updated_by", "synced_at");
+
+  /**
+   * 只对某张表不比的列：sys_param.version（V70，crm-sysparam-fix#1）是"写过几次"的计数，和 updated_at 一样只记改的动作——
+   * 开关切回原值时 param_value 回到原样、version 照样加 1。param_value 照比，改了没改回照样红。
+   */
+  static final Map<String, java.util.Set<String>> TABLE_META_COLUMNS = Map.of("sys_param", java.util.Set.of("version"));
 
   private static final ExtensionContext.Namespace NS = ExtensionContext.Namespace.create(SharedRowsGuard.class);
 
@@ -148,7 +155,8 @@ public class SharedRowsGuard implements BeforeAllCallback, AfterAllCallback {
         StringBuilder row = new StringBuilder();
         for (int i = 1; i <= n; i++) {
           String col = rs.getMetaData().getColumnName(i);
-          if (!META_COLUMNS.contains(col.toLowerCase(java.util.Locale.ROOT))) row.append(col).append('=').append(rs.getString(i)).append('\u0001');
+          String lc = col.toLowerCase(java.util.Locale.ROOT);
+          if (!META_COLUMNS.contains(lc) && !TABLE_META_COLUMNS.getOrDefault(table, java.util.Set.of()).contains(lc)) row.append(col).append('=').append(rs.getString(i)).append('\u0001');
         }
         out.put(key.toString(), row.toString());
       }
