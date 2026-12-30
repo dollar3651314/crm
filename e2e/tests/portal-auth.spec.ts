@@ -128,6 +128,52 @@ test('门户守卫：没登录打开 /me 去登录页，登录后回到 /me；ne
   expect(new URL(page.url()).host).toBe(new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1:8081').host);
 });
 
+// crm-portal-logout-race#1：#242 CI（488fe6a）在上一条"点退出后到 /login"红过——到了 /login?expired=1&next=%2Fme。
+// 退出前发出的请求（这里是未读数）在服务器删掉会话之后才处理、回 401，比退出的回应先到，前端就把"主动退出"当成了"会话过期"。
+// 这里用 route 把这个顺序固定下来：未读数请求压住 → 点退出、退出请求真发到服务器（会话删掉）但回应压住 → 放未读数（真 401）→ 再放退出的回应。
+test('门户退出竞态：退出前发出的请求在退出后回 401、比退出的回应先到，仍回 /login 并提示"已退出"，不提示"登录已过期"', async ({ page, playwright }) => {
+  const req = await playwright.request.newContext();
+  const email = `demo-${randomBytes(3).toString('hex')}@example.invalid`;
+  expect((await req.post('/api/portal/auth/code', { data: { email, purpose: 'register', country: 'TH' } })).status()).toBe(200);
+  const reg = await req.post('/api/portal/auth/register', { data: { email, code: await codeFor(email), password: PASSWORD, country: 'TH', lang: 'zh' } });
+  expect(reg.status(), await reg.text()).toBe(200);
+  await req.dispose();
+
+  await page.goto('/login');
+  await page.getByLabel('邮箱').fill(email);
+  await page.getByLabel('密码').fill(PASSWORD);
+  await page.getByRole('button', { name: /^登\s?录$/ }).click();
+  await expect(page).toHaveURL(/\/$/);
+
+  const held: { unread?: import('@playwright/test').Route } = {};
+  await page.route('**/api/portal/notices/unread', (route) => {
+    held.unread = route; // 压住：退出前发出、等服务器删了会话再放
+  });
+  let serverLoggedOut = false;
+  let releaseLogout!: () => void;
+  const logoutHeld = new Promise<void>((r) => (releaseLogout = r));
+  await page.route('**/api/portal/auth/logout', async (route) => {
+    const res = await route.fetch(); // 真发到服务器：会话删掉
+    serverLoggedOut = true;
+    await logoutHeld; // 回应压住，等未读数的 401 先到页面
+    await route.fulfill({ response: res });
+  });
+
+  await page.goto('/me');
+  await expect(page.getByTestId('logout')).toBeVisible();
+  await expect.poll(() => held.unread !== undefined).toBe(true);
+  await page.getByTestId('logout').click();
+  await expect.poll(() => serverLoggedOut).toBe(true);
+  const r401 = page.waitForResponse((r) => r.url().includes('/api/portal/notices/unread'));
+  await held.unread!.continue();
+  expect((await r401).status(), '未读数请求是在服务器删会话之后处理的，必须是真 401').toBe(401);
+  releaseLogout();
+
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByTestId('logged-out')).toHaveText('已退出登录');
+  await expect(page.getByTestId('expired')).toHaveCount(0);
+});
+
 test('门户排版：注册、登录、首页、我的在 390 和 1280 宽、亮和暗都不溢出、不横滑，主按钮对比度够', async ({ page, playwright }) => {
   const req = await playwright.request.newContext();
   const email = `demo-${randomBytes(3).toString('hex')}@example.invalid`;

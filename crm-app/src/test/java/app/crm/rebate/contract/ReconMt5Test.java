@@ -258,7 +258,9 @@ class ReconMt5Test extends CommissionCalcContractSupport {
         "VOLUME_MISMATCH " + shrunk.deal() + ":" + w.c + " " + cC + " 6.00 - 10000 5000 1");
     assertThat(jdbc.queryForObject("SELECT volume_raw FROM deal_copy WHERE deal = ?", Long.class, shrunk.deal())).as("副本不改").isEqualTo(10_000L);
     // #114 审查 🟡3：扣回对象显式写在 ib_id——按 IB 拆的是这个 IB，整笔一条为空（客户是交易员，不能扣回）
-    assertThat(jdbc.queryForList("SELECT CONCAT_WS(' ', ref_no, IFNULL(ib_id, '-')) FROM recon_diff WHERE server_day = ? AND party = 'MT5' AND diff_type = 'DEAL_MISSING' ORDER BY ref_no",
+    assertThat(jdbc.queryForList("SELECT CONCAT_WS(' ', ref_no, IFNULL(ib_id, '-')) FROM recon_diff WHERE server_day = ? AND party = 'MT5' AND diff_type = 'DEAL_MISSING'"
+        // 按数字排（同 diffs()；#228 复审 🟡4，按字符串排时 IB id 跨位数顺序会乱，scripts/check-test-refno-order.mjs 把关）
+        + " ORDER BY CAST(SUBSTRING_INDEX(ref_no, ':', 1) AS UNSIGNED), CAST(IF(LOCATE(':', ref_no) > 0, SUBSTRING_INDEX(ref_no, ':', -1), '0') AS UNSIGNED)",
         String.class, Date.valueOf(day))).containsExactly(gone.deal() + ":" + w.a + " " + w.a, gone.deal() + ":" + w.b + " " + w.b, gone.deal() + ":" + w.c + " " + w.c,
             goneNoItems.deal() + " -");
   }
