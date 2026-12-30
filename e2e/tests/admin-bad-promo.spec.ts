@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 // crm-proto-gap-2 新 13（Amos 2026-12-30："不应该提示给客户，而是在后台标注出来就好"）：真后端、真浏览器。
 // ① 客户在门户注册页手填一个格式不对的推广码（中间有空格）→ 照常"注册成功"，页面上不提推广码无效；
 // ② 另一位经接口填一个没有的码、第三位不填 → 回应一样是 200；
-// ③ 超管在客户列表筛"只看填了无效推广码的"→ 只剩前两位，列表总数 = 行数；档案里看到填的原文和原因；不筛时三位都在。
+// ③ 超管在客户列表筛"只看注册时带了无效推广码的"→ 只剩前两位，列表总数 = 行数；档案里看到填的原文和原因；不筛时三位都在。
 // 测试数据只用 example.test 邮箱；名字带随机串（坏码<6 位>甲 / 乙 / 丙），按名字开头搜只搜到本用例的三位。截图 1440 / 390 放在测试输出目录。
 test.setTimeout(150_000);
 
@@ -103,7 +103,7 @@ test('新 13 注册时填了无效推广码：客户照常注册、不提示；�
   const rows = table.locator('tbody tr.ant-table-row');
   await expect(rows).toHaveCount(3);
   await page.getByRole('combobox', { name: '无效推广码' }).click();
-  await dropdownOption(await shownSelectDropdown(page), '只看填了无效推广码的').click();
+  await dropdownOption(await shownSelectDropdown(page), '只看注册时带了无效推广码的').click();
   await expect(rows).toHaveCount(2);
   await expect(table.getByRole('link', { name: `${name}丙`, exact: true })).toHaveCount(0);
   // 列表总数（接口回的 total）= 明细行数

@@ -948,7 +948,7 @@ test('crm-proto-gap-2 新 13：按"无效推广码"筛按 badPromo=true 发；�
   await screen.findByText('客户1', {}, LONG);
   const user = setupUser();
   await user.click(screen.getByRole('combobox', { name: '无效推广码' }));
-  await user.click(await screen.findByTitle('只看填了无效推广码的', {}, LONG));
+  await user.click(await screen.findByTitle('只看注册时带了无效推广码的', {}, LONG));
   await screen.findByText('客户5', {}, LONG);
   expect(screen.queryByText('客户1')).toBeNull();
   expect(calls(f)).toContain(`${LIST}&badPromo=true`);
