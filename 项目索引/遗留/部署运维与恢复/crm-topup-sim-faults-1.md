@@ -2,7 +2,7 @@
 ### crm-topup-sim-faults#1 留下的（主流程通了以后再补，C166）
 | # | 事项 | 说明 |
 |---|---|---|
-| 1 | 后台"测试环境"页面造 TopUP 意外情况（重放、同号不同额、暂停） | 现在只有服务器命令 `crm topup-sim replay / pause`，测试经理要请 Amos 执行；做成后台模拟邮箱那样的超管页面（非生产 profile 才注册、ProductionGuard、只给超管、每次操作记审计）可以自己点。主会话 12-30 定：工具子命令已能把主流程测通，页面先不做 |
+| 1 | ~~后台"测试环境"页面造 TopUP 意外情况（重放、同号不同额、暂停）~~ **crm-sim-console#1 已做**（后台"模拟入金 / 交易（仅测试环境）"页的"回调重放""TopUP 暂停 / 恢复"） | 现在只有服务器命令 `crm topup-sim replay / pause`，测试经理要请 Amos 执行；做成后台模拟邮箱那样的超管页面（非生产 profile 才注册、ProductionGuard、只给超管、每次操作记审计）可以自己点。主会话 12-30 定：工具子命令已能把主流程测通，页面先不做 |
 | 2 | 暂停服务期间出金打款没有在 e2e 里验 | 读代码（推断）：TopUP 回 5xx 时 `WithdrawalPayoutService` 按 B4 规则记"付款状态不明"、等查询或人工核对，不重复打款；`e2e/demo/demo-topup-faults.spec.ts` 只验了门户入金取地址，没跑"暂停时审批通过出金 → 付款状态不明 → 恢复后查询转完成"这一段 |
 
 ### crm-topup-sim-faults-review#1（审查 #254，🔴0、🟡4）

@@ -6,6 +6,12 @@
  ],
  "exits": [
   {
+   "file": "admin/auth/SimConsoleController.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "内部：发给 mt5-sim 造成交的参数（crm-sim-console#1，仅测试环境；接口只给超管）"
+  },
+  {
    "file": "customer/internal/CustomerProfileService.java",
    "kind": "key:accounts",
    "count": 1,
@@ -292,6 +298,12 @@
    "kind": "record:accounts",
    "count": 1,
    "guard": "内部：同步统计（个数）"
+  },
+  {
+   "file": "mtsync/api/SimTradeTargets.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部：测试环境页造成交前查目标（crm-sim-console#1，仅测试环境、只给超管）"
   },
   {
    "file": "mtsync/internal/GatewayMtDirectory.java",

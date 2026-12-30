@@ -11,6 +11,8 @@ export interface Me {
   dataScope?: 'ALL' | 'TEAM' | 'OWN';
   /** 显不显示"模拟邮箱（仅测试环境）"菜单（crm-sim-mailbox#1）：后端只在非生产 + 超管时给 true；生产没有这个页 */
   simMailbox?: boolean;
+  /** 显不显示"模拟入金 / 交易（仅测试环境）"菜单（crm-sim-console#1）：同上，后端只在非生产 + 超管时给 true */
+  simConsole?: boolean;
 }
 
 /** 有没有这个权限点 */
