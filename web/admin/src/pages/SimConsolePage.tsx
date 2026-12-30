@@ -21,7 +21,7 @@ export interface SimResult {
   raw: string | null;
 }
 
-type Op = 'status' | 'deposit' | 'trade' | 'replay' | 'pause' | 'deal';
+type Op = 'status' | 'deposit' | 'trade' | 'replay' | 'pause' | 'view' | 'deal';
 
 const BASE = '/api/admin/sim-console';
 
@@ -85,6 +85,7 @@ export function SimConsolePage() {
   const [holdLots, setHoldLots] = useState('0.10');
   const [eventId, setEventId] = useState('');
   const [replayAmount, setReplayAmount] = useState('');
+  const [viewDeal, setViewDeal] = useState('');
   const [deal, setDeal] = useState('');
   const [dealLots, setDealLots] = useState('');
 
@@ -203,6 +204,18 @@ export function SimConsolePage() {
           {btn('pause', t('simCon.resume'), () => void run('pause', () => api<SimResult>(`${BASE}/pause`, { paused: false })), { testid: 'sim-con-pause-off' })}
         </Space>
         <Result op="pause" r={results.pause} err={errors.pause} />
+      </Card>
+
+      <Card size="small" title={t('simCon.viewTitle')} style={{ marginBottom: 12 }} data-testid="sim-con-view-card">
+        <div className="hint" style={{ marginBottom: 8 }}>{t('simCon.viewHint')}</div>
+        <Space wrap align="end">
+          <Field label={t('simCon.deal')}>
+            <Input value={viewDeal} maxLength={20} inputMode="numeric" aria-label={t('simCon.viewDeal')} data-testid="sim-con-view-no" onChange={(e) => setViewDeal(e.target.value)} />
+          </Field>
+          {/* 没填时发 0：后端按成交号格式拒，显示和改手数同一句提示（空路径会落到别的映射上） */}
+          {btn('view', t('simCon.viewSubmit'), () => void run('view', () => api<SimResult>(`${BASE}/deals/${encodeURIComponent(viewDeal.trim() || '0')}`)))}
+        </Space>
+        <Result op="view" r={results.view} err={errors.view} />
       </Card>
 
       <Card size="small" title={t('simCon.dealTitle')} style={{ marginBottom: 12 }} data-testid="sim-con-deal-card">

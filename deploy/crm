@@ -1870,7 +1870,7 @@ cmd_topup_sim() {
     deposit)
       [ "$#" -ge 3 ] && [ "$#" -le 4 ] || topup_sim_usage
       [[ "$2" =~ ^[A-Za-z0-9]{1,32}$ ]] || { say "客户号只能是字母和数字（门户右上角、后台客户列表里的客户号）"; exit 2; }
-      [[ "$3" =~ ^[0-9]{1,9}(\.[0-9]{1,6})?$ ]] || { say "金额要是数字（最多 6 位小数），例如 1000 或 250.5"; exit 2; }
+      [[ "$3" =~ ^[0-9]{1,9}(\.[0-9]{1,6})?$ ]] && ! [[ "$3" =~ ^0+(\.0+)?$ ]] || { say "金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5"; exit 2; }
       demo_refuse_production topup-sim ""
       out="$(sim_call POST /sim/topup/deposit "$(json_obj customerId "$2" amount "$3" chain "${4:-TRC20}")")" || exit 4
       { read -r code; read -r res; } < <(ops_json <<< "$out")

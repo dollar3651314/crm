@@ -89,6 +89,12 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public Customer byNo(String customerNo) {
+    List<Customer> l = jdbc.query("SELECT * FROM customer WHERE customer_no = ?", MAPPER, customerNo);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  @Override
   public Customer get(long id) {
     List<Customer> l = jdbc.query("SELECT * FROM customer WHERE id = ?", MAPPER, id);
     if (l.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");

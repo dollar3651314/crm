@@ -199,6 +199,12 @@ public class SimControlController {
     return WebApiController.ok(sim.insertDeals(num(b, "login").longValue(), num(b, "count").intValue(), str(b, "symbol"), lng(b, "time")));
   }
 
+  /** 查一笔成交（只读，crm-sim-console#2：后台测试环境页"查看某笔成交"用）；没有 → 13 Not found */
+  @GetMapping("/deals/{deal}")
+  public Map<String, Object> getDeal(@PathVariable long deal) {
+    return WebApiController.ok(sim.deal(deal));
+  }
+
   /** 事后改：{volume?, profit?, comment?, time?} */
   @PatchMapping("/deals/{deal}")
   public Map<String, Object> editDeal(@PathVariable long deal, @RequestBody Map<String, Object> b) {
