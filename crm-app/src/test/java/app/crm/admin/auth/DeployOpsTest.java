@@ -70,6 +70,36 @@ class DeployOpsTest extends AdminTestSupport {
   }
 
   @Test
+  @DisplayName("crm-prod-first-start#2（#246 审查 🟡2）：health 类告警按 cause 写标题——卡在数据库 / Redis 和换应用分开写、分开记（同一小时不合并）；没有 cause（旧版工具）、不认识的 cause 照旧标题，不 400")
+  void healthTitleByCause() throws Exception {
+    clean();
+    try {
+      String q = "SELECT title_zh FROM mt_alert WHERE open_key = ?";
+      post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(
+          Map.of("kind", "health", "detail", "数据库 / Redis（mysql、redis）的健康检查没通过：等到第 6 秒就失败了", "atUtc", "2026-12-23T10:05:00", "cause", "db-exited"),
+          Map.of("kind", "health", "detail", "换镜像后（crm-app）健康检查没通过：等满上限 240 秒", "atUtc", "2026-12-23T10:06:00", "cause", "app-timeout"))), ops.tokenForTests())
+          .andExpect(status().isOk()).andExpect(jsonPath("$.raised").value(2));
+      assertThat(openKeys()).containsExactly("MON:MON_SERVER:health-db@2026-12-23T10", "MON:MON_SERVER:health@2026-12-23T10");
+      assertThat(jdbc.queryForObject(q, String.class, "MON:MON_SERVER:health-db@2026-12-23T10")).isEqualTo("服务器告警（crm update）：数据库 / Redis 中途变 unhealthy 或退出，没有换应用");
+      assertThat(jdbc.queryForObject(q, String.class, "MON:MON_SERVER:health@2026-12-23T10")).isEqualTo("服务器告警（crm update）：换镜像后应用容器等满上限仍不健康");
+      post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(
+          Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T11:05:00", "cause", "db-timeout"),
+          Map.of("kind", "health", "detail", "y", "atUtc", "2026-12-23T12:05:00", "cause", "app-exited"),
+          Map.of("kind", "health", "detail", "z", "atUtc", "2026-12-23T13:05:00", "cause", "将来的新原因"))), ops.tokenForTests())
+          .andExpect(status().isOk()).andExpect(jsonPath("$.raised").value(3));
+      assertThat(jdbc.queryForObject(q, String.class, "MON:MON_SERVER:health-db@2026-12-23T11")).isEqualTo("服务器告警（crm update）：数据库 / Redis 等满上限仍不健康，没有换应用");
+      assertThat(jdbc.queryForObject(q, String.class, "MON:MON_SERVER:health@2026-12-23T12")).isEqualTo("服务器告警（crm update）：换镜像后应用容器中途变 unhealthy 或退出");
+      assertThat(jdbc.queryForObject(q, String.class, "MON:MON_SERVER:health@2026-12-23T13")).as("不认识的 cause 按旧标题，不 400").isEqualTo("服务器告警（crm update）：换镜像后健康检查没通过");
+      // cause 只对 health 类有意义：别的类带了也照旧
+      post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "web", "detail", "w", "atUtc", "2026-12-23T14:05:00", "cause", "db-exited"))), ops.tokenForTests())
+          .andExpect(status().isOk());
+      assertThat(jdbc.queryForObject(q, String.class, "MON:MON_SERVER:web@2026-12-23T14")).isEqualTo("服务器告警（crm update）：web 被 OOM 杀或重启过");
+    } finally {
+      clean();
+    }
+  }
+
+  @Test
   @DisplayName("B8-1 /internal/ops/server-audit：临时允许名单加删、回滚、恢复自动更新各记一条高危审计（经办人服务器命令·姓名、带宿主机核对的登录身份和发生时刻）+ 一条高级提醒；不认识的命令 → 400 不记；没令牌 → 404 不记")
   void serverAudit() throws Exception {
     clean();
