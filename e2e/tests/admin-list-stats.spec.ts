@@ -130,13 +130,16 @@ test('crm-proto-gap-2 PR-B：客户列表、佣金与日结、IB 申请、风控
   expect(api.stats.deals).toBe(lotsByDeal.size);
   expect(api.stats.unconfigured).toBe(new Set(api.rows.filter((r) => r.reason === 'UNCONFIGURED').map((r) => String(r.deal))).size);
   await page.screenshot({ path: test.info().outputPath('commission-1440.png'), fullPage: true });
+  await expectNoLayoutProblems(page, '/commission 1440');
   await page.goto('/admin/commission?tab=norule');
   await expect(page.getByRole('heading', { name: '未配返佣的成交' })).toBeVisible();
   await page.getByLabel('交易账号').first().fill(String(login0));
   await page.getByRole('button', { name: '查询' }).click();
   await expect(page.getByTestId('comm-stats')).toContainText('明细条数：2');
   await expect(page.getByTestId('comm-stat-lots')).toHaveText('手数合计：3.25');
-  await expect(page.getByRole('table').getByText('未配返佣', { exact: true })).toHaveCount(2);
+  // 两行都在；整页都是未配返佣，状态列不再重复打"未配返佣"标签（省列宽，1440 宽下层、手数不被挤窄）
+  await expect(page.locator('.ant-table-tbody tr.ant-table-row')).toHaveCount(2);
+  await expect(page.getByRole('table').getByText('未配返佣', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('commission-norule-1440.png'), fullPage: true });
   await expectNoLayoutProblems(page, '/commission?tab=norule 1440');
 
