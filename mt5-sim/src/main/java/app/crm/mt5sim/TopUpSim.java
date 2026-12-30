@@ -59,6 +59,10 @@ import tools.jackson.databind.json.JsonMapper;
  * 地址按客户号算（同一客户同一条链永远同一个地址），所以模拟器重启（内存清空）后再给同一个客户转账，地址照样对得上。
  * <p>"假装客户转了一笔"：{@link #deposit} 记一笔到账、签好名发 {@code deposit} 回调给 crm-app（{@link #callbackUrl}）。
  * 入口是控制接口 {@code POST /sim/topup/deposit}（SimControlController）和服务器命令 {@code crm topup-sim deposit}。
+ * <p>造意外情况（crm-topup-sim-faults#1，测试经理全面回归 X32 测不了的三项）：{@link #replay} 把某笔到账回调原样再发一次（同一个事件号；
+ * 可换金额 = 同号不同额）；{@link #setPaused} 进入 / 退出"暂停服务"，暂停时开放 API 一律回 503 {@code service_unavailable}（和 TopUP 维护时一样；
+ * crm-app 测试里的 FakeTopUp 也是这个错误码），下单（建客户、取地址、打款）和查状态（查客户、到账、付款）都不通；回调照发（到账、打款完成）。
+ * 暂停状态和到账回调原文一起落盘，模拟器重启后还是暂停的，要显式退出。
  * <p>只在控制接口打开（dev、test profile）且端口不是 0 时启动；Key、签名密钥是测试服本机随机生成的（crm install / update 写进 .env 的
  * CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET），没给就不启动。
  */
@@ -116,6 +120,11 @@ public class TopUpSim {
   private final List<Deposit> deposits = new CopyOnWriteArrayList<>();
   private final List<Delivery> deliveries = new CopyOnWriteArrayList<>();
   private final Map<String, Idem> idem = new ConcurrentHashMap<>();
+  /** 发过的到账回调的 data（事件号 → data），{@link #replay} 用；只留最近 {@link #EVENTS_KEPT} 笔 */
+  private final Map<String, Map<String, Object>> events = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+  static final int EVENTS_KEPT = 1000;
+  /** 暂停服务：开放 API 一律 503 service_unavailable（crm-topup-sim-faults#1） */
+  private volatile boolean paused;
   private final ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
   private HttpServer server;
@@ -168,14 +177,30 @@ public class TopUpSim {
     deposits.clear();
     deliveries.clear();
     idem.clear();
+    events.clear();
+    paused = false;
     mod.incrementAndGet();
+  }
+
+  public boolean paused() {
+    return paused;
+  }
+
+  /** 进入 / 退出暂停服务；返回改之前是不是暂停的 */
+  public boolean setPaused(boolean on) {
+    boolean was = paused;
+    paused = on;
+    mod.incrementAndGet();
+    log.info("TopUP 模拟器{}暂停服务", on ? "进入" : "退出");
+    return was;
   }
 
   // ---- 落盘（crm-demo-env#5，SimStore）：测试服换版本重启后，取过的入金地址、到账、打款、回调记录、幂等记录都还在 ----
   record PayoutState(String no, String chain, String to, BigDecimal amount, String customerId, String merchantRef, Instant createdAt, String status, String txid) {}
 
+  /** events、paused 是 crm-topup-sim-faults#1 加的：以前落的盘里没有（读出来是 null），按"没有可重放的、没暂停"恢复 */
   record State(long seq, Map<String, Map<String, String>> customers, List<PayoutState> payouts, List<Deposit> deposits, List<Delivery> deliveries,
-      Map<String, Idem> idem) {}
+      Map<String, Idem> idem, Map<String, Map<String, Object>> events, Boolean paused) {}
 
   private final AtomicLong mod = new AtomicLong();
 
@@ -186,7 +211,12 @@ public class TopUpSim {
   State snapshot() {
     List<PayoutState> ps = payouts.values().stream()
         .map(p -> new PayoutState(p.no, p.chain, p.to, p.amount, p.customerId, p.merchantRef, p.createdAt, p.status, p.txid)).toList();
-    return new State(seq.get(), new LinkedHashMap<>(customers), ps, new ArrayList<>(deposits), new ArrayList<>(deliveries), new LinkedHashMap<>(idem));
+    Map<String, Map<String, Object>> ev;
+    synchronized (events) {
+      ev = new LinkedHashMap<>(events);
+    }
+    return new State(seq.get(), new LinkedHashMap<>(customers), ps, new ArrayList<>(deposits), new ArrayList<>(deliveries), new LinkedHashMap<>(idem),
+        ev, paused);
   }
 
   /** 恢复；还没完成的打款照常过一会儿完成、发回调（重启前没来得及发的补上） */
@@ -209,6 +239,9 @@ public class TopUpSim {
     deliveries.addAll(s.deliveries());
     idem.clear();
     idem.putAll(s.idem());
+    events.clear();
+    if (s.events() != null) events.putAll(s.events());
+    paused = Boolean.TRUE.equals(s.paused());
     seq.set(Math.max(seq.get(), s.seq()));
     for (Payout p : payouts.values()) if ("pending".equals(p.status)) pool.submit(() -> complete(p));
   }
@@ -217,6 +250,7 @@ public class TopUpSim {
   public Map<String, Object> state() {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("running", running());
+    m.put("paused", paused);
     m.put("port", port());
     m.put("callbackUrl", callbackUrl);
     m.put("customers", customers.size());
@@ -288,12 +322,56 @@ public class TopUpSim {
     data.put("credited", money(amt));
     data.put("order_no", null);
     data.put("time", d.time().toString());
-    return send("deposit", data);
+    String eventId = "evt_" + hmac("evt", seq.incrementAndGet() + "\ndeposit").substring(0, 16);
+    remember(eventId, data);
+    return send(eventId, "deposit", data);
+  }
+
+  private void remember(String id, Map<String, Object> data) {
+    synchronized (events) {
+      events.put(id, new LinkedHashMap<>(data));
+      while (events.size() > EVENTS_KEPT) events.remove(events.keySet().iterator().next());
+    }
+  }
+
+  /**
+   * 把发过的某笔到账回调再发一次（crm-topup-sim-faults#1"回调重放"）：同一个事件号、同样的 data，重新签名（新的时间戳）。
+   * amount 不为空时把 amount、credited 换成它（"同一事件号不同金额"）；不记新的到账。
+   * 没有这个事件号（不是到账回调、记录早被挤掉、模拟器卷丢了）、金额不对 → IllegalArgumentException，不发。
+   */
+  public Delivery replay(String eventId, String amount) {
+    String id = eventId == null ? "" : eventId.strip();
+    Map<String, Object> data;
+    synchronized (events) {
+      data = events.get(id);
+    }
+    if (data == null) throw new IllegalArgumentException("没有这个到账回调（事件号不对，或不是到账回调）：" + eventId);
+    Map<String, Object> copy = new LinkedHashMap<>(data);
+    if (amount != null) {
+      BigDecimal amt = amount(amount);
+      copy.put("amount", money(amt));
+      copy.put("credited", money(amt));
+    }
+    return send(id, "deposit", copy);
+  }
+
+  private static BigDecimal amount(String amount) {
+    BigDecimal amt;
+    try {
+      amt = new BigDecimal(amount == null ? "" : amount.strip());
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("金额不是数字：" + amount);
+    }
+    if (amt.signum() <= 0 || amt.scale() > 6) throw new IllegalArgumentException("金额要大于 0、最多 6 位小数");
+    return amt;
   }
 
   /** 生成并投递一个签好名的回调（同步：等 crm-app 回应） */
   Delivery send(String type, Object data) {
-    String id = "evt_" + hmac("evt", seq.incrementAndGet() + "\n" + type).substring(0, 16);
+    return send("evt_" + hmac("evt", seq.incrementAndGet() + "\n" + type).substring(0, 16), type, data);
+  }
+
+  private Delivery send(String id, String type, Object data) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("id", id);
     payload.put("type", type);
@@ -330,6 +408,11 @@ public class TopUpSim {
   private void handle(HttpExchange ex) throws IOException {
     try {
       String raw = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+      // 暂停服务（TopUP 维护）：验签之前就回 503，什么都不建、不查
+      if (paused) {
+        send(ex, 503, error("service_unavailable"));
+        return;
+      }
       String query = ex.getRequestURI().getRawQuery();
       String pathAndQuery = ex.getRequestURI().getRawPath() + (query == null ? "" : "?" + query);
       String key = header(ex, "X-TopUP-Key");
