@@ -7,6 +7,7 @@ import { can, useMe } from '../auth/me';
 import { at } from './CustomerPage';
 import { ReasonModal } from './StaffPage';
 import { PageHead } from '../components/PageHead';
+import { Kpis } from '../components/ListBits';
 
 /**
  * 后台「风控 › 客户限制」（B4-2）。本批只做限制出金：
@@ -34,7 +35,15 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
-  stats?: { from?: string | null; to?: string; olderActive?: number };
+  stats?: { from?: string | null; to?: string; olderActive?: number; cards?: Cards };
+}
+
+/** 统计卡（原型 4 张；验收清单 N1.8 / N3.9）：现在生效中的条数，按看的人的数据范围和能看的种类算，不跟筛选走 */
+interface Cards {
+  active: number;
+  WITHDRAWAL: number;
+  COMMISSION_FREEZE: number;
+  OPEN_ACCOUNT_BAN: number;
 }
 
 const URL = '/api/admin/risk/restrictions';
@@ -55,6 +64,7 @@ export function RiskPage() {
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   // 生效中的限制早于所选时间段的条数（同 MT5 待处理提醒，#135 审查 🔴1 方案 A）：上方"另有 N 条"、一键看全部
   const [older, setOlder] = useState(0);
+  const [cards, setCards] = useState<Cards | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [customerNo, setCustomerNo] = useState('');
   const [releaseRow, setReleaseRow] = useState<Row | null>(null);
@@ -90,11 +100,12 @@ export function RiskPage() {
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
       setOlder(p.stats?.olderActive ?? 0);
+      if (!after) setCards(p.stats?.cards ?? null);
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
       // 第一页出错不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
-      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0); }
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0); setCards(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
@@ -146,6 +157,19 @@ export function RiskPage() {
       <PageHead><h1>{t('risk.title')}</h1></PageHead>
       <p className="muted">{t('risk.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
+      {cards && (
+        <Kpis items={[
+          { id: 'active', k: t('risk.cards.active'), v: cards.active },
+          // 只有 FY-06（冻结佣金）的看不到别的种类，只给这一张
+          ...(can(me, 'FK-02') ? [
+            { id: 'withdrawal', k: t('risk.types.WITHDRAWAL'), v: cards.WITHDRAWAL },
+          ] : []),
+          { id: 'freeze', k: t('risk.types.COMMISSION_FREEZE'), v: cards.COMMISSION_FREEZE },
+          ...(can(me, 'FK-02') ? [
+            { id: 'ban', k: t('risk.types.OPEN_ACCOUNT_BAN'), v: cards.OPEN_ACCOUNT_BAN },
+          ] : []),
+        ]} />
+      )}
       <Space style={{ marginBottom: 12 }} wrap>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select
