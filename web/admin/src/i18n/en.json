@@ -159,6 +159,7 @@
     "rebindWhere": "The code will be sent to {{email}}. Bind before {{deadline}} (server time)."
   },
   "err": {
+    "AMOUNT_INVALID_TOO_LARGE": "The amount is too large. The maximum per request is {{max}}",
     "NOT_IB": "This customer is not an IB; commission cannot be frozen",
     "WALLET_KIND_INVALID": "Wallet must be main or commission",
     "TEAM_EXISTS": "Team name already exists",

@@ -112,6 +112,9 @@ test('发验证码太频繁：照接口提示，不进入"已发出"', async () 
   expect(await within(dlg).findByTestId('pwd-error')).toHaveTextContent('操作太频繁');
   expect(within(dlg).queryByTestId('pwd-sent')).toBeNull();
   expect(within(dlg).getByTestId('pwd-submit')).toBeDisabled();
+  // 冷却期按 retryAfter 倒计时、发码按钮置灰（crm-regression-fix-a#1）
+  expect(within(dlg).getByTestId('pwd-send')).toHaveTextContent(/17(40|39) 秒后可重发/);
+  expect(within(dlg).getByTestId('pwd-send')).toBeDisabled();
 });
 
 test('英文界面：安全卡和弹窗', async () => {

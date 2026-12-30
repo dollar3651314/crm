@@ -100,6 +100,8 @@ public class KycService implements Kyc {
     if (c.kycLocked()) throw new BizException(403, "KYC_LOCKED", "补件入口已关闭，请联系客服");
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     if (pending(customerId)) throw new BizException(409, "KYC_PENDING", "已有一份待审的认证资料，请等审核结果");
+    // crm-regression-fix-a#1 X22：已认证再提交，以前走到"个人资料必填"报"请选择居住国家"，和真实原因对不上
+    if (approved(customerId)) throw new BizException(409, "KYC_ALREADY_VERIFIED", "你已经通过认证，不用再提交");
     Prev prev = previous(customerId);
     Set<String> open = openItems(prev);
     LocalDate today = ServerTime.serverDay(clock.instant());
@@ -519,6 +521,12 @@ public class KycService implements Kyc {
   }
 
   // ------------------------------------------------------------------ 内部
+
+  /** 有没有一份"已通过"的认证（被撤销的是 REVOKED，不算；撤销后可以重新提交） */
+  private boolean approved(long customerId) {
+    List<Long> l = jdbc.query("SELECT id FROM kyc_application WHERE customer_id = ? AND status = 'APPROVED' LIMIT 1", (rs, i) -> rs.getLong(1), customerId);
+    return !l.isEmpty();
+  }
 
   private boolean pending(long customerId) {
     List<Long> l = jdbc.query("SELECT id FROM kyc_application WHERE customer_id = ? AND status = 'SUBMITTED'", (rs, i) -> rs.getLong(1), customerId);

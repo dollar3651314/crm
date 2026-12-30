@@ -1,6 +1,7 @@
 package app.crm.portal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import app.crm.funds.api.WalletOps;
@@ -9,6 +10,7 @@ import app.crm.kyc.KycSamples;
 import app.crm.kyc.api.Kyc;
 import app.crm.kyc.internal.KycService;
 import app.crm.kyc.internal.KycTestHooks;
+import app.crm.testsupport.LockWaits;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -20,6 +22,7 @@ import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -39,6 +42,8 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
   WalletOps walletOps;
   @Autowired
   PlatformTransactionManager txm;
+  @Autowired
+  Environment env;
   Long reviewer;
 
   /** 删掉本类建的审核员：申请单上的经办人先置空（客户和申请单照旧留着，见 arch/LeftoverRowsBaseline） */
@@ -51,7 +56,7 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
   }
 
   @Test
-  @DisplayName("没有姓名的客户（门户注册不收姓名、KYC 通过不回写）：认证、入金后门户提交出金 2xx、冻结 100.00；审计经办人和审批发起人都是客户号")
+  @DisplayName("没有姓名的客户（门户注册不收姓名、KYC 通过不回写）：认证、入金后门户提交出金 2xx、冻结 100.00；审计经办人和审批发起人都是客户号。出金码：先被\"低于下限\"拒不用掉码，同一个码两个标签页同时提交只成一笔（另一笔 USED_UP）")
   void namelessCustomerSubmitsAndWithdraws() throws Exception {
     String email = uniqueEmail("nameless-");
     long c = seedVerifiedCustomer(email, PASSWORD, "TH", LocalDateTime.ofInstant(T0.minus(Duration.ofDays(30)), ZoneOffset.UTC));
@@ -92,11 +97,54 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
     // 提交出金
     postJson("/api/portal/auth/code", Map.of("email", email, "purpose", "withdraw"), session).andExpect(status().isOk());
     String code = codeSentTo(email);
-    JsonNode submitted = body(postJson("/api/portal/withdrawals",
-        Map.of("chain", "TRC20", "address", ADDRESS, "amount", "100.00", "code", code, "requestId", "nameless-wdr-1"), session)
-        .andExpect(status().is2xxSuccessful()));
+    String codeState = "SELECT CONCAT(IF(used_at IS NULL, 'unused', 'used'), '/', tries) FROM customer_email_code WHERE email_lc = ? AND purpose = 'WITHDRAW'"
+        + " ORDER BY id DESC LIMIT 1";
+    // crm-regression-fix-a#1 X11 / X34：先用这个码提交一笔低于下限的 → 400 WITHDRAW_BELOW_MIN，不建单、码没用掉（以前先核销码，填错金额要重新发码）
+    int fundRows = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", Integer.class, c);
+    postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", ADDRESS, "amount", "5.00", "code", code, "requestId", "nameless-wdr-min"), session)
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("WITHDRAW_BELOW_MIN"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", Integer.class, c)).as("低于下限：没建单").isEqualTo(fundRows);
+    assertThat(jdbc.queryForObject(codeState, String.class, email.toLowerCase())).as("低于下限：码没用掉").isEqualTo("unused/0");
+    // 同一个码改对金额，两个标签页同时提交（不同请求编号）：都排在客户行的锁后面（闸门），放开后只有一个建单，另一个 400 CODE_INVALID / USED_UP
+    List<String> rids = List.of("nameless-wdr-1", "nameless-wdr-2");
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    List<java.util.concurrent.Future<org.springframework.mock.web.MockHttpServletResponse>> fs = new java.util.ArrayList<>();
+    try (java.sql.Connection g = LockWaits.connect(env)) {
+      g.setAutoCommit(false);
+      try (java.sql.PreparedStatement ps = g.prepareStatement("SELECT id FROM customer WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, c);
+        ps.execute();
+      }
+      for (String rid : rids) {
+        fs.add(pool.submit(() -> postJson("/api/portal/withdrawals",
+            Map.of("chain", "TRC20", "address", ADDRESS, "amount", "100.00", "code", code, "requestId", rid), session).andReturn().getResponse()));
+      }
+      long t = LockWaits.threadId(g);
+      LockWaits.await(env, t, () -> LockWaits.waitingFor(env, t), 2, fs, "等客户行的出金提交");
+      assertThat(fs.stream().filter(java.util.concurrent.Future::isDone).count()).as("闸门没放开时两个提交都在排队").isZero();
+      g.rollback();
+    } finally {
+      pool.shutdown();
+    }
+    String winner = null;
+    JsonNode submitted = null;
+    for (int i = 0; i < 2; i++) {
+      org.springframework.mock.web.MockHttpServletResponse r = fs.get(i).get();
+      if (r.getStatus() == 200) {
+        winner = rids.get(i);
+        submitted = JSON.readTree(r.getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+      } else {
+        assertThat(r.getStatus()).as("同一个码的另一笔").isEqualTo(400);
+        JsonNode lost = JSON.readTree(r.getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(lost.path("code").asString()).isEqualTo("CODE_INVALID");
+        assertThat(lost.path("reason").asString()).isEqualTo("USED_UP");
+      }
+    }
+    assertThat(winner).as("正好一笔成功").isNotNull();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", Integer.class, c)).as("只建一张单").isEqualTo(fundRows + 1);
+    assertThat(jdbc.queryForObject(codeState, String.class, email.toLowerCase())).as("提交成功：码用掉了").isEqualTo("used/0");
     assertThat(submitted.path("status").asString()).isEqualTo("PENDING");
-    long fund = jdbc.queryForObject("SELECT id FROM fund_tx WHERE type = 'WITHDRAW' AND customer_id = ? AND request_id = ?", Long.class, c, "nameless-wdr-1");
+    long fund = jdbc.queryForObject("SELECT id FROM fund_tx WHERE type = 'WITHDRAW' AND customer_id = ? AND request_id = ?", Long.class, c, winner);
     assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", BigDecimal.class, c)).isEqualByComparingTo("100.00");
     assertThat(jdbc.queryForObject("SELECT initiator_name FROM approval WHERE ref_id = ? ORDER BY id DESC LIMIT 1", String.class, String.valueOf(fund)))
         .as("审批发起人：客户号").isEqualTo(no);
@@ -108,7 +156,7 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
     long approvalId = jdbc.queryForObject("SELECT id FROM approval WHERE ref_id = ? ORDER BY id DESC LIMIT 1", Long.class, String.valueOf(fund));
     String countAudit = "SELECT COUNT(*) FROM audit_log WHERE actor_type = 'CUSTOMER' AND actor_id = ? AND object_type = 'approval' AND object_id = ?";
     int auditBefore = jdbc.queryForObject(countAudit, Integer.class, c, String.valueOf(approvalId));
-    JsonNode cancelled = body(postJson("/api/portal/withdrawals/nameless-wdr-1/cancel", Map.of(), session).andExpect(status().is2xxSuccessful()));
+    JsonNode cancelled = body(postJson("/api/portal/withdrawals/" + winner + "/cancel", Map.of(), session).andExpect(status().is2xxSuccessful()));
     assertThat(cancelled.path("status").asString()).isEqualTo("WITHDRAWN");
     assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, fund)).isEqualTo("WITHDRAWN");
     assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", BigDecimal.class, c)).as("冻结回 0").isEqualByComparingTo("0");

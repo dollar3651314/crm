@@ -48,3 +48,20 @@ test('找回密码：发码不说邮箱注册没有 → 验证码 + 新密码 �
   await userEvent.click(screen.getByRole('button', { name: /去\s?登\s?录/ }));
   await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/login'));
 });
+
+test('冷却期：发码回 429 时按 retryAfter 倒计时、按钮置灰，到点后恢复', async () => {
+  let n = 0;
+  mockApi({
+    'GET /api/portal/auth/me': ANON,
+    'POST /api/portal/auth/code': () => (++n === 1 ? { status: 429, body: { code: 'TOO_FREQUENT', retryAfter: 2 } } : { body: { sent: true } }),
+  });
+  render(<Providers><MemoryRouter initialEntries={['/forgot']}><AppRoutes /></MemoryRouter></Providers>);
+  await userEvent.type(await screen.findByLabelText('邮箱'), 'demo@example.invalid');
+  await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
+  expect(await screen.findByTestId('forgot-error')).toHaveTextContent('操作太频繁');
+  expect(screen.getByRole('button', { name: /[12] 秒后可重发/ })).toBeDisabled();
+  expect(await screen.findByRole('button', { name: '发送验证码' }, { timeout: 4000 })).toBeEnabled();
+  await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
+  expect(await screen.findByTestId('reset-sent')).toBeInTheDocument();
+  expect(n).toBe(2);
+});

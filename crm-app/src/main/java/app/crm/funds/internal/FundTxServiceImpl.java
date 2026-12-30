@@ -1,5 +1,6 @@
 package app.crm.funds.internal;
 
+import app.crm.common.money.Amounts;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.AuditQuery;
 import app.crm.common.docno.DocNoAllocator;
@@ -379,6 +380,7 @@ public class FundTxServiceImpl implements FundTxService {
     if (c.amount() == null || c.amount().signum() <= 0 || c.amount().scale() > 2) {
       throw new BizException(400, AMOUNT_INVALID, "金额必须大于 0、最多两位小数");
     }
+    Amounts.requireNotTooLarge(c.amount());
     if (c.walletKind() != null && !"MAIN".equals(c.walletKind()) && !"COMMISSION".equals(c.walletKind())) {
       throw new BizException(400, "WALLET_KIND_INVALID", "钱包类型只能是 MAIN / COMMISSION");
     }

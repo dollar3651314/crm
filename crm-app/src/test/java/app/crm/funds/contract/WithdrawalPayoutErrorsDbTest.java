@@ -91,6 +91,9 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     @SuppressWarnings("unchecked")
     Map<String, Object> blocked = svc.adminDetail(v.id(), admin());
     assertThat(blocked.get("refundable")).isEqualTo(false);
+    // crm-regression-fix-a#1：不再回写死的 riskHints（五个固定词）；风险标记只看按这笔单算的 riskFlags（第一次出金到新地址、不到 5000）
+    assertThat(blocked).doesNotContainKey("riskHints");
+    assertThat(String.valueOf(blocked.get("riskFlags"))).contains("FIRST_WITHDRAWAL", "NEW_ADDRESS").doesNotContain("LARGE");
 
     setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(25));
     @SuppressWarnings("unchecked")

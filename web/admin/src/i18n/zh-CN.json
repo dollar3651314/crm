@@ -159,6 +159,7 @@
     "rebindWhere": "验证码会发到 {{email}}；请在 {{deadline}}（服务器时间）前绑好。"
   },
   "err": {
+    "AMOUNT_INVALID_TOO_LARGE": "金额太大，单笔最多 {{max}}",
     "NOT_IB": "这个客户不是 IB，不能冻结佣金",
     "WALLET_KIND_INVALID": "钱包只能选主钱包或佣金钱包",
     "TEAM_EXISTS": "团队名已存在",
