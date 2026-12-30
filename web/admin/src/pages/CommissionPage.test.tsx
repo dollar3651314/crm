@@ -398,3 +398,26 @@ describe('crm-proto-gap-2 H10 佣金与日结', () => {
     expect(await screen.findByText('没有未配返佣的成交', {}, LONG)).toBeInTheDocument();
   });
 });
+
+// #270 CI commission.spec 第 1 次：一进页面的第一页（不带筛选）比按成交号查的回来得晚，把筛选结果盖掉了
+test('一进页面的请求比按成交号查的回来得晚：只认最后一次请求，筛选结果不被盖掉', async () => {
+  const user = setupUser();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const I30 = '/api/admin/commission/items?size=20&span=30d';
+  const pg = (items: object[]) => json({ items, total: items.length, size: 20, next: null, stats: { items: items.length, deals: items.length, amount: '0.00' } });
+  loggedIn({
+    [I30]: () => gate.then(() => pg([1, 2, 3, 4, 5, 6, 7, 8].map((i) => row(i, 1, '1.00', { deal: 7000 + i })))),
+    [`${I30}&deal=5001`]: () => pg([row(1, 1, '1.00'), row(2, 2, '3.00'), row(3, 3, '6.00')]),
+  }, { ...ME, perms: ['FY-05'] });
+  renderAt('/commission');
+  const box = await screen.findByLabelText('MT5 成交号', {}, LONG);
+  await user.type(box, '5001');
+  await user.click(screen.getByRole('button', { name: /^查\s?询$/ }));
+  expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+  const rows = screen.getAllByRole('row').filter((r) => r.closest('tbody'));
+  expect(rows).toHaveLength(3);
+  expect(screen.queryByText('C000008 · IB8')).toBeNull();
+});
