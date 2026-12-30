@@ -42,6 +42,8 @@ class ClockAlertsDbTest {
   ClockHealth health;
   @Autowired
   JdbcTemplate jdbc;
+  @Autowired
+  KeyedAlerts keyed;
 
   static final String TO = "clock-alert-b147@example.test";
   static final String TO2 = "clock-alert-b147-2@example.test";
@@ -51,6 +53,7 @@ class ClockAlertsDbTest {
     jdbc.update("DELETE FROM clock_sample");
     jdbc.update("DELETE FROM mt_alert WHERE category IN (?, ?, ?)", ClockAlerts.STALE, ClockAlerts.SKEW, ClockAlerts.JUMP);
     jdbc.update("DELETE FROM mail_outbox WHERE kind = 'CLOCK_ALERT'");
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr IN (?, ?)", TO, TO2); // crm-proto-gap-2 新 15 再提醒的信
     jdbc.update("DELETE FROM alert_recipient WHERE email IN (?, ?)", TO, TO2);
     clock.set(T0);
   }
@@ -161,5 +164,17 @@ class ClockAlertsDbTest {
     assertThat(alerts.check().calcPaused()).isFalse();
     assertThat(clockAlerts()).hasSize(1);
     assertThat(mails()).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("crm-proto-gap-2 新 15：时钟告警记下发给\"MT5 异常\"那一类；一直没处理，满 24 小时再发一封\"已经 1 天没确认\"给这一类（不发对账类）")
+  void remindClockAlert() {
+    assertThat(alerts.raise("MEDIUM", ClockAlerts.STALE, "MT5 时钟取样中断", "MT5 clock sampling stopped", "详情", "detail")).isTrue();
+    assertThat(jdbc.queryForObject("SELECT mail_route FROM mt_alert WHERE category = ?", String.class, ClockAlerts.STALE)).isEqualTo("MT5");
+    clock.set(T0.plus(Duration.ofHours(24)));
+    keyed.remindUnacked();
+    assertThat(jdbc.queryForList("SELECT subject FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = ?", String.class, TO))
+        .containsExactly("【普通提醒】已经 1 天没确认：MT5 时钟取样中断 / [Normal alert] Unacknowledged for 1 day(s): MT5 clock sampling stopped");
+    assertThat(jdbc.queryForList("SELECT subject FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = ?", String.class, TO2)).isEmpty();
   }
 }

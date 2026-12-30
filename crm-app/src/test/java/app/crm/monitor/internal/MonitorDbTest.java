@@ -56,6 +56,8 @@ class MonitorDbTest {
   static final String FIN = "b67-fin@example.test";
   static final String SIG = "b67-sig@example.test";
   static final Set<String> SECURITY = Set.of("alert1@example.test", "alert2@example.test");
+  /** crm-proto-gap-2 新 15：提醒邮箱"未配返佣的成交"那一类（{@code MtAlerts.raise} 发的信）只在用到的用例里加 */
+  static final String NORULE_TO = "b67-norule-rmd@example.test";
 
   @Autowired MutableClock clock;
   @Autowired MonitorService service;
@@ -94,6 +96,8 @@ class MonitorDbTest {
     counts.flush(); // 别的用例（登录限流等）攒在内存里的先写进库再一起删，免得漏到本类的用例里
     jdbc.update("DELETE FROM monitor_count");
     jdbc.update("DELETE FROM alert_recipient WHERE email IN (?, ?, ?)", OPS, FIN, SIG);
+    jdbc.update("DELETE FROM alert_recipient WHERE email = ?", NORULE_TO); // crm-proto-gap-2 新 15 的用例加的
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'REBATE_ALERT' AND to_addr = ?", NORULE_TO);
     jdbc.update("DELETE FROM provider_callback WHERE event_id LIKE 'b67-sig-%'");
     jdbc.update("DELETE FROM clock_sample");
     if (savedCursor != null) {
@@ -737,5 +741,140 @@ class MonitorDbTest {
     withChecks(badW, badR).nightlyChecks(day);
     assertThat(alertsOf(MonitorImpl.T_WALLET)).as("同一服务器日重跑不重复发（4.9）").hasSize(1);
     assertThat(alertsOf(MonitorImpl.T_RECHECK)).hasSize(1);
+  }
+
+  // ------------------------------------------------------------------ crm-proto-gap-2 新 15：没确认的提醒每天再提醒
+
+  /** 发给 to、主题含 text 的运行监控提醒（按 id） */
+  List<String> subjectsTo(String to, String text) {
+    return jdbc.queryForList("SELECT subject FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = ? AND subject LIKE ? ORDER BY id", String.class, to, "%" + text + "%");
+  }
+
+  /** 主题含 text 的运行监控提醒发给了谁（去重） */
+  Set<String> recipientsOf(String text) {
+    return new TreeSet<>(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND subject LIKE ?", String.class, "%" + text + "%"));
+  }
+
+  static MtAlerts.Alert rmd(String category, String key, String title) {
+    return new MtAlerts.Alert(MtAlerts.Level.HIGH, category, category + ":" + key, title, title + " EN", "详情：" + title, "Detail: " + title);
+  }
+
+  Map<String, Object> rmdRow(String category, String key) {
+    return jdbc.queryForMap("SELECT status, mail_route, remind_count FROM mt_alert WHERE open_key = ? ORDER BY id DESC LIMIT 1", category + ":" + key);
+  }
+
+  @Test
+  @DisplayName("新 15 一条提醒没确认：发出满 24 小时（差 1 分钟不算）再发一封\"已经 1 天没确认\"给原来的收件人；同一天不再发；再满 24 小时\"已经 2 天\"；确认后不再提醒；同类新事件照常提醒、满 24 小时再提醒")
+  void remindDaily() {
+    String cat = "MON_RMD_A";
+    assertThat(alerts.raiseMonitor(rmd(cat, "1", "提醒甲"), Set.of(app.crm.alert.api.AlertCategory.MT5), false, null)).isTrue();
+    assertThat(rmdRow(cat, "1")).containsEntry("mail_route", "MT5");
+    assertThat(subjectsTo(OPS, "提醒甲")).as("原来那封").hasSize(1);
+
+    clock.set(T0.plus(Duration.ofHours(24).minusMinutes(1)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(OPS, "已经")).as("还差 1 分钟满 24 小时：不发").isEmpty();
+
+    clock.set(T0.plus(Duration.ofHours(24)));
+    assertThat(alerts.remindUnacked()).isGreaterThanOrEqualTo(1);
+    assertThat(subjectsTo(OPS, "已经")).containsExactly("【高级提醒】已经 1 天没确认：提醒甲 / [High alert] Unacknowledged for 1 day(s): 提醒甲 EN");
+    assertThat(recipientsOf("已经 1 天没确认：提醒甲")).as("收件人照原来那封：只有运营").containsExactly(OPS);
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND subject LIKE '%已经 1 天没确认：提醒甲%'", String.class))
+        .contains("详情：提醒甲").contains("已经 1 天没确认").contains("确认之前每天再提醒一次");
+    alerts.remindUnacked();
+    clock.set(T0.plus(Duration.ofHours(47)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(OPS, "已经")).as("同一天、离上次再提醒不满 24 小时：不再发").hasSize(1);
+
+    clock.set(T0.plus(Duration.ofHours(48)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(OPS, "已经")).hasSize(2);
+    assertThat(subjectsTo(OPS, "已经").get(1)).startsWith("【高级提醒】已经 2 天没确认：提醒甲");
+    assertThat(rmdRow(cat, "1")).containsEntry("status", "OPEN").containsEntry("remind_count", 2L);
+
+    assertThat(alerts.resolve(cat + ":1")).as("恢复自动关 / 确认").isTrue();
+    clock.set(T0.plus(Duration.ofHours(96)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(OPS, "已经")).as("确认后不再提醒").hasSize(2);
+
+    // 同类新事件照常提醒（同一个 openKey 关掉以后再出现是新的一条），它自己满 24 小时再提醒
+    assertThat(alerts.raiseMonitor(rmd(cat, "1", "提醒甲"), Set.of(app.crm.alert.api.AlertCategory.MT5), false, null)).isTrue();
+    assertThat(subjectsTo(OPS, "提醒甲")).as("新事件立即发").hasSize(4);
+    clock.set(T0.plus(Duration.ofHours(96 + 23)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(OPS, "已经")).hasSize(2);
+    clock.set(T0.plus(Duration.ofHours(96 + 24)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(OPS, "已经")).hasSize(3);
+    assertThat(subjectsTo(OPS, "已经").get(2)).startsWith("【高级提醒】已经 1 天没确认：提醒甲");
+  }
+
+  @Test
+  @DisplayName("新 15 同一类到期的合成一封（不按条轰炸），不同类各一封、各发原来的收件人（含安全提醒邮箱）；当初没发信的（名额没拿到、没有收件人记录）不再提醒")
+  void remindMergedPerCategory() {
+    Set<app.crm.alert.api.AlertCategory> mt5 = Set.of(app.crm.alert.api.AlertCategory.MT5);
+    alerts.raiseMonitor(rmd("MON_RMD_B", "1", "提醒乙"), mt5, false, null);
+    alerts.raiseMonitor(rmd("MON_RMD_B", "2", "提醒丙"), mt5, false, null);
+    alerts.raiseMonitor(rmd("MON_RMD_C", "1", "提醒丁"), Set.of(app.crm.alert.api.AlertCategory.PAYOUT), true, null);
+    assertThat(rmdRow("MON_RMD_C", "1")).containsEntry("mail_route", "PAYOUT,SEC");
+    // 名额没拿到：行照写、没发信（mailed_at 空）
+    alerts.raiseMonitor(rmd("MON_RMD_D", "1", "提醒戊"), mt5, false, () -> false);
+    // 当初就不发信的（MT5 账号变更那种）：没有 mail_route
+    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, mailed_at) VALUES ('HIGH', 'MON_RMD_E', '提醒己', 'x', 'x', 'x', 'OPEN', ?, ?)",
+        LocalDateTime.ofInstant(T0, ZoneOffset.UTC), LocalDateTime.ofInstant(T0, ZoneOffset.UTC));
+
+    clock.set(T0.plus(Duration.ofHours(25)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(OPS, "已经")).as("MON_RMD_B 两条合成一封").filteredOn(x -> x.contains("2 条提醒还没确认"))
+        .containsExactly("【高级提醒】2 条提醒还没确认（最久的已经 1 天） / [High alert] 2 alerts still unacknowledged (oldest: 1 day(s))");
+    String body = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = ? AND subject LIKE '%2 条提醒还没确认%'", String.class, OPS);
+    assertThat(body).contains("· 提醒乙（已经 1 天没确认）").contains("· 提醒丙（已经 1 天没确认）");
+    assertThat(recipientsOf("已经 1 天没确认：提醒丁")).as("出金类 + 安全提醒邮箱，不发运营").isEqualTo(union(SECURITY, FIN));
+    assertThat(recipientsOf("提醒戊")).as("当初没发信的不再提醒").isEmpty();
+    assertThat(recipientsOf("提醒己")).isEmpty();
+    assertThat(rmdRow("MON_RMD_D", "1")).containsEntry("remind_count", 0L);
+    assertThat(jdbc.queryForObject("SELECT remind_count FROM mt_alert WHERE category = 'MON_RMD_E'", Long.class)).isZero();
+
+    long before = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT'", Long.class);
+    alerts.remindUnacked();
+    assertThat(recipientsOf("提醒乙")).hasSize(1);
+    assertThat(subjectsTo(OPS, "还没确认")).as("同一轮再跑不重发").hasSize(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT'", Long.class)).isEqualTo(before);
+  }
+
+  @Test
+  @DisplayName("新 15 几个实例同时跑再提醒：同一条只发一封（先条件更新认领）")
+  void remindConcurrent() throws Exception {
+    alerts.raiseMonitor(rmd("MON_RMD_F", "1", "提醒庚"), Set.of(app.crm.alert.api.AlertCategory.MT5), false, null);
+    clock.set(T0.plus(Duration.ofHours(24)));
+    int n = 4;
+    CyclicBarrier go = new CyclicBarrier(n);
+    ExecutorService pool = Executors.newFixedThreadPool(n);
+    try {
+      List<Future<Integer>> fs = new ArrayList<>();
+      for (int i = 0; i < n; i++) fs.add(pool.submit(() -> {
+        go.await();
+        return alerts.remindUnacked();
+      }));
+      for (Future<Integer> f : fs) f.get();
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(subjectsTo(OPS, "已经 1 天没确认：提醒庚")).hasSize(1);
+    assertThat(rmdRow("MON_RMD_F", "1")).containsEntry("remind_count", 1L);
+  }
+
+  @Test
+  @DisplayName("新 15 MtAlerts.raise 的提醒（原来发提醒邮箱\"未配返佣的成交\"那一类）没确认：满 24 小时照样再提醒，发同一类的收件人")
+  void remindRaise() {
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('NORULE', ?, ?)", NORULE_TO, LocalDateTime.of(2031, 1, 1, 0, 0));
+    assertThat(alerts.raise(rmd("MON_RMD_G", "1", "提醒辛"))).isTrue();
+    assertThat(rmdRow("MON_RMD_G", "1")).containsEntry("mail_route", "NORULE");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'REBATE_ALERT' AND to_addr = ? AND subject LIKE '%提醒辛%'", Long.class, NORULE_TO))
+        .as("原来那封（REBATE_ALERT）").isEqualTo(1);
+    clock.set(T0.plus(Duration.ofHours(24)));
+    alerts.remindUnacked();
+    assertThat(subjectsTo(NORULE_TO, "已经 1 天没确认：提醒辛")).hasSize(1);
+    assertThat(recipientsOf("已经 1 天没确认：提醒辛")).containsExactly(NORULE_TO);
   }
 }
