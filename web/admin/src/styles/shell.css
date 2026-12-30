@@ -244,6 +244,8 @@ textarea.tpl-ro{resize:none}
 /* PR #27 联合审查：表格单元格不统一设"可任意折行"——宽屏审计日志里一行有长串时，"改了什么""原因"两列会被挤成一两个字宽、逐字竖排（🔴1）；
    表格在自己的容器里横滑（.tbl-wrap），只有页面自己标的列折行。"数据范围"表头和单元格都不折（🟡1，以前 td.nowrap 只管单元格，表头折成"数据范/围"） */
 .ant-table .dl-nowrap{white-space:nowrap}
+/* 佣金明细的层、手数：内容短的数字列，列多时被挤窄（#268 CI e2e）；块最小宽 40px + 格子左右内边距 = 不小于 56px */
+.comm-min{display:inline-block;min-width:40px}
 /* 员工列表手机卡片（≤ 860，LB-13）：姓名 + 状态一行，长名字折行 */
 .staff-card-1{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
 .staff-card .dl-card-title{font-weight:600}
