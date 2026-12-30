@@ -95,3 +95,19 @@ test('B3-6 账号互转页：选转出/转入账号，提交带 fromLogin/toLogi
   expect(post?.body).toMatchObject({ fromLogin: 5100231, toLogin: 5100232, amount: '10.00' });
   expect(String((post?.body as { requestId?: string })?.requestId)).not.toBe('');
 });
+
+test('crm-transfer-child-manual#1 互转第二段标失败等日对账：父单"处理中"那一行附"正在核对：金额仍冻结，财务会尽快处理。"，别的行不附；英文', async () => {
+  const parent = { type: 'TRANSFER_PARENT', status: 'PROCESSING', login: 5100231, toLogin: 5100232, amount: '100.00', createdAt: '2026-12-17T07:00:00', updatedAt: '2026-12-17T07:40:00' };
+  backend({
+    'GET /api/portal/transfers': { body: { items: [{ ...parent, checking: true }, { ...parent, status: 'DONE', createdAt: '2026-12-16T07:00:00', updatedAt: '2026-12-16T07:00:00' }] } },
+  });
+  renderAt();
+  const rows = await screen.findAllByTestId('tr-row');
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent('处理中');
+  expect(rows[0]).toHaveTextContent('正在核对：金额仍冻结，财务会尽快处理。');
+  expect(rows[1]).not.toHaveTextContent('正在核对');
+  expect(screen.getAllByTestId('tr-checking')).toHaveLength(1);
+  await i18n.changeLanguage('en');
+  await waitFor(() => expect(screen.getByTestId('tr-checking')).toHaveTextContent('Being checked: the amount is still frozen and our finance team will handle it.'));
+});

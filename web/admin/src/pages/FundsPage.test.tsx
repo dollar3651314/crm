@@ -48,16 +48,27 @@ test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点
   expect(screen.getByText('待人工')).toBeInTheDocument();
   await waitFor(() => expect(screen.getByText('详情')).toBeInTheDocument());
 });
-test('B3-6 互转子单 MANUAL 行没有标完成 / 标失败按钮', async () => {
-  loggedIn({
+test('crm-transfer-child-manual#1 互转子单 MANUAL 行也有标完成 / 标失败（以前 B3-6 没有）；标失败的提醒写明第二段钱仍冻结、等日对账；提交发到这张子单', async () => {
+  const f = loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW, CHILD], total: 2, size: 20, next: null, stats: {} }),
     '/api/admin/funds/transfers': () => json({ items: [ROW, CHILD], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers/2/mark-failed': () => json({ id: 2, status: 'FAILED' }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds?tab=transfer']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('C8M3QZ7KD2X7 · 李四', {}, LONG)).toBeInTheDocument();
-  expect(screen.getAllByText('标完成')).toHaveLength(1);
-  expect(screen.getAllByText('标失败')).toHaveLength(1);
+  expect(screen.getAllByText('标完成')).toHaveLength(2);
+  const failed = screen.getAllByText('标失败');
+  expect(failed).toHaveLength(2);
+  await userEvent.click(failed[1]);
+  expect(await screen.findByText('标失败会写一条高危审计；钱包→MT5（含互转第二段）的金额仍冻结，等日对账确认 MT5 没有这笔才退回。')).toBeInTheDocument();
+  await userEvent.type(await screen.findByLabelText('原因（必填，写进审计）'), 'MT5 里查不到这笔');
+  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.click(screen.getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(f.mock.calls.some(([u, init]) => u === '/api/admin/funds/transfers/2/mark-failed'
+    && (init as RequestInit | undefined)?.method === 'POST')).toBe(true));
+  expect(String((f.mock.calls.find(([u]) => u === '/api/admin/funds/transfers/2/mark-failed')?.[1] as RequestInit | undefined)?.body))
+    .toContain('MT5 里查不到这笔');
 });
 
 test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情取审批和风险标记', async () => {
