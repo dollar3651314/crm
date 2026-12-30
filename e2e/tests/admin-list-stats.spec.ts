@@ -23,7 +23,8 @@ async function login(page: Page, s: Staff) {
 }
 
 function customer(tag: string, who: string, country: string): string {
-  const no = `KH-S${tag}-${who}`;
+  // 客户号照真实格式（C + 大写字母数字、不带横杠）：带横杠的长串在客户列会按横杠折成三行，被排版检查报"被挤成竖条"（#268 CI 第 1 次）
+  const no = `CS${tag.toUpperCase()}${who}`;
   const email = `stats-${tag}-${who.toLowerCase()}@example.test`;
   sql(`INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, ref_source, created_at, updated_at)`
     + ` VALUES (${q(no)}, ${q(email)}, ${q(email)}, ${q(`统计E2E ${who}`)}, 'x', ${q(country)}, 'ACTIVE', 'NATURAL', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3));`);
