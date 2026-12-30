@@ -59,7 +59,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
       // 第 8 批 B8-2：进 mysql 容器 cat binlog 回 binlogdata；SHOW BINARY LOGS 回 binlogs、@@server_uuid 回 uuid；opts.binlogFail 让回放 binlog 那次失败
       `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
-      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM mt_account ORDER BY login'*) cat "${bin}/simaccounts" ;; *'FROM deal_copy'*) cat "${bin}/dealfloor" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
+      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM mt_account ORDER BY login'*) case " $* " in *' -r '*) cat "${bin}/simaccounts" ;; *) "${bin}/mysqlesc" "${bin}/simaccounts" ;; esac ;; *'FROM deal_copy'*) cat "${bin}/dealfloor" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
       `case "$in" in *'restore.sql'*) [ -f "${bin}/mysqlfail" ] && exit 1 ;; esac; exit 0 ;; esac\n` +
       // 第 8 批 B8-2：证件卷（compose run crm-app）：打包回 kyc，解包把标准输入记到 kycin
       `case "$*" in compose*' run '*'-cf - .'*) cat "${bin}/kyc"; exit 0 ;; compose*' run '*'tar -xf'*) cat > "${bin}/kycin"; exit 0 ;; esac\n` +
@@ -91,6 +91,10 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'demoaccounts'), opts.demoAccounts ?? '');
   // crm-demo-env#5：crm sim-restore / demo-seed 前置检查读的 crm 账号镜像（登录号 \t 组 \t 杠杆 \t 余额 \t 信用）；默认没有账号
   writeFileSync(join(bin, 'simaccounts'), opts.simAccounts ?? '');
+  // crm-sim-restore-escape#1：simaccounts 里写的是库里原样的值；mysql 批处理模式（-B）不带 -r 时把值里的反斜杠写成两个（真 mysql 的行为），
+  // 带 -r 才原样给。值里的制表符、换行这里不模拟（fixture 本身用制表符、换行分列分行）
+  writeFileSync(join(bin, 'mysqlesc'), "#!/bin/sh\nsed 's/\\\\/\\\\\\\\/g' \"$1\"\n");
+  chmodSync(join(bin, 'mysqlesc'), 0o755);
   // crm-demo-env-review#4 🔴1：crm 见过的最大成交号 / 持仓号（sim-restore、demo-seed 前置检查只读查）；默认 0
   writeFileSync(join(bin, 'dealfloor'), opts.dealFloor ?? '0\n');
   if (opts.appProfiles !== null) writeFileSync(join(bin, 'appenv'), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${opts.appProfiles ?? 'staging,test'}\nTZ=UTC\n`);
@@ -4496,6 +4500,39 @@ test('crm-demo-env#5 crm sim-restore：只读查 crm 镜像 → 问模拟器缺�
   // crm-demo-env-review#4 🔴1 起多查一次 crm 见过的最大成交号：两次都只是一句 SELECT（只读）
   assert.equal(d.calls().match(/exec -T mysql/g)?.length, 2, '查了两次库：账号镜像 + 最大成交号');
   assert.ok(d.mysqlIn().every((q) => /^SELECT [^;]*;\n?$/.test(q)), '都是只读的一句 SELECT：' + d.mysqlIn().join(' | '));
+});
+
+test('crm-sim-restore-escape#1 crm sim-restore：组名带反斜杠（real\\standard，和测试服一样）原样读、原样发给模拟器（只有一个反斜杠）；读出来的行不成形就一个都不补', () => {
+  // 假 docker 照真 mysql：-B 不带 -r 时把值里的反斜杠写成两个（测试服 888c102c 列出的就是 real\\standard）
+  const one = '8000007\treal\\standard\t200\t3086.50\t0.00\n8000008\tdemo\\fx\\vip\t100\t1.00\t0.00\n';
+  let d = fakeDocker('', resolved(), { simAccounts: one });
+  let df = demoFake({ missing: missingOf(8000007, 8000008), restore: http(200, { retcode: '0 Done', answer: { added: [8000007, 8000008], skipped: [] } }) });
+  let r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const raw = df.sim.calls()[1].split('\t')[1];
+  // 请求体是 JSON：一个反斜杠在 JSON 里写成 \\；两个反斜杠（转义没去掉）会写成 \\\\
+  assert.ok(raw.includes('"group": "real\\\\standard"') && !raw.includes('real\\\\\\\\standard'), raw);
+  assert.deepEqual(JSON.parse(raw).accounts.map((a) => a.group), ['real\\standard', 'demo\\fx\\vip']);
+  assert.ok([...JSON.parse(raw).accounts[0].group].filter((c) => c === '\\').length === 1, '组名里只有一个反斜杠');
+  assert.match(r.stdout, /8000007 {2}组 real\\standard {2}杠杆/);
+  assert.doesNotMatch(r.stdout, /real\\\\standard/, '列出来给 Amos 看的也只有一个反斜杠');
+  assert.match(d.calls(), /exec -T mysql .* -N -B -r/, '查镜像带 -r');
+
+  // -r 以后值里的制表符、换行不转义，会把行拆乱：有一行不成形就一个都不补（宁可不补，不按错的组补），不问模拟器
+  for (const [why, rows] of [
+    ['组名里有制表符（多一列）', '8000007\treal\tstd\t200\t1.00\t0.00\n'],
+    ['组名里有制表符、后半截像数字（多一列，别的列都还像样）', '8000007\treal\t100\t200\t1.00\t0.00\n'],
+    ['组名里有换行（一行拆成两行）', '8000007\treal\n\tstd\t200\t1.00\t0.00\n'],
+    ['登录号不是数字', 'abc\treal\\standard\t200\t1.00\t0.00\n'],
+    ['杠杆不是数字', '8000007\treal\\standard\t1:200\t1.00\t0.00\n'],
+  ]) {
+    d = fakeDocker('', resolved(), { simAccounts: rows });
+    df = demoFake({ missing: missingOf(8000007) });
+    r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, 1, `${why}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout + r.stderr, /MT5 账号镜像有 \d+ 行读不懂/, why);
+    assert.deepEqual(df.sim.calls(), [], `${why}：不问模拟器、不补`);
+  }
 });
 
 test('crm-demo-env-review#4 🔴1 crm sim-restore：模拟器的成交号从头数了（账号齐、或也缺账号）→ 列出、--confirm 才把成交号抬到 crm 见过的最大号之后；demo-seed 灌前也拦', () => {
