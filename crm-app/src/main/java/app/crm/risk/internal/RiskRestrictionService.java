@@ -93,6 +93,23 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   /**
+   * 风控页统计卡（原型 4 张，验收清单 N1.8 / N3.9；#269 审查 🟡5）：<b>现在生效中</b>的限制条数——总数和限制出金、冻结佣金、禁开新账号各几条。
+   * 只按看的人的数据范围和能看的种类算（只有 FY-06 的只算冻结佣金），不跟状态、时间段筛选走（"生效中"是现在的状态，和列表上方"另有 N 条"同理）。
+   */
+  private Map<String, Object> activeCards(String where, List<Object> args) {
+    Map<String, Object> cards = new java.util.LinkedHashMap<>();
+    cards.put("active", 0L);
+    for (String t : List.of(Restrictions.WITHDRAWAL, Restrictions.COMMISSION_FREEZE, Restrictions.OPEN_ACCOUNT_BAN)) cards.put(t, 0L);
+    jdbc.query("SELECT r.type, COUNT(*) FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where + " AND r.status='ACTIVE' GROUP BY r.type",
+        rs -> {
+          long n = rs.getLong(2);
+          cards.put("active", (Long) cards.get("active") + n);
+          if (cards.containsKey(rs.getString(1))) cards.put(rs.getString(1), n);
+        }, args.toArray());
+    return cards;
+  }
+
+  /**
    * 同上，按加的时间筛（第 6 批 B6-9g LB-2 / AC-35-06 L14；"前端显式发"，span / from / to 都不给 = 不筛）。
    * 生效中的限制和 MT5 待处理提醒同一个写法（#135 审查 🔴1 方案 A，Amos 12-22 确认）：状态 = 生效中时"全部"真不限时间
    * （限制一直挡着出金 / 佣金，早于 12 个月也不能看不到），stats 回 olderActive（早于所选时间段的生效中条数，页面上方"另有 N 条"）。
@@ -109,6 +126,7 @@ public class RiskRestrictionService implements Restrictions {
       where.append(" AND r.type=?");
       args.add(Restrictions.COMMISSION_FREEZE);
     }
+    Map<String, Object> cards = activeCards(where.toString(), args);
     if (status != null && !status.isBlank()) {
       String s = status.strip().toUpperCase(Locale.ROOT);
       if (!"ACTIVE".equals(s) && !"RELEASED".equals(s)) throw new BizException(400, "STATUS_INVALID", "状态只能是 ACTIVE / RELEASED");
@@ -119,6 +137,7 @@ public class RiskRestrictionService implements Restrictions {
         ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock)
         : app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Map<String, Object> stats = new java.util.LinkedHashMap<>();
+    stats.put("cards", cards);
     if (active && range != null && range.from() == null) stats.put("olderActive", 0L);
     else if (active && range != null) {
       List<Object> older = new ArrayList<>(args);
@@ -319,6 +338,15 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   /** 解除限制：原因必填；挂起的单回待领取（要重新领取），客户收站内信「已恢复」，冻结金额不动。 */
+  /** 解除走错路径时的提示：按这条限制的实际种类说该用哪个入口 */
+  static String mismatchText(String type) {
+    return switch (type) {
+      case Restrictions.COMMISSION_FREEZE -> "这条是冻结佣金，请用解除冻结佣金";
+      case Restrictions.OPEN_ACCOUNT_BAN -> "这条是禁开新账号，请在客户限制里解除（和限制出金同一个入口）";
+      default -> "这条是限制出金，请用解除限制出金";
+    };
+  }
+
   /**
    * 解除（B5-8：按种类拆了路径，{@code routeType} 是调用的路径对应的种类）。权限按这条限制的种类卡（不够 → 403 + 审计"越权访问"），
    * 种类和路径不符 → 409 {@code RESTRICTION_TYPE_MISMATCH}。
@@ -335,8 +363,8 @@ public class RiskRestrictionService implements Restrictions {
     boolean sameRoute = peek.type().equals(routeType)
         || (Restrictions.WITHDRAWAL.equals(routeType) && Restrictions.OPEN_ACCOUNT_BAN.equals(peek.type()));
     if (!sameRoute) {
-      throw new BizException(409, "RESTRICTION_TYPE_MISMATCH", Restrictions.COMMISSION_FREEZE.equals(peek.type())
-          ? "这条是冻结佣金，请用解除冻结佣金" : "这条是限制出金，请用解除限制出金");
+      // #269 审查 🟡3：按这条限制的实际种类说（以前非冻结佣金一律说"限制出金"，禁开新账号也这样说）
+      throw new BizException(409, "RESTRICTION_TYPE_MISMATCH", mismatchText(peek.type()), Map.of("type", peek.type()));
     }
     boolean commission = Restrictions.COMMISSION_FREEZE.equals(peek.type());
     // B7-2（#150 🔴1）：解冻会把冻结期间的日结佣金一次入佣金钱包——恢复数据待确认时 409，限制不撤、不取单号、不入账
