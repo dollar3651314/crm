@@ -110,8 +110,11 @@ test('绕过：第 4 节末尾接着追加编号条目（包括写在小节标�
 });
 
 // ---- ⑧ fragments、⑨ fileRows（crm-doc-split#2）
-function runArgs(dir, args) {
-  const r = spawnSync(process.execPath, [join(HERE, 'check-project-index.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
+function runArgs(dir, args, head) {
+  const env = { ...process.env };
+  delete env.HEAD_REF;
+  if (head !== undefined) env.HEAD_REF = head;
+  const r = spawnSync(process.execPath, [join(HERE, 'check-project-index.mjs'), ...args], { cwd: dir, encoding: 'utf8', env });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 const FRAG_CFG = JSON.stringify({
@@ -197,17 +200,31 @@ test('绕过：新行带（#PR）或（#PR号）、新行太长、旧行往后�
   assert.match(nob.out, /取不到 nosuch/);
 });
 
-test('目标是 main（发版 PR）：第 1 节文件行检查跳过并打印理由；目标是 staging 照查', () => {
+test('发版 PR（目标 main、来源 staging）：第 1 节文件行检查跳过并打印理由；热修 PR 和进 staging 的 PR 照查', () => {
   const base = fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史 |');
   const d = based(base, fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史；（#13）又一段 |'));
   execFileSync('git', ['branch', 'main', 'base'], { cwd: d });
   execFileSync('git', ['branch', 'staging', 'base'], { cwd: d });
-  const main = runArgs(d, ['--base-ref', 'main']);
-  assert.equal(main.code, 0, main.out);
-  assert.match(main.out, /目标是 main：内容在合进 staging 时已经查过/);
-  const st = runArgs(d, ['--base-ref', 'staging']);
+  const release = runArgs(d, ['--base-ref', 'main'], 'staging');
+  assert.equal(release.code, 0, release.out);
+  assert.match(release.out, /目标是 main、来源是 staging（发版 PR）：内容在合进 staging 时已经查过/);
+  const hotfix = runArgs(d, ['--base-ref', 'main'], 'claude/hotfix-x');
+  assert.equal(hotfix.code, 1, hotfix.out);
+  assert.match(hotfix.out, /不再往后追加/);
+  const st = runArgs(d, ['--base-ref', 'staging'], 'claude/dev-x');
   assert.equal(st.code, 1, st.out);
   assert.match(st.out, /不再往后追加/);
+});
+
+test('绕过：目标是 main 但没给来源、来源只是像 staging（staging-x、origin/staging）——照查', () => {
+  const base = fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史 |');
+  const d = based(base, fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史；（#13）又一段 |'));
+  execFileSync('git', ['branch', 'main', 'base'], { cwd: d });
+  for (const head of [undefined, '', 'staging-x', 'origin/staging']) {
+    const r = runArgs(d, ['--base-ref', 'main'], head);
+    assert.equal(r.code, 1, `${head}\n${r.out}`);
+    assert.match(r.out, /不再往后追加/, String(head));
+  }
 });
 
 test('绕过：base 名字只是带 main（mainline、x/main-1）——照查', () => {
@@ -215,7 +232,7 @@ test('绕过：base 名字只是带 main（mainline、x/main-1）——照查', 
   const d = based(base, fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史；（#13）又一段 |'));
   for (const b of ['mainline', 'main-1']) execFileSync('git', ['branch', b, 'base'], { cwd: d });
   for (const ref of ['mainline', 'main-1']) {
-    const r = runArgs(d, ['--base-ref', ref]);
+    const r = runArgs(d, ['--base-ref', ref], 'staging');
     assert.equal(r.code, 1, `${ref}\n${r.out}`);
     assert.match(r.out, /不再往后追加/, ref);
   }
