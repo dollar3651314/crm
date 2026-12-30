@@ -1,6 +1,6 @@
 import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Locator, type Page } from '../support/fixtures';
 import { expectGoodContrast } from '../support/contrast';
-import { expectNoLayoutProblems } from '../support/layout';
+import { expectNoLayoutProblems, expectPinnedHeadShort } from '../support/layout';
 
 // 员工与角色（第 1 批 D1）在手机 390 和宽屏 1440、中文和英文下的实际排版：在真浏览器里量，不只看 CSS 属性。
 // 页面、样式、Nginx 都是真的；只把"我是谁"、员工、角色、权限点几个接口换成固定数据（要凑出长角色名、没空格的长英文名、邀请已作废等状态，真库里没有）。
@@ -277,6 +277,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       }
       await page.goto('/admin/staff/7');
       await check('详情页');
+      if (width === 390) console.log(`页头高 ${label('员工详情')}：${await expectPinnedHeadShort(page, label('员工详情页头贴顶'))}`); // crm-sticky-tabs#2 🟡4
       await ctx.close();
     });
   }

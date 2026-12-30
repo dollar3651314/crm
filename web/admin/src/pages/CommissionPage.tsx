@@ -8,6 +8,7 @@ import { SettlementsTab } from './SettlementsTab';
 import { SkippedTab } from './SkippedTab';
 import { CommissionWithdrawalsTab } from './CommissionWithdrawalsTab';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
+import { PageHead, SubNav } from '../components/PageHead';
 
 /**
  * 后台「佣金与日结」：四个标签——佣金明细（第 5 批 B5-2）、跳过（B5-5 跳过·数据不完整的成交，{@link SkippedTab}）、日结单（B5-3，{@link SettlementsTab}），
@@ -20,9 +21,11 @@ export function CommissionPage() {
   const tab = p === 'settlements' || p === 'skipped' || p === 'withdrawals' ? p : 'items';
   return (
     <>
-      <Segmented style={{ marginBottom: 12 }} value={tab} onChange={(v) => setParams(v === 'items' ? {} : { tab: String(v) })}
-        options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('skip.tab'), value: 'skipped' }, { label: t('settle.tab'), value: 'settlements' },
-          { label: t('cwd.tab'), value: 'withdrawals' }]} />
+      <SubNav>
+        <Segmented value={tab} onChange={(v) => setParams(v === 'items' ? {} : { tab: String(v) })}
+          options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('skip.tab'), value: 'skipped' }, { label: t('settle.tab'), value: 'settlements' },
+            { label: t('cwd.tab'), value: 'withdrawals' }]} />
+      </SubNav>
       {tab === 'items' ? <ItemsTab /> : tab === 'skipped' ? <SkippedTab /> : tab === 'settlements' ? <SettlementsTab /> : <CommissionWithdrawalsTab />}
     </>
   );
@@ -173,7 +176,7 @@ function ItemsTab() {
 
   return (
     <>
-      <h1>{t('comm.title')}</h1>
+      <PageHead><h1>{t('comm.title')}</h1></PageHead>
       <p className="muted">{t('comm.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>

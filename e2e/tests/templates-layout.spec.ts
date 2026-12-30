@@ -1,3 +1,4 @@
+import { expectPinnedHeadShort } from '../support/layout';
 import { expect, test, type Page } from '../support/fixtures';
 
 // 设置 › 通知模板（第 1 批 D3b）在手机 390 和宽屏 1440、中文和英文下的实际排版：页面、样式、Nginx 是真的；接口换成固定数据
@@ -123,6 +124,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
         await inside(page, sel, width, label(sel));
       }
       await noPageScroll(page, label('编辑页'));
+      if (width === 390) console.log(`页头高 ${label('模板编辑')}：${await expectPinnedHeadShort(page, label('模板编辑页头贴顶'))}`); // crm-sticky-tabs#2 🟡4
       await ctx.close();
 
       // 有问题：字段下面的提示、标签红点、预览挡住，也都在屏幕内

@@ -10,6 +10,7 @@ import { useSession } from '../session';
 import { useUnread } from '../notices';
 import { LoadError, Wrap } from './common';
 import { ManagerLine } from './MePage';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 首页 MT5 卡片（待统一修复 B16）：没认证写"认证通过后可以开户"；已认证读一次 GET /api/portal/accounts——
@@ -70,7 +71,7 @@ export function HomePage() {
     ) : null;
   return (
     <div className="home">
-      <h1>{t('home.title')}</h1>
+      <PageHead><h1>{t('home.title')}</h1></PageHead>
       <Alert
         type={s === 'approved' ? 'success' : s === 'locked' ? 'error' : s === 'rejected' ? 'warning' : 'info'}
         showIcon

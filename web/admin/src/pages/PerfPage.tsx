@@ -6,6 +6,7 @@ import { api } from '../api';
 import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { Kpis } from '../components/ListBits';
+import { PageHead } from '../components/PageHead';
 
 /** GET /api/admin/perf/board：一个服务器日的业绩（第 5 批 B5-9；XS-01） */
 interface PerfRow {
@@ -77,7 +78,7 @@ function PerfBoard() {
     : [];
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.perf')}</h1>
         <DatePicker
           aria-label={t('perf.day')}
@@ -87,7 +88,7 @@ function PerfBoard() {
           onChange={(d: Dayjs | null) => setDay(d ? d.format('YYYY-MM-DD') : null)}
           data-testid="perf-day"
         />
-      </div>
+      </PageHead>
       <p className="hint" data-testid="perf-sub">
         {board ? (board.today ? t('perf.subToday', { asOf: board.asOf }) : t('perf.subDay', { day: board.day })) : ''}
         {board ? ` ${t(`perf.scope.${board.scope}`)}` : ''}

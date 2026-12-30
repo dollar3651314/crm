@@ -6,6 +6,7 @@ import { can, useMe } from '../auth/me';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { SettingsTabs } from './TemplatePage';
 import { TypesTab } from './MtPage';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 设置 › 账户类型、设置 › 应急开关（第 2 批收尾，#46 偏离第 2、3 条改回原型 v6 的 settings 页）。
@@ -21,10 +22,10 @@ export function AccountTypesSettingsPage() {
   if (!can(me, 'XT-02')) return <NoPermission />;
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.settings')}</h1>
         <p className="hint" style={{ margin: '4px 0 0' }}>{t('sw.typesSub')}</p>
-      </div>
+      </PageHead>
       <SettingsTabs tab="types" />
       <TypesTab me={me} />
     </>
@@ -99,10 +100,10 @@ function SwitchList() {
   const w = editing;
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.settings')}</h1>
         <p className="hint" style={{ margin: '4px 0 0' }}>{t('sw.sub')}</p>
-      </div>
+      </PageHead>
       <SettingsTabs tab="switch" />
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {error && !v && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => void load()}>{t('list.retry')}</Button>} />}

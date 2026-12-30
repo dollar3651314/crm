@@ -5,6 +5,7 @@ import { ApiError, api } from '../api';
 import { LoadError } from './common';
 import { CommissionWithdraw } from './CommissionWithdraw';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, type SpanValue } from './listSpan';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 门户 › 佣金（第 5 批 B5-3；接口写死 GET /api/portal/ib/commission-summary）：待结算、佣金钱包余额、冻结、可提；
@@ -155,7 +156,7 @@ export function CommissionPage() {
 
   return (
     <>
-      <h1>{t('commission.title')}</h1>
+      <PageHead><h1>{t('commission.title')}</h1></PageHead>
       {summary.commissionFrozen && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={t('commission.frozenNote', { amount: money(summary.frozenSettlements) })} />}
       <Space wrap size={12} style={{ marginBottom: 16 }}>
         {card('pending', summary.pending, 'c-pending')}

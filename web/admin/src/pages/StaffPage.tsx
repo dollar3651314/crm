@@ -10,6 +10,7 @@ import { Kpis, StaffTabs } from '../components/ListBits';
 import { DataScopeLabel, dataScopeColumn, dataScopeOptions } from '../components/DataList';
 import { ListEmpty, RangeTooLong, SpanFilter, rangeTooLong, spanParams, type SpanValue } from '../components/ListFilters';
 import { useListState } from '../listState';
+import { PageHead } from '../components/PageHead';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
 export interface StaffRow {
@@ -496,7 +497,7 @@ export function StaffListPage() {
   const voided = n('VOIDED');
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>{t('menu.staff')}</h1>
         <Space>
           <Button onClick={() => setNewTeam(true)}>{t('staff.newTeam')}</Button>
@@ -504,7 +505,7 @@ export function StaffListPage() {
             {t('staff.create')}
           </Button>
         </Space>
-      </div>
+      </PageHead>
       <StaffTabs tab="staff" staffN={rows?.length} roleN={roleN} />
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
@@ -636,7 +637,7 @@ export function StaffDetailPage() {
   if (!can(me, 'XT-01')) return <NoPermission />;
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>
           <Link to="/staff">{t('menu.staff')}</Link> / {d?.name ?? ''}
         </h1>
@@ -653,7 +654,7 @@ export function StaffDetailPage() {
             }}
           />
         )}
-      </div>
+      </PageHead>
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
       {done && <Alert type="success" showIcon message={done} style={{ marginBottom: 12 }} data-testid="done" />}
       {/* 自己的详情页：说明为什么没有"禁用""改角色"（Amos 2026-12-11：谁都不能禁用自己；12-10：谁都不能改自己的角色）。

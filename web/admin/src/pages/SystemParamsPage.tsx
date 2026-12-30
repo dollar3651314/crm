@@ -6,6 +6,7 @@ import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { SettingsTabs, canParams } from './TemplatePage';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 设置 › 系统参数（crm-proto-gap#1 第 4 项，原型 settings 的 params 页；XT-03）。
@@ -165,10 +166,10 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
 
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.settings')}</h1>
         <p className="hint" style={{ margin: '4px 0 0' }}>{t('param.sub')}</p>
-      </div>
+      </PageHead>
       <SettingsTabs tab="params" />
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {error && !v && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => void load()}>{t('list.retry')}</Button>} />}

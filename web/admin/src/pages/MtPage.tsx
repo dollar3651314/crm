@@ -13,6 +13,7 @@ import { NoPermission, ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { refreshHome } from './homeTodos';
 import { notifyMtSyncChanged } from '../components/MtSyncBanner';
+import { PageHead, SubNav } from '../components/PageHead';
 
 /**
  * 后台 MT5 页面（第 2 批 B2-7；原型 v6 的 mt5 页"MT5 基础信息"，说明书 03、08、15、31）。一页多个标签，标签就是路由 /mt5/<标签>：
@@ -213,14 +214,14 @@ function Mt({ me, tab, tabs }: { me: Me | null; tab: string; tabs: string[] }) {
   const sync = useSyncState(mt01);
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>{t('menu.mt5')}</h1>
         {can(me, 'MT-02') && (
           <Button type="primary" onClick={() => void sync.start()} disabled={sync.running} loading={sync.running} data-testid="mt-sync">
             {sync.running ? t('mt.syncing') : t('mt.syncNow')}
           </Button>
         )}
-      </div>
+      </PageHead>
       <p className="hint">{t('mt.sub')}</p>
       {mt01 && <SyncBar s={sync} />}
       <MtTabs tab={tab} tabs={tabs} alerts={sync.overview ? sync.overview.openHigh + sync.overview.openMedium : undefined} mailLink={mt01 && can(me, 'XT-04')} />
@@ -241,20 +242,22 @@ function Mt({ me, tab, tabs }: { me: Me | null; tab: string; tabs: string[] }) {
 function MtTabs({ tab, tabs, alerts, mailLink }: { tab: string; tabs: string[]; alerts?: number; mailLink?: boolean }) {
   const { t } = useTranslation();
   return (
-    <div className="tabs mt-tabs" role="tablist" data-testid="mt-tabs">
-      {tabs.map((k) => (
-        <Link key={k || 'overview'} to={k ? `/mt5/${k}` : '/mt5'} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''}>
-          {t(`mt.tab.${k || 'overview'}`)}
-          {k === 'alerts' && alerts !== undefined && alerts > 0 && <span className="tab-n">{alerts}</span>}
-        </Link>
-      ))}
-      {/* 原型的"提醒邮箱"标签：设置页已经有，这里给一个入口（#46 偏离第 4 条） */}
-      {mailLink && (
-        <Link to="/settings/alert-recipients" role="tab" aria-selected={false} data-testid="mt-mail-link">
-          {t('mt.tab.mail')}
-        </Link>
-      )}
-    </div>
+    <SubNav>
+      <div className="tabs mt-tabs" role="tablist" data-testid="mt-tabs">
+        {tabs.map((k) => (
+          <Link key={k || 'overview'} to={k ? `/mt5/${k}` : '/mt5'} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''}>
+            {t(`mt.tab.${k || 'overview'}`)}
+            {k === 'alerts' && alerts !== undefined && alerts > 0 && <span className="tab-n">{alerts}</span>}
+          </Link>
+        ))}
+        {/* 原型的"提醒邮箱"标签：设置页已经有，这里给一个入口（#46 偏离第 4 条） */}
+        {mailLink && (
+          <Link to="/settings/alert-recipients" role="tab" aria-selected={false} data-testid="mt-mail-link">
+            {t('mt.tab.mail')}
+          </Link>
+        )}
+      </div>
+    </SubNav>
   );
 }
 

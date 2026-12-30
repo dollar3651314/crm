@@ -20,6 +20,7 @@ import { UPLOAD_ABORTED, UPLOAD_DROPPED, checkFile, mb, uploadKyc, type FileProb
 import { countryOptions } from '../lib/countries';
 import { useSession } from '../session';
 import { LoadError, Wrap } from './common';
+import { PageHead } from '../components/PageHead';
 
 interface Ping {
   serverDay?: string;
@@ -77,7 +78,7 @@ export function KycPage() {
   const offset = Number.isInteger(ping.serverOffsetHours) ? (ping.serverOffsetHours as number) : null;
   return (
     <div className="kyc-page">
-      <h1>{t('kyc.title')}</h1>
+      <PageHead><h1>{t('kyc.title')}</h1></PageHead>
       {s === 'pending' && <Pending view={view} offset={offset} />}
       {s === 'approved' && (
         <Alert type="success" showIcon message={t('kyc.approvedAt', { time: serverTimeText(view.decidedAtUtc, offset) })} data-testid="kyc-approved" />

@@ -8,6 +8,7 @@ import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { FundLedger } from './FundLedger';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
+import { PageHead, SubNav } from '../components/PageHead';
 
 /**
  * 后台「资金 › 划转记录」（B3-5；原型 v6 funds 页的划转列表）。看要 ZJ-01（B6-12 前是 KH-17，那是客户详情里的划转块）；
@@ -497,14 +498,16 @@ export function FundsPage() {
   const tab = shown.find((x) => x.key === asked && !x.to)?.key ?? shown.find((x) => !x.to)?.key;
   return (
     <>
-      <h1>{t('funds.title')}</h1>
-      <div className="tabs" role="tablist" data-testid="funds-tabs">
-        {shown.map((x) => (
-          <Link key={x.key} to={x.to ?? `/funds?tab=${x.key}`} role="tab" aria-selected={tab === x.key} className={tab === x.key ? 'on' : ''} data-testid={`funds-tab-${x.key}`}>
-            {t(`funds.tab.${x.key}`)}{x.to ? ' →' : ''}
-          </Link>
-        ))}
-      </div>
+      <PageHead><h1>{t('funds.title')}</h1></PageHead>
+      <SubNav>
+        <div className="tabs" role="tablist" data-testid="funds-tabs">
+          {shown.map((x) => (
+            <Link key={x.key} to={x.to ?? `/funds?tab=${x.key}`} role="tab" aria-selected={tab === x.key} className={tab === x.key ? 'on' : ''} data-testid={`funds-tab-${x.key}`}>
+              {t(`funds.tab.${x.key}`)}{x.to ? ' →' : ''}
+            </Link>
+          ))}
+        </div>
+      </SubNav>
       {tab === 'all' && <FundLedger />}
       {tab === 'deposit' && (
         <>

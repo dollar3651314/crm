@@ -1,3 +1,4 @@
+import { expectPinnedHeadShort } from '../support/layout';
 import { expect, test, type Page } from '../support/fixtures';
 
 // 审批中心（第 1 批 D2）在手机 390 和宽屏 1440、中文和英文下的实际排版：页面、样式、Nginx 是真的；"我是谁"和审批接口换成固定数据
@@ -125,6 +126,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await inside(page, '.apr-card', width, label('详情卡'));
       await inside(page, '.ph-row h1', width, label('详情页头'));
       await noPageScroll(page, label('详情'));
+      if (width === 390) console.log(`页头高 ${label('审批详情')}：${await expectPinnedHeadShort(page, label('审批详情页头贴顶'))}`); // crm-sticky-tabs#2 🟡4
       await ctx.close();
     });
   }

@@ -6,6 +6,7 @@ import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitS
 import { can, useMe } from '../auth/me';
 import { at } from './CustomerPage';
 import { ReasonModal } from './StaffPage';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 后台「风控 › 客户限制」（B4-2）。本批只做限制出金：
@@ -142,7 +143,7 @@ export function RiskPage() {
 
   return (
     <>
-      <h1>{t('risk.title')}</h1>
+      <PageHead><h1>{t('risk.title')}</h1></PageHead>
       <p className="muted">{t('risk.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>

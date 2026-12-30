@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, Badge, Button, Tag } from 'antd';
 import { BellOutlined, LogoutOutlined, MailOutlined, MenuOutlined } from '@ant-design/icons';
@@ -17,6 +17,7 @@ import { useApprovalBadge } from '../pages/HomePage';
 import { TodoProvider, useTodoLoader } from '../pages/homeTodos';
 import { useNoticeBadge } from '../pages/NoticePage';
 import { clearListState } from '../listState';
+import { useTopBarHeight } from './PageHead';
 
 
 /**
@@ -41,6 +42,9 @@ export function AppLayout() {
   const approvalsN = useApprovalBadge();
   const todos = useTodoLoader(!!me, true);
   const todoN = todos.data?.items.length;
+  // 页头、二级菜单贴在顶栏下方（crm-sticky-tabs#1）：顶栏实际高度写进 --top-h
+  const topRef = useRef<HTMLElement>(null);
+  useTopBarHeight(topRef);
   const logout = async () => {
     beginSignOut(); // 先于退出请求：之前发出、之后回 401 的请求不再把人带去"过期"的登录页（crm-portal-logout-race#1）
     try {
@@ -101,7 +105,7 @@ export function AppLayout() {
         )}
       </nav>
       <div style={{ minWidth: 0 }}>
-        <header className="topbar">
+        <header className="topbar" ref={topRef}>
           <Button className="menu-btn" size="small" icon={<MenuOutlined />} aria-label={t('shell.openMenu')} onClick={() => setOpen(!open)} />
           <div className="crumb">{current ? t(`menu.${current.key}`) : onNotices ? t('notices.title') : onSimMail ? t('simMail.menu') : ''}</div>
           <ServerTimeTag />

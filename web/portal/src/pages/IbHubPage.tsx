@@ -2,6 +2,7 @@ import { Alert, Button } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useSession } from '../session';
+import { PageHead } from '../components/PageHead';
 
 /** IB 入口页里的几项（照原型 外部门户.html 宽屏导航的 IB 组，只放已经做了的页；IB 业绩、下级 IB、提佣单独的页还没有，不放） */
 export const IB_ENTRIES = [
@@ -26,7 +27,7 @@ export function IbHubPage() {
   if (state.me.isIb !== true) {
     return (
       <div className="ib-hub">
-        <h1>{t('ibHub.title')}</h1>
+        <PageHead><h1>{t('ibHub.title')}</h1></PageHead>
         <Alert type="info" showIcon message={t('ibPortal.notIb')} data-testid="ib-hub-not-ib"
           action={<Link to="/"><Button size="small">{t('ibHub.backHome')}</Button></Link>} />
       </div>
@@ -34,7 +35,7 @@ export function IbHubPage() {
   }
   return (
     <div className="ib-hub">
-      <h1>{t('ibHub.title')}</h1>
+      <PageHead><h1>{t('ibHub.title')}</h1></PageHead>
       <div className="money-grid">
         {IB_ENTRIES.map((e) => (
           <Link key={e.key} to={e.to} className="money-entry" data-testid={`ib-hub-${e.key}`}>
