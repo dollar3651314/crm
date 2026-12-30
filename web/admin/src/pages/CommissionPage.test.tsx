@@ -421,3 +421,23 @@ test('一进页面的请求比按成交号查的回来得晚：只认最后一�
   expect(rows).toHaveLength(3);
   expect(screen.queryByText('C000008 · IB8')).toBeNull();
 });
+
+// #268 CI e2e：未配返佣标签 1440 宽"层""手数"被挤窄——时间只到秒、这个标签里不重复打"未配返佣"
+test('成交时刻只到秒（后端带毫秒）；"未配返佣"标签页状态列不重复打"未配返佣"，"佣金明细"标签页照打', async () => {
+  const U = '/api/admin/commission/items?size=20&span=30d';
+  const items = [row(3, 1, '0.00', { reason: 'UNCONFIGURED', timeUtc: '2027-01-05T09:56:07.486' })];
+  const pg = () => json({ items, total: 1, size: 20, next: null, stats: { items: 1, deals: 1, amount: '0.00' } });
+  loggedIn({ [`${U}&unconfigured=true`]: pg, [U]: pg }, ME);
+  const first = renderAt('/commission?tab=norule');
+  expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+  let table = screen.getByRole('table');
+  expect(within(table).getByText('2027-01-05 09:56:07')).toBeInTheDocument();
+  expect(within(table).queryByText(/\.486/)).toBeNull();
+  expect(within(table).getByText('待结算')).toBeInTheDocument();
+  expect(within(table).queryByText('未配返佣')).toBeNull();
+  first.unmount();
+  renderAt('/commission');
+  expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+  table = screen.getByRole('table');
+  expect(within(table).getByText('未配返佣')).toBeInTheDocument();
+});

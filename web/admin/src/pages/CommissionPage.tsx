@@ -162,23 +162,26 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
   const cols = [
     { title: t('comm.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
       <span>
-        {r.timeUtc.replace('T', ' ')}
+        {/* 只到秒：后端带毫秒（.486），列宽吃紧时把层、手数挤窄（#268 CI e2e） */}
+        {r.timeUtc.replace('T', ' ').slice(0, 19)}
         {r.dstGmt && r.dstServerTime && <Tag style={{ marginLeft: 4 }}>{t('comm.dstGmt', { time: r.dstServerTime.replace('T', ' '), gmt: r.dstGmt })}</Tag>}
       </span>
     ) },
     { title: t('comm.deal'), dataIndex: 'deal', key: 'deal', className: 'dl-nowrap' },
     { title: t('comm.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
     { title: t('comm.ib'), key: 'ib', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },
-    { title: t('comm.layer'), dataIndex: 'layer', key: 'layer', className: 'num dl-nowrap' },
+    // 层、手数内容短，列多时被挤到 30～47px（#268 CI e2e 1440 宽）：格子里包一层最小宽的块撑住；产品 / 产品组表头不折
+    { title: <span className="comm-min">{t('comm.layer')}</span>, dataIndex: 'layer', key: 'layer', className: 'num dl-nowrap', render: (v: number) => <span className="comm-min">{v}</span> },
     { title: t('comm.group'), dataIndex: 'group', key: 'group' },
-    { title: t('comm.symbol'), key: 'symbol', render: (_: unknown, r: Row) => r.symbol || r.symbolGroup || '—' },
-    { title: t('comm.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap' },
+    { title: t('comm.symbol'), key: 'symbol', className: 'dl-nowrap', render: (_: unknown, r: Row) => r.symbol || r.symbolGroup || '—' },
+    { title: <span className="comm-min">{t('comm.lots')}</span>, dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap', render: (v: string) => <span className="comm-min">{v}</span> },
     { title: t('comm.rate'), key: 'rate', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.rate) },
     { title: t('comm.amount'), key: 'amount', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.amount) },
     { title: t('comm.status'), key: 'status', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
       <Space size={4}>
         <Tag>{t(`comm.statuses.${r.status}`, { defaultValue: r.status })}</Tag>
-        {r.reason === 'UNCONFIGURED' && <Tag color="orange">{t('comm.unconfigured')}</Tag>}
+        {/* 「未配返佣」标签里每行都是，不再重复打（标题、说明已经写了），省出列宽 */}
+        {r.reason === 'UNCONFIGURED' && !noRule && <Tag color="orange">{t('comm.unconfigured')}</Tag>}
       </Space>
     ) },
     { title: t('comm.serverDay'), dataIndex: 'serverDay', key: 'serverDay', className: 'dl-nowrap' },
