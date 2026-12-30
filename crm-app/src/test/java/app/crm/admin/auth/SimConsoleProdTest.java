@@ -63,7 +63,8 @@ class SimConsoleProdTest {
       SimConsoleController c = new SimConsoleController(client, targets, audit, e);
       assertThat(c.enabled()).isFalse();
       List<Consumer<MockHttpServletRequest>> calls = List.of(r -> c.status(r), r -> c.deposit(deposit, r), r -> c.replay(Map.of("eventId", "evt_abc"), r),
-          r -> c.pause(Map.of("paused", true), r), r -> c.trade(trade, r), r -> c.dealLots(Map.of("deal", "5", "lots", "0.2"), r));
+          r -> c.pause(Map.of("paused", true), r), r -> c.trade(trade, r), r -> c.dealLots(Map.of("deal", "5", "lots", "0.2"), r),
+          r -> c.deal("5", r));
       for (Consumer<MockHttpServletRequest> call : calls) {
         assertThatThrownBy(() -> call.accept(saRequest())).isInstanceOfSatisfying(BizException.class, ex -> {
           assertThat(ex.status()).isEqualTo(404);

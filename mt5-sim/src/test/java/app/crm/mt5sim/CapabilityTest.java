@@ -163,6 +163,12 @@ class CapabilityTest {
     var again = c.api("/api/deal/get_page", "login", l, "from", 0, "to", 5000).path("answer");
     assertThat(again.size()).isEqualTo(3);
     assertThat(again.get(1).path("Volume").asLong()).isEqualTo(5000);
+    // crm-sim-console#2：按成交号只读查一笔（后台测试环境页"查看某笔成交"）；删了的、没有的 → 13 Not found
+    var one = c.simGet("/sim/deals/900002");
+    assertThat(one.path("answer").path("Deal").asLong()).isEqualTo(900002);
+    assertThat(one.path("answer").path("Volume").asLong()).isEqualTo(5000);
+    assertThat(one.path("answer").path("Login").asLong()).isEqualTo(l);
+    assertThat(c.simGet("/sim/deals/900003").path("retcode").asString()).isEqualTo(Mt5Error.NOT_FOUND);
     assertThat(longs(again, "Deal")).doesNotContain(900003L);
     var events = c.simGet("/sim/events?after=0").path("answer");
     Set<String> types = new HashSet<>();

@@ -1,6 +1,6 @@
 import { expect, test } from '../support/fixtures';
 import { sql, wipeSimState } from '../support/backend';
-import { crm, crmStatus, crmStatusCi, customer, q } from './demo-support';
+import { adminLogin, crm, crmStatus, crmStatusCi, customer, q } from './demo-support';
 
 // mt5-sim 数据卷丢了以后补回来（crm-demo-env-review#4 🔴1，也补上 🟡2 说的"sim-restore 真机路径没有 e2e"）：
 // 测试服 2026-12-29 08:46 丢过一次数据，模拟器从成交号 1 重新数；只补账号不接成交号的话，新成交会重用 crm deal_copy 里已有的号，
@@ -13,7 +13,7 @@ import { crm, crmStatus, crmStatusCi, customer, q } from './demo-support';
 
 const LOT_RATE = 5; // 演示返佣方案一级 IB 每手 5.00（mt5-sim DemoSeeder.ibApply）
 
-test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade 成交号不撞 → 上级 IB 出佣金', async () => {
+test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade 成交号不撞 → 上级 IB 出佣金', async ({ browser }) => {
   test.setTimeout(600_000);
   const anan = customer('anan');
   const accountsInCrm = Number(sql('SELECT COUNT(*) FROM mt_account;'));
@@ -21,7 +21,8 @@ test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade �
   expect(floor, '前面几步造过成交、crm 拉进了 deal_copy').toBeGreaterThan(4);
   const addressesInCrm = Number(sql('SELECT COUNT(*) FROM deposit_address;'));
   expect(addressesInCrm, '前面灌数时演示客户都在 TRC20 取过地址').toBeGreaterThan(1);
-  // 禁用一位有入金地址、和 IB 关系无关的演示客户（不是 anan、不是谁的上级、自己也没有上级），核对禁用客户也补登记；测完改回来
+  // 禁用一位有入金地址、和 IB 关系无关的演示客户（不是 anan、不是谁的上级、自己也没有上级），核对禁用客户也补登记、也能入金；测完解禁。
+  // 禁用、解禁走后台接口（客户详情的"禁用 / 解禁"，KH-12，和后台点按钮同一条路：记审计、踢掉客户的会话），不直接改库（crm-sim-restore-topup-review#1 🟡5）
   const off = sql(
     `SELECT c.customer_no FROM customer c WHERE c.status = 'ACTIVE' AND c.customer_no <> ${q(anan.customerNo)} AND c.parent_ib_id IS NULL` +
       ' AND EXISTS (SELECT 1 FROM deposit_address d WHERE d.customer_id = c.id) AND NOT EXISTS (SELECT 1 FROM customer x WHERE x.parent_ib_id = c.id)' +
@@ -31,7 +32,13 @@ test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade �
   const offAddr = sql(`SELECT d.address FROM deposit_address d JOIN customer c ON c.id = d.customer_id WHERE c.customer_no = ${q(off)} AND d.chain = 'TRC20';`);
   expect(offAddr).toMatch(/^T[1-9A-HJ-NP-Za-km-z]{33}$/);
 
-  sql(`UPDATE customer SET status = 'DISABLED' WHERE customer_no = ${q(off)};`);
+  const offId = Number(sql(`SELECT id FROM customer WHERE customer_no = ${q(off)};`));
+  const admin = await browser.newPage();
+  await adminLogin(admin);
+  const disabled = await admin.request.post(`/api/admin/customers/${offId}/disable`, { data: { reason: 'e2e：核对禁用客户也补 TopUP 登记、也能入金' } });
+  expect(disabled.status(), await disabled.text()).toBe(200);
+  expect(sql(`SELECT status FROM customer WHERE id = ${offId};`)).toBe('DISABLED');
+  let enableResult = '';
   try {
     // ① 卷丢了：模拟器从空的开始
     wipeSimState();
@@ -71,9 +78,27 @@ test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade �
     expect(sql(`SELECT CONCAT(f.amount, ' ', c.customer_no) FROM fund_tx f JOIN customer c ON c.id = f.customer_id WHERE f.provider = 'TOPUP' AND f.provider_event_id = ${q(evt ?? '')};`))
       .toBe(`10.00 ${anan.customerNo}`);
     expect(Number(anansDeposits()), '只多一张入金单').toBe(Number(depositsBefore) + 1);
+    // 禁用的客户补登记以后也能入金（crm-sim-restore-topup-review#1 🟡4）：crm 收下、入金单记在这位客户名下；禁用客户不发站内信（TZ-7）
+    expect(sql(`SELECT status FROM customer WHERE id = ${offId};`), '入金时还是禁用的').toBe('DISABLED');
+    const offNotices = () => sql(`SELECT COUNT(*) FROM customer_notice WHERE customer_id = ${offId};`);
+    const offNoticesBefore = offNotices();
+    const offPaid = crm('topup-sim', 'deposit', off, '12');
+    expect(offPaid).toContain('✓ 已发到账回调，crm-app 收下了');
+    const offEvt = offPaid.match(/事件号 (evt_[A-Za-z0-9]+)/)?.[1];
+    expect(offEvt, offPaid).toBeTruthy();
+    expect(sql(`SELECT CONCAT(f.amount, ' ', f.customer_id) FROM fund_tx f WHERE f.provider = 'TOPUP' AND f.provider_event_id = ${q(offEvt ?? '')};`)).toBe(`12.00 ${offId}`);
+    expect(offNotices(), '禁用客户不发站内信').toBe(offNoticesBefore);
   } finally {
-    sql(`UPDATE customer SET status = 'ACTIVE' WHERE customer_no = ${q(off)};`);
+    // 解禁的结果先记下、出了 finally 再断言：不盖住上面的原始错误；后台页面无论如何都关掉（crm-sim-restore-topup-review#2 🟡3）
+    try {
+      const res = await admin.request.post(`/api/admin/customers/${offId}/enable`, { data: { reason: 'e2e：测完解禁' } });
+      enableResult = `${res.status()} ${await res.text()}`;
+    } finally {
+      await admin.close();
+    }
   }
+  expect(enableResult, '测完解禁').toMatch(/^200 /);
+  expect(sql(`SELECT status FROM customer WHERE id = ${offId};`), '解禁后回到已认证').toBe('ACTIVE');
   // crm-sim-restore-escape#1：补回去的组名和 crm 库里的一字不差。演示组名带反斜杠（real\standard，mt5-sim application.yml），
   // 工具以前用 mysql -B 读、没带 -r，发过去的是 real\\standard，模拟器把它当新组建了、照样补上，上面按登录号核"齐的"抓不到
   const rows = sql('SELECT login FROM mt_account ORDER BY login;').split('\n').filter(Boolean);
