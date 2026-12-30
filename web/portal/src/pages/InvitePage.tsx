@@ -3,6 +3,7 @@ import { Alert, Button, Input, QRCode, Skeleton, Space, Table, Tag, message } fr
 import { useTranslation } from 'react-i18next';
 import { ApiError, api } from '../api';
 import { LoadError } from './common';
+import { PageHead } from '../components/PageHead';
 
 /** GET /api/portal/ib/invites 一行（被邀请人打码；状态只有三种，不给驳回原因，AC-07-63） */
 interface InviteRow {
@@ -113,7 +114,7 @@ export function InvitePage() {
 
   return (
     <>
-      <h1>{t('invite.title')}</h1>
+      <PageHead><h1>{t('invite.title')}</h1></PageHead>
       <div className="link-cards">
         {promo && <LinkCard id="promo" title={t('invite.promoTitle')} url={promoUrl(promo)} code={promo} note={t('invite.promoNote')} />}
         <LinkCard id="invite" title={t('invite.inviteTitle')} url={inviteUrl(code)} note={t('invite.note')} />

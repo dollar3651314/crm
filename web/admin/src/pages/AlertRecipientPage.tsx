@@ -8,6 +8,7 @@ import { Bidi } from '../safeText';
 import { NoPermission } from './StaffPage';
 import { SettingsTabs } from './TemplatePage';
 import { ALERTS_CHANGED_EVENT } from './homeTodos';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 设置 › 提醒邮箱（原型 v6 settings 页的 mail 标签 recipEditor；需求 08 的 R-08-12、AC-08-56，32 的 E-32；第 1 批 D4-c）。要 XT-04（★）。
@@ -197,10 +198,10 @@ function AlertRecipients() {
 
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.settings')}</h1>
         <p className="hint" style={{ margin: '4px 0 0' }}>{t('alert.sub')}</p>
-      </div>
+      </PageHead>
       <SettingsTabs tab="mail" />
       {done && <Alert type="success" showIcon message={done} style={{ marginBottom: 12 }} data-testid="alert-done" closable onClose={() => setDone('')} />}
       {error && !v && (

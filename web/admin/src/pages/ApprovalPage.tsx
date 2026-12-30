@@ -16,6 +16,7 @@ import { RebateReviewBlock } from './PlansPage';
 import { IbApplyReviewBlock } from './IbApplyPage';
 import { IbMoveReviewBlock } from './IbTreePage';
 import { CommissionReviewBlock, type CwdReview } from './CommissionReview';
+import { PageHead, SubNav } from '../components/PageHead';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
 export const APPROVAL_VIEW_PERM = 'SP-01';
@@ -314,7 +315,7 @@ export function ApprovalListPage() {
   };
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>{t('menu.approvals')}</h1>
         {/* 手机上做成文字按钮，不和标题抢（产品审查 🟢2） */}
         {data?.canCreateTest && (
@@ -322,16 +323,18 @@ export function ApprovalListPage() {
             {t('apr.createTest')}
           </Button>
         )}
-      </div>
+      </PageHead>
       <p className="hint">{t('apr.sub', { minutes: data?.claimMinutes ?? 30 })}</p>
-      <div className="tabs" role="tablist">
-        {(['mine', 'all'] as const).map((k) => (
-          <a key={k} href={k === 'all' ? '?tab=all' : '?'} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={(e) => { e.preventDefault(); setTab(k); }}>
-            {t(`apr.tab.${k}`)}
-            {k === 'mine' && mineN !== undefined && <span className="tab-n" data-testid="tab-n-mine">{mineN}</span>}
-          </a>
-        ))}
-      </div>
+      <SubNav>
+        <div className="tabs" role="tablist">
+          {(['mine', 'all'] as const).map((k) => (
+            <a key={k} href={k === 'all' ? '?tab=all' : '?'} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={(e) => { e.preventDefault(); setTab(k); }}>
+              {t(`apr.tab.${k}`)}
+              {k === 'mine' && mineN !== undefined && <span className="tab-n" data-testid="tab-n-mine">{mineN}</span>}
+            </a>
+          ))}
+        </div>
+      </SubNav>
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} data-testid="error" />}
       {done && (
         <Alert
@@ -728,7 +731,7 @@ export function ApprovalDetailPage() {
   const open = d && !FINISHED.includes(d.status);
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>
           <Link to="/approvals">{t('menu.approvals')}</Link> / {d ? `${d.no} · ${typeName(d, i.language)}` : ''}
         </h1>
@@ -737,7 +740,7 @@ export function ApprovalDetailPage() {
             {t('apr.withdraw')}
           </Button>
         )}
-      </div>
+      </PageHead>
       <p className="hint">{t('apr.detailSub', { minutes: d?.claimMinutes ?? 30 })}</p>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} data-testid="error" />}
       {done && <Alert type="success" showIcon message={done} style={{ marginBottom: 12 }} data-testid="done" />}

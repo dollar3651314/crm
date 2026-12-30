@@ -6,6 +6,7 @@ import { useAccounts, type Account } from '../accounts';
 import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
 import { LoadError } from './common';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 门户 › 资金 · 划转（B3-5 钱包↔MT5；B3-6 账号互转）。
@@ -103,7 +104,7 @@ export function TransferPage() {
   if (!approved) {
     return (
       <div className="deposit">
-        <h1>{t('tr.title')}</h1>
+        <PageHead><h1>{t('tr.title')}</h1></PageHead>
         <Alert type="warning" showIcon data-testid="tr-need-kyc" message={t('tr.kycTitle')} description={t('tr.kycHint')} />
       </div>
     );
@@ -142,7 +143,7 @@ export function TransferPage() {
 
   return (
     <div className="deposit">
-      <h1>{t('tr.title')}</h1>
+      <PageHead><h1>{t('tr.title')}</h1></PageHead>
       <p className="hint">{t('tr.sub')}</p>
       {accounts.view.paused && <Alert type="warning" showIcon message={t('tr.paused')} description={t('tr.pausedHint')} data-testid="tr-paused" />}
       <Card>

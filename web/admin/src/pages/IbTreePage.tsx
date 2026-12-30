@@ -7,6 +7,7 @@ import { RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, useSpanS
 import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { QuotaTable, rowCheck, type IbView, type RowView } from './IbApplyPage';
+import { PageHead, subNavTabBar } from '../components/PageHead';
 
 /**
  * IB 列表、IB 详情下钻、换上级（第 5 批 B5-7；说明书 10 ⑩-1～⑩-2b，R-10-01～R-10-10a）：
@@ -552,14 +553,14 @@ function IbDetail({ no }: { no: string }) {
   }, [no, t, key]);
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1 data-testid="ib-breadcrumb">
           <Link to="/ibtree">{t('menu.ibtree')}</Link>
           {(d?.breadcrumb ?? []).map((c) => (
             <span key={c.ibNo}> / {c.ibNo === no ? `${c.name || ''} ${c.ibNo}` : <Link to={`/ibtree/${encodeURIComponent(c.ibNo)}`}>{`${c.name || ''} ${c.ibNo}`}</Link>}</span>
           ))}
         </h1>
-      </div>
+      </PageHead>
       {error && <Alert type="error" showIcon message={error} />}
       {done && <Alert type="success" showIcon message={t('ibtree.submitted', { no: done })} style={{ marginBottom: 8 }} />}
       {d && (
@@ -587,7 +588,7 @@ function IbDetail({ no }: { no: string }) {
               setKey((k) => k + 1);
             }} />
           )}
-          <Tabs style={{ marginTop: 12 }} items={[
+          <Tabs style={{ marginTop: 12 }} renderTabBar={subNavTabBar} items={[
             { key: 'sub', label: t('ibtree.subTab', { n: d.subIbs }), children: <SubIbs key={`s-${no}-${key}`} no={no} /> },
             { key: 'cust', label: t('ibtree.custTab', { n: d.customers }), children: <Customers key={`c-${no}-${key}`} no={no} /> },
           ]} />
@@ -609,11 +610,11 @@ export function IbTreePage() {
   const tab = sp.get('tab') === 'orders' ? 'orders' : 'list';
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('menu.ibtree')}</h1>
         <p className="muted">{t('ibtree.sub')}</p>
-      </div>
-      <Tabs activeKey={tab} onChange={(k) => setSp(k === 'orders' ? { tab: 'orders' } : {})} items={[
+      </PageHead>
+      <Tabs renderTabBar={subNavTabBar} activeKey={tab} onChange={(k) => setSp(k === 'orders' ? { tab: 'orders' } : {})} items={[
         { key: 'list', label: t('ibtree.listTab'), children: tab === 'list' ? <IbList /> : null },
         { key: 'orders', label: t('ibtree.ordersTab'), children: tab === 'orders' ? <OrderList /> : null },
       ]} />

@@ -11,6 +11,7 @@ import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { useListState } from '../listState';
 import { OBJECT_TYPE_KEYS, actionLabel, actionOptions, categoryLabel, changes, extras, objectLabel, objectTypeLabel, systemSuffix, type Shown } from './auditText';
+import { PageHead } from '../components/PageHead';
 
 export interface AuditRow {
   id: number;
@@ -254,9 +255,9 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
   ];
   return (
     <>
-      <div className="ph">
+      <PageHead className="ph">
         <h1>{t('audit.title')}</h1>
-      </div>
+      </PageHead>
       <p className="hint">{t('audit.sub')}</p>
       <DataList<AuditRow, Stats, Filters>
         id="audit"

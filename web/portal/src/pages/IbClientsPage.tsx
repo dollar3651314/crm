@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ApiError, api } from '../api';
 import { LoadError } from './common';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, type SpanValue } from './listSpan';
+import { PageHead } from '../components/PageHead';
 
 /** GET /api/portal/ib/customers 一行（客户只给打码；没有手机、证件、金额、客户号；账号类型给我方的类型名，不给组名） */
 export interface IbClientRow {
@@ -81,7 +82,7 @@ export function IbClientsPage() {
   ];
   return (
     <>
-      <h1>{t('ibPortal.clientsTitle')}</h1>
+      <PageHead><h1>{t('ibPortal.clientsTitle')}</h1></PageHead>
       <p className="muted">{t('ibPortal.clientsSub')}</p>
       <Space wrap style={{ marginBottom: 8 }}>
         <SpanFilter value={span} fallback="all" allLabel={t('list.spanAllAny')} onChange={setSpan} />

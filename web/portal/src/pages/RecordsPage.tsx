@@ -5,6 +5,7 @@ import { ApiError, errorText } from '../api';
 import { FUND_KINDS, FUND_STATES, type FundRecord, type FundRecordsPage, atSecond, loadFundRecords, signedMoney } from '../fundRecords';
 import { LoadError } from './common';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, type SpanValue } from './listSpan';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 门户 › 资金记录（L16，原型"资金记录"页；crm-funds-list#1，AC-35-09）：本人的入金、出金、划转、人工调整，按时间新 → 旧。
@@ -84,7 +85,7 @@ export function RecordsPage() {
 
   return (
     <div className="records">
-      <h1>{t('rec.title')}</h1>
+      <PageHead><h1>{t('rec.title')}</h1></PageHead>
       <p className="hint">{t('rec.sub')}</p>
       <Space wrap className="rec-filters">
         <Select aria-label={t('rec.kind')} allowClear placeholder={t('rec.allKinds')} value={kind} onChange={setKind} style={{ width: 140 }} data-testid="rec-kind"

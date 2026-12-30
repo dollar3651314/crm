@@ -11,6 +11,7 @@ import { useSession, type Me } from '../session';
 import { useThemeMode, type ThemeChoice } from '../themeMode';
 import { ChangePassword } from './ChangePassword';
 import { Wrap } from './common';
+import { PageHead } from '../components/PageHead';
 
 /** 客户经理：已分配显示销售姓名和工作邮箱；待分配"正在为你安排客户经理"（方案 3.5、Amos 12-08） */
 export function ManagerLine({ me }: { me: Me }) {
@@ -58,7 +59,7 @@ export function MePage() {
 
   return (
     <div className="me">
-      <h1>{t('me.title')}</h1>
+      <PageHead><h1>{t('me.title')}</h1></PageHead>
       <Descriptions column={1} bordered size="small" className="me-info">
         <Descriptions.Item label={t('me.customerNo')}>
           <span className="cust-no" data-testid="customer-no">

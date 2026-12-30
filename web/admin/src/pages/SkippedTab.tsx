@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, Input, Modal, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 「佣金与日结 › 跳过」（第 5 批 B5-5，FY-05 看、FY-07 重新计算；接口写死 GET /api/admin/commission/skipped-deals、
@@ -116,7 +117,7 @@ export function SkippedTab() {
 
   return (
     <>
-      <h1>{t('skip.title')}</h1>
+      <PageHead><h1>{t('skip.title')}</h1></PageHead>
       <p className="muted">{t('skip.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       {done && <Alert type="success" showIcon message={done} closable onClose={() => setDone('')} />}

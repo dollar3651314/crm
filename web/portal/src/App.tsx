@@ -1,6 +1,6 @@
 // 外部门户：外壳（顶栏：经纪商品牌、导航、服务器时区标记、语言切换）+ 路由（第 2 批 F1）。客户看到的是经纪商品牌（names.portalBrand），
 // 不显示内部叫法"外部门户"（PR #6 产品 🟡4）。名字只在 web/names.json 写一次。
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Button, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -30,6 +30,7 @@ import { MoneyPage } from './pages/MoneyPage';
 import { RecordsPage } from './pages/RecordsPage';
 import { MessagesPage } from './pages/MessagesPage';
 import { LoadError } from './pages/common';
+import { useTopBarHeight } from './components/PageHead';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
 const TAB_ICONS: Record<string, ReactNode> = {
@@ -154,6 +155,9 @@ function Shell({ children }: { children: ReactNode }) {
   const isIb = state.kind === 'in' && state.me.isIb === true;
   const navItems = NAV_ITEMS.filter((n) => (!n.ibOnly || isIb) && (!n.notIbOnly || !isIb));
   const unread = useUnread().count;
+  // 页头贴在顶栏下方（crm-sticky-tabs#1）：顶栏实际高度写进 --top-h
+  const topRef = useRef<HTMLElement>(null);
+  useTopBarHeight(topRef);
   const switchLang = () => {
     const next = zh ? 'en' : 'zh-CN';
     setLanguage(next);
@@ -162,7 +166,7 @@ function Shell({ children }: { children: ReactNode }) {
   };
   return (
     <>
-      <header className="ptop">
+      <header className="ptop" ref={topRef}>
         <Link to="/" className="brand">
           <span className="lg">LOGO</span>
           <span className="brand-name">{names.portalBrand}</span>

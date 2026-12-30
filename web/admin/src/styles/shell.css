@@ -16,7 +16,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .topbar .menu-btn{display:none}
 .bell{position:relative;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;color:var(--muted);text-decoration:none}
 .bell:hover{background:var(--s2);color:var(--text)}
-.main{padding:24px 28px 48px;max-width:1320px}
+.main{--main-px:28px;padding:24px var(--main-px) 48px;max-width:1320px}
 .ph{margin-bottom:16px}
 .ph h1{font-family:var(--display);font-size:22px;margin:0}
 /* 手机：菜单收起，顶栏按钮打开 */
@@ -31,7 +31,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
   .app.side-open .side{transform:none;box-shadow:var(--shadow-pop)}
   .topbar .menu-btn{display:inline-flex}
   .topbar{padding:8px 12px}
-  .main{padding:16px 12px 40px}
+  .main{--main-px:12px;padding:16px var(--main-px) 40px}
 }
 /* 登录页（原型 v6 ⑭-3）：居中一张卡片，最宽 420 */
 .login-wrap{min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:12vh 16px 32px}
@@ -416,3 +416,18 @@ td .row-actions{margin-top:0}
   .param-row > .ant-btn,.param-row > a.ant-btn{grid-column:2;grid-row:1;justify-self:end}
   .param-meta{flex-direction:row;flex-wrap:wrap;gap:6px 10px}
 }
+
+/* 页头、二级菜单贴在顶栏下方（crm-sticky-tabs#1，Amos 2026-12-30；组件 components/PageHead.tsx，机器检查 scripts/check-page-head.mjs）。
+   --top-h 是顶栏实际高度（AppLayout 量的，手机上顶栏换行会变高）。背景色 + 分隔线：内容滚到下面不透出来；左右伸到 .main 的内边距，整条盖住。
+   页面有二级菜单时只固定二级菜单，页头跟着内容滚走（两样都固定手机上占屏太多）。页面里的提示条（同步作废、恢复数据等）不固定，跟着内容滚走。 */
+:root{--top-h:56px}
+.page-head,.sub-nav{position:sticky;top:var(--top-h);z-index:10;background:var(--bg);margin-left:calc(-1 * var(--main-px,0px));margin-right:calc(-1 * var(--main-px,0px));padding-left:var(--main-px,0px);padding-right:var(--main-px,0px)}
+.page-head{padding-top:8px;padding-bottom:8px;margin-top:-8px;border-bottom:1px solid var(--hair)}
+.main:has(.sub-nav) .page-head{position:static;border-bottom:0}
+.sub-nav{margin-bottom:12px;border-bottom:1px solid var(--hair);overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+.sub-nav-anchor{height:0}
+.sub-nav .tabs{margin-bottom:0;border-bottom:0;flex-wrap:nowrap}
+.sub-nav > .ant-segmented{margin:8px 0}
+.sub-nav .ant-segmented-group{flex-wrap:nowrap}
+.sub-nav .ant-tabs-nav{margin:0 !important}
+.sub-nav .ant-tabs-nav::before{display:none}

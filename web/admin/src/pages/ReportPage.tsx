@@ -5,6 +5,7 @@ import { spanParams } from '../components/ListFilters';
 import type { Page } from './listPaging';
 import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
+import { PageHead } from '../components/PageHead';
 
 interface ReportRow {
   serverDay: string;
@@ -80,7 +81,7 @@ function ReportList() {
 
   return (
     <>
-      <h1>{t('report.title')}</h1>
+      <PageHead><h1>{t('report.title')}</h1></PageHead>
       <p className="hint" data-testid="report-asof">{t('report.sub', { asOf: asOf || '--:--:--' })}</p>
       <DataList<ReportRow, Stats, Filters>
         id="report"

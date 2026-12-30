@@ -8,6 +8,7 @@ import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
 import { Kpis, StaffTabs } from '../components/ListBits';
 import { NoPermission, ReasonModal } from './StaffPage';
+import { PageHead } from '../components/PageHead';
 
 /** 角色列表的一行（GET /api/admin/roles） */
 export interface RoleRow {
@@ -69,12 +70,12 @@ export function RoleListPage() {
   const list = rows ?? [];
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>{t('menu.staff')}</h1>
         <Button type="primary" onClick={() => navigate('/staff/roles/new')}>
           {t('role.create')}
         </Button>
-      </div>
+      </PageHead>
       <StaffTabs tab="roles" staffN={staffN} roleN={rows?.length} />
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
@@ -249,7 +250,7 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
   const title = isNew ? t('role.create') : copy ? t('role.copyTitle') : (src?.name ?? '');
   return (
     <>
-      <div className="ph ph-row">
+      <PageHead className="ph ph-row">
         <h1>
           <Link to="/staff/roles">{t('staff.tabRoles')}</Link> / {title}
         </h1>
@@ -258,7 +259,7 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
             {src.status === 'ACTIVE' ? t('role.disable') : t('role.enable')}
           </Button>
         )}
-      </div>
+      </PageHead>
       {done && <Alert type="success" showIcon message={done} style={{ marginBottom: 12 }} data-testid="done" />}
       {lock && <Alert type="info" showIcon message={t('role.saLocked')} style={{ marginBottom: 12 }} />}
       {copy && src && <Alert type="info" showIcon message={t('role.copyHint', { name: src.name })} style={{ marginBottom: 12 }} />}

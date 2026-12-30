@@ -5,6 +5,7 @@ import { api } from '../api';
 import { atSecond } from '../fundRecords';
 import { type Notice, useUnread } from '../notices';
 import { LoadError, Wrap } from './common';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 门户「消息」（原型 外部门户 messages；说明书 32 TZ-1、TZ-8；crm-proto-gap#1 第 2 项）：自己的站内信，最新在前（最多 200 条）。
@@ -40,7 +41,7 @@ export function MessagesPage() {
   if (error) return <LoadError error={error} onRetry={load} />;
   return (
     <div className="messages">
-      <h1>{t('msg.title')}</h1>
+      <PageHead><h1>{t('msg.title')}</h1></PageHead>
       {items === null ? (
         <Skeleton active />
       ) : items.length === 0 ? (

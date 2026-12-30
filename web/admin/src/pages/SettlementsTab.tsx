@@ -5,6 +5,7 @@ import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { money } from './CommissionPage';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
+import { PageHead } from '../components/PageHead';
 
 /**
  * 后台「佣金与日结 › 日结单」（第 5 批 B5-3，FY-05；接口写死 GET /api/admin/commission/settlements）。
@@ -126,7 +127,7 @@ export function SettlementsTab() {
 
   return (
     <>
-      <h1>{t('settle.title')}</h1>
+      <PageHead><h1>{t('settle.title')}</h1></PageHead>
       <p className="muted">{t('settle.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
