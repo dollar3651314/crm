@@ -1946,6 +1946,8 @@
     "releaseTitle": "Release customer restriction",
     "addWarn": "The customer cannot submit withdrawals while this restriction is active. Withdrawals still in approval will be suspended and any claim released. The customer is not notified when it is added.",
     "releaseWarn": "Suspended withdrawals return to the unclaimed queue and must be claimed again. The customer receives an in-app notice: Restored.",
+    "banWarn": "The customer cannot open new trading accounts while this is active. Account openings already in progress still complete; withdrawals, transfers and commission are not affected. The customer is not notified and will see \"You can't open an account right now\" when trying.",
+    "unbanWarn": "The customer can open trading accounts again (still up to 5 per customer). No in-app notice is sent.",
     "freezeWarn": "After freezing, newly settled commission for this IB is held instead of credited, and pending commission withdrawals are suspended. The customer is not notified.",
     "unfreezeWarn": "After unfreezing, commission held during the freeze is credited at once and suspended commission withdrawals go back to the claim queue; the customer gets an in-app message.",
     "confirmCheck": "I confirm this is a high-risk action",

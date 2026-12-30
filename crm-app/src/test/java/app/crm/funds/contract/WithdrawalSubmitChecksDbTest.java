@@ -251,7 +251,7 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
           assertThat(e.status()).isEqualTo(429);
           assertThat(e.code()).isEqualTo("WITHDRAW_RATE_LIMITED");
           // #263 审查 🟡2：讲清每分钟几次、被拒的也算
-          assertThat(e.getMessage()).isEqualTo("提交太频繁：每分钟最多提交 3 次出金（被拒的提交也算），请 1 分钟后再试");
+          assertThat(e.getMessage()).isEqualTo("提交太频繁：每分钟最多提交 3 次出金（被金额、地址等规则拒绝的也算），请 1 分钟后再试");
           assertThat(e.extra()).containsEntry("limit", 3);
         });
     assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))

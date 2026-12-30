@@ -53,6 +53,9 @@ final class FakeGateway {
   final AtomicReference<String> updateMode = new AtomicReference<>("DONE");
   /** user/update 按顺序先答这些（用完再按 {@link #updateMode}）：R-15-06 第一次超时、重发成功这类用例用 */
   final java.util.Queue<String> updateQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+  /** 设了就让 user/update 在回答前等它放开（最多 30 秒）：模拟"MT5 正在改"那一段；进来一次 {@link #updateEntered} 加 1（不靠睡） */
+  final AtomicReference<java.util.concurrent.CountDownLatch> updateHold = new AtomicReference<>();
+  final java.util.concurrent.Semaphore updateEntered = new java.util.concurrent.Semaphore(0);
   /** user/change_password 怎么答：DONE / REJECTED（参数错 3）/ UNKNOWN */
   final AtomicReference<String> passwordMode = new AtomicReference<>("DONE");
   /** user/get 查不查得到 */
@@ -94,6 +97,8 @@ final class FakeGateway {
     addMode.set("DONE");
     updateMode.set("DONE");
     updateQueue.clear();
+    updateHold.set(null);
+    updateEntered.drainPermits();
     passwordMode.set("DONE");
     exists.set(false);
     leverage.set(0);
@@ -143,6 +148,15 @@ final class FakeGateway {
       call.put("command", command);
       call.put("params", params);
       calls.add(call);
+      java.util.concurrent.CountDownLatch hold = "user/update".equals(command) ? updateHold.get() : null;
+      if (hold != null) {
+        updateEntered.release();
+        try {
+          hold.await(30, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
       String problem = problem(command, params);
       String out;
       if (problem != null) {

@@ -10,7 +10,8 @@
 //   rows       LeftoverRowsBaseline.ROWS 的写法 e("类", "表", 行数, …)：类、表只许删，行数只许变小；
 //   frozenTxt  arch/leftover-rows-frozen.txt（每行"类名 表=行数 …"，# 开头是注释）：同 rows；
 //   catalogGap web/admin/src/config/listCatalog.json 里 timeDefault 为 gap 的列表编号：只许删（补上时间筛选改成 30d）。
-//   jsKeys     脚本里 `const 名字 = { 键: 值, … };` 的对象字面量（如 check-usdt.mjs 的 ALLOW）：键只许删，值随便改（#265 审查 🟡4）。
+//   jsKeys     脚本里 `const 名字 = { 键: 值, … };` 的对象字面量（如 check-usdt.mjs 的 ALLOW）：键只许删，值随便改（#265 审查 🟡4）；
+//              声明以外出现 名字[…]、名字.x、名字 = …、Object.assign(名字 / defineProperty(名字 直接报（#267 审查 🟡5）。拦不了：先赋给别的变量再改（别名）。
 // base 上还没有这个文件 = 第一次引入（只打印，不报）；head 上找不到登记的文件或字段直接报（改名、删名单要同步改这里，审查看得见）。
 // 登记全不全：crm-app/src、web/*/src、deploy 下的文件只要写了"只减不增 / 只许删 / 只许减 / 只许变小 / 只许变少 / 只许变短"，
 //   就必须在 LISTS 里（或在 MENTIONS_ONLY 写明为什么只是提到、名单在别处）。
@@ -207,6 +208,25 @@ export function jsConstInit(toks, name) {
   return found;
 }
 
+/**
+ * 声明以外往对象里加键的写法（#267 审查 🟡5）：name[…]、name.x = / name.x、name = …、Object.assign(name / defineProperty(name / defineProperties(name。
+ * 返回找到的写法说明；空表示没有。拦不了（靠审查）：先把对象赋给别的变量再改（别名）、eval 这类
+ */
+export function jsLateWrites(toks, name) {
+  const out = [];
+  for (let i = 0; i < toks.length; i++) {
+    const x = toks[i];
+    if (x.t !== 'id' || x.v !== name) continue;
+    if (toks[i - 1]?.t === 'id' && toks[i - 1].v === 'const') continue;
+    const next = toks[i + 1];
+    if (next?.t === 'op' && (next.v === '[' || next.v === '.')) out.push(`${name}${next.v}…`);
+    else if (next?.t === 'op' && next.v === '=' && toks[i + 2]?.v !== '=') out.push(`${name} = …`);
+    const fn = toks[i - 2];
+    if (toks[i - 1]?.t === 'op' && toks[i - 1].v === '(' && fn?.t === 'id' && ['assign', 'defineProperty', 'defineProperties'].includes(fn.v)) out.push(`${fn.v}(${name}`);
+  }
+  return out;
+}
+
 /** { 'a': '理由', b: '理由' } → ['a', 'b']；只认对象字面量，键要是字符串或标识符（展开、计算键认不出直接报） */
 export function parseJsKeys(body) {
   if (body[0]?.t !== 'op' || body[0].v !== '{' || body[body.length - 1]?.v !== '}') throw new Error('要是对象字面量 { … }');
@@ -361,7 +381,10 @@ export function read(list, text) {
   if (list.kind === 'frozenTxt') return parseFrozenTxt(text);
   if (list.kind === 'catalogGap') return parseCatalogGap(text);
   if (list.kind === 'jsKeys') {
-    const js = jsConstInit(lex(text), list.field);
+    const toks = lex(text);
+    const late = jsLateWrites(toks, list.field);
+    if (late.length) throw new Error(`${list.field} 只许在声明里写，声明以外不许加键：${late.join('；')}`);
+    const js = jsConstInit(toks, list.field);
     if (!js) throw new Error(`找不到常量 ${list.field}`);
     return parseJsKeys(js);
   }
