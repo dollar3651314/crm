@@ -9,17 +9,20 @@ import { adminLogin, CREDS, crm, crmStatus, portalLogin, q } from './demo-suppor
 // ② 实付 10.123456 → 入账 10.12，站内信写"实付 10.123456 USDT，入账 10.12 USDT"；同一事件号换金额再发 → 不入账，进后台"入金回调待财务"；
 // ③ 暂停时门户入金页马上提示"入金地址暂时取不到"（不卡住），重试也不建地址；恢复后点重新获取拿到地址，只建一条（不重复下单）。
 
-/** 已认证的演示客户里挑一个（exclude 之外）；noAddress = 还没取过任何入金地址 */
-function pick(noAddress: boolean, exclude: string[] = []) {
+/**
+ * 已认证的演示客户里挑一个（exclude 之外；状态说明是"已认证、有 MT5 账号和入金…"，灌数时都在 TRC20 入过金）；
+ * noErc20 = 还没取过 ERC20 的入金地址（暂停那条用 ERC20：TRC20 的地址早存在 crm 库里，暂停了也照常显示）
+ */
+function pick(noErc20: boolean, exclude: string[] = []) {
   for (const c of CREDS.customers) {
-    if (c.state !== '已认证' || exclude.includes(c.email)) continue;
+    if (!c.state.startsWith('已认证') || exclude.includes(c.email)) continue;
     const ok = sql(
       `SELECT COUNT(*) FROM customer c WHERE c.email_lc = ${q(c.email.toLowerCase())} AND c.status = 'ACTIVE'` +
-        (noAddress ? ' AND NOT EXISTS (SELECT 1 FROM deposit_address d WHERE d.customer_id = c.id)' : ''),
+        (noErc20 ? " AND NOT EXISTS (SELECT 1 FROM deposit_address d WHERE d.customer_id = c.id AND d.chain = 'ERC20')" : ''),
     );
     if (ok === '1') return c;
   }
-  throw new Error('演示客户里没有合适的（已认证' + (noAddress ? '、没取过入金地址' : '') + '）');
+  throw new Error('演示客户里没有合适的（已认证' + (noErc20 ? '、没取过 ERC20 入金地址' : '') + '）：' + CREDS.customers.map((c) => c.state).join(' / '));
 }
 
 const balance = async (page: Page) => Number((await (await page.request.get('/api/portal/auth/me')).json()).mainBalance);
@@ -111,14 +114,18 @@ test('金额不一致：实付 10.123456 → 入账 10.12、站内信写"实付 
 
 test('TopUP 暂停服务：门户入金页马上提示取不到地址（不卡住）、重试也不建地址；恢复后重新获取拿到地址，只建一条', async ({ page }) => {
   test.setTimeout(180_000);
-  const c = pick(true);
-  const rows = () => sql(`SELECT COUNT(*) FROM deposit_address d JOIN customer c ON c.id = d.customer_id WHERE c.email_lc = ${q(c.email.toLowerCase())};`);
+  const c = pick(true, [replayCustomer]);
+  const rows = () =>
+    sql(`SELECT COUNT(*) FROM deposit_address d JOIN customer c ON c.id = d.customer_id WHERE c.email_lc = ${q(c.email.toLowerCase())} AND d.chain = 'ERC20';`);
   expect(rows()).toBe('0');
   try {
     expect(crm('topup-sim', 'pause', 'on')).toContain('✓ TopUP 模拟器已暂停服务');
     expect(crm('topup-sim', 'status')).toContain('⚠ 暂停服务中');
     await portalLogin(page, c.email);
     await page.goto('/deposit');
+    // 已经存在 crm 库里的 TRC20 地址照常显示；换 ERC20（还没取过，要问 TopUP）
+    await expect(page.getByTestId('dep-address')).toBeVisible();
+    await page.getByTestId('dep-address-card').getByText('ERC20（以太坊）', { exact: true }).click();
     // 不卡住：TopUP 回 503 马上给提示（不是一直转圈）
     await expect(page.getByTestId('dep-error')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('dep-error')).toContainText('暂时取不到入金地址');
@@ -134,10 +141,12 @@ test('TopUP 暂停服务：门户入金页马上提示取不到地址（不卡�
     await page.getByTestId('dep-retry').click();
     await expect(page.getByTestId('dep-address')).toBeVisible({ timeout: 15_000 });
     const addr = ((await page.getByTestId('dep-address').textContent()) ?? '').trim();
-    expect(addr).toMatch(/^T[1-9A-HJ-NP-Za-km-z]{33}$/);
-    // 再进一次：同一个地址，不重复下单
+    expect(addr).toMatch(/^0x[0-9a-f]{40}$/);
+    // 再进一次、再选 ERC20：同一个地址，不重复下单
     await page.goto('/');
     await page.goto('/deposit');
+    await expect(page.getByTestId('dep-address')).toBeVisible();
+    await page.getByTestId('dep-address-card').getByText('ERC20（以太坊）', { exact: true }).click();
     await expect(page.getByTestId('dep-address')).toHaveText(addr);
     expect(rows(), '恢复后只建了一条').toBe('1');
   } finally {
