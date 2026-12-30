@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Select, Skeleton, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { ApiError, api, cooldownSeconds, errorText } from '../api';
+import { ApiError, api, cooldownSeconds, errorText, waitMinutes } from '../api';
 import { useSession } from '../session';
 import { PageHead } from '../components/PageHead';
 
@@ -42,6 +42,15 @@ const ADDRESS_RE: Record<string, RegExp> = {
 };
 /** 金额只收"数字 + 最多两位小数"；0、负数、文字都不改写成别的数，直接提示（以前输入框把 0 / 负数改成 0.01、不提示） */
 const AMOUNT_RE = /^\d+(\.\d+)?$/;
+
+/**
+ * 校验过的金额原文规范成两位小数再发（#263 审查 🟡4：不经 Number 转一圈，大数不丢精度）：去掉整数部分多余的前导 0，小数补足两位。
+ * 调用前已保证是"数字 + 可选小数、小数最多两位"
+ */
+export function twoDecimals(raw: string): string {
+  const [int, frac = ''] = raw.split('.');
+  return `${int.replace(/^0+(?=\d)/, '')}.${frac.padEnd(2, '0')}`;
+}
 /** 提交后等后端确认的上限；超时不能当失败让客户再提一笔（AC-05-08）。 */
 const SUBMIT_TIMEOUT_MS = 10_000;
 
@@ -142,7 +151,7 @@ export function WithdrawPage() {
     const timeout = window.setTimeout(() => controller.abort(), SUBMIT_TIMEOUT_MS);
     try {
       const r = await api<Row>('/api/portal/withdrawals', {
-        chain, address: address.trim(), amount: value.toFixed(2), code: code.trim(), requestId,
+        chain, address: address.trim(), amount: twoDecimals(raw), code: code.trim(), requestId,
       }, { signal: controller.signal });
       setNotice({ kind: 'warn', text: r.status === 'DONE' ? t('wd.done') : t('wd.processing') });
       setAmount('');
@@ -203,7 +212,7 @@ export function WithdrawPage() {
                 <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder={t('wd.codePlaceholder')}
                   data-testid="wd-code" autoComplete="one-time-code" inputMode="numeric" />
                 <Button onClick={() => void sendCode()} loading={sending} disabled={sending || seconds > 0} data-testid="wd-send-code">
-                  {seconds > 0 ? t('wd.resendIn', { seconds }) : t('wd.sendCode')}
+                  {seconds > 0 ? (waitMinutes(seconds) ? t('wd.resendInMin', { m: waitMinutes(seconds) }) : t('wd.resendIn', { seconds })) : t('wd.sendCode')}
                 </Button>
               </Space.Compact>
             </Form.Item>
