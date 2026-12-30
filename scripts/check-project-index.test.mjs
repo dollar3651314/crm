@@ -108,3 +108,91 @@ test('绕过：第 4 节末尾接着追加编号条目（包括写在小节标�
   assert.equal(gone.code, 1, gone.out);
   assert.match(gone.out, /找不到"## 4\. 约定"这一节/);
 });
+
+// ---- ⑧ fragments、⑨ fileRows（crm-doc-split#2）
+function runArgs(dir, args) {
+  const r = spawnSync(process.execPath, [join(HERE, 'check-project-index.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+const FRAG_CFG = JSON.stringify({
+  files: { include: ['src/**', '项目索引/**'] },
+  fragments: [{ dir: '项目索引/问题/', section: '7. 问题索引', head: '| 症状 | 原因 | 现在的做法 |' }, { dir: '项目索引/遗留/', section: '9. 待办' }],
+  fileRows: { section: '## 1. 文件', maxDesc: 20 },
+});
+const fragIndex = (s7 = '', s9 = '', s1 = '| `src/a.mjs` | 示例 |') => `## 1. 文件\n${s1}\n## 7. 问题索引\n| 文件 | 管什么 |\n|---|---|\n| \`项目索引/问题/资金.md\` | 资金 |\n${s7}## 9. 待办\n| 目录 | 管什么 |\n|---|---|\n| \`项目索引/遗留/资金\` | 资金 |\n${s9}## 10. 别的\n`;
+const fragFiles = (over = {}) => ({
+  '项目索引.config.json': FRAG_CFG,
+  '项目索引.md': fragIndex(),
+  '项目索引/问题/资金.md': '# 问题索引：资金\n| 症状 | 原因 | 现在的做法 |\n|---|---|---|\n| 出金卡住，见 `src/a.mjs` | 锁 | 先锁 |\n',
+  '项目索引/遗留/资金/crm-x-1.md': '### crm-x#1 留下的\n- 一条\n',
+  ...over,
+});
+
+test('拆出去的小文件：写了目录就算进索引、里面的路径照样核存在；两节只留指向表 → 通过', () => {
+  const r = runArgs(repo(fragFiles()), []);
+  assert.equal(r.code, 0, r.out);
+  const gone = runArgs(repo(fragFiles({ '项目索引/问题/资金.md': '| 症状 | 原因 | 现在的做法 |\n| 见 `src/没有.mjs` | | |\n' })), []);
+  assert.equal(gone.code, 1, gone.out);
+  assert.match(gone.out, /路径不存在：src\/没有\.mjs/);
+});
+
+test('绕过：拆完又往第 7 节写问题行、往第 9 节写小节或零散行、小文件放在没写进索引的目录、问题文件丢了表头——都拦', () => {
+  const row = runArgs(repo(fragFiles({ '项目索引.md': fragIndex('| 又一个问题 | 原因 | 做法 |\n') })), []);
+  assert.equal(row.code, 1, row.out);
+  assert.match(row.out, /7\. 问题索引"节已拆到 项目索引\/问题\//);
+  const sub = runArgs(repo(fragFiles({ '项目索引.md': fragIndex('', '### crm-y#1 留下的\n- 一条\n') })), []);
+  assert.equal(sub.code, 1, sub.out);
+  assert.match(sub.out, /不再写小节/);
+  const loose = runArgs(repo(fragFiles({ '项目索引.md': fragIndex('', '| #9 审查 | 内容 | 待补 |\n') })), []);
+  assert.equal(loose.code, 1, loose.out);
+  assert.match(loose.out, /只留指向表/);
+  const stray = runArgs(repo(fragFiles({ '项目索引/遗留/新模块/crm-z-1.md': '- 一条\n' })), []);
+  assert.equal(stray.code, 1, stray.out);
+  assert.match(stray.out, /没有写进索引的文件：项目索引\/遗留\/新模块\/crm-z-1\.md/);
+  const nohead = runArgs(repo(fragFiles({ '项目索引/问题/资金.md': '| 出金卡住 | 锁 | 先锁 |\n' })), []);
+  assert.equal(nohead.code, 1, nohead.out);
+  assert.match(nohead.out, /缺表头/);
+});
+
+/** 先把 base 版本提交成分支 base，再改成 head 版本（不提交） */
+function based(baseIndex, headIndex) {
+  const d = repo(fragFiles({ '项目索引.md': baseIndex }));
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-qm', 'base'], { cwd: d });
+  execFileSync('git', ['branch', 'base'], { cwd: d });
+  writeFileSync(join(d, '项目索引.md'), headIndex);
+  return d;
+}
+
+test('文件行只写干什么：新行短、旧行删短 → 通过；不给 --base-ref 跳过并提示', () => {
+  const base = fragIndex('', '', '| `src/a.mjs` | 示例（#12）很长很长很长很长很长很长很长的历史 |');
+  const head = fragIndex('', '', '| `src/a.mjs` | 示例（#12）很长很长的历史 |\n| `src/b.mjs` | 新文件干什么的 |');
+  const d = based(base, head);
+  writeFileSync(join(d, 'src/b.mjs'), '');
+  const r = runArgs(d, ['--base-ref', 'base']);
+  assert.equal(r.code, 0, r.out);
+  const skip = runArgs(d, []);
+  assert.equal(skip.code, 0, skip.out);
+  assert.match(skip.out, /没给 --base-ref，跳过/);
+});
+
+test('绕过：新行带（#PR）或（#PR号）、新行太长、旧行往后追加（#PR）、旧行变长、给不存在的 base——都拦', () => {
+  const base = fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史 |');
+  const cases = [
+    ['新行带 #数字', '| `src/a.mjs` | 示例（#12）历史 |\n| `src/b.mjs` | 新（#99）的 |', /新加的文件行不写"（#PR）…"历史/],
+    ['新行带 #PR号', '| `src/a.mjs` | 示例（#12）历史 |\n| `src/b.mjs` | 新（#PR号）的 |', /新加的文件行不写/],
+    ['新行太长', '| `src/a.mjs` | 示例（#12）历史 |\n| `src/b.mjs` | 一二三四五六七八九十一二三四五六七八九十一 |', /超过 20/],
+    ['旧行追加', '| `src/a.mjs` | 示例（#12）历史；（#13）又一段 |', /不再往后追加/],
+    ['旧行变长', '| `src/a.mjs` | 示例（#12）历史，一二三四五六七八九十一二三四五六七八九十 |', /已有的文件行变长了/],
+  ];
+  for (const [name, s1, re] of cases) {
+    const d = based(base, fragIndex('', '', s1));
+    writeFileSync(join(d, 'src/b.mjs'), '');
+    const r = runArgs(d, ['--base-ref', 'base']);
+    assert.equal(r.code, 1, `${name}\n${r.out}`);
+    assert.match(r.out, re, name);
+  }
+  const d = based(base, base);
+  const nob = runArgs(d, ['--base-ref', 'nosuch']);
+  assert.equal(nob.code, 1, nob.out);
+  assert.match(nob.out, /取不到 nosuch/);
+});

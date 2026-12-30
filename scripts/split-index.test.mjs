@@ -1,0 +1,132 @@
+// scripts/split-index.mjs 的测试（crm-doc-split#2）：在临时目录里造一份小的项目索引，搬、重复搬、自证。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { split, verify, classify, slug, MARK, S7, S9 } from './split-index.mjs';
+
+const made = [];
+test.after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+const ORIGINAL = [
+  '# 项目索引',
+  '## 1. 文件',
+  '| `a.mjs` | 示例 |',
+  '',
+  S7,
+  '做类似需求前先查这里；同样的问题不要出现第二次。每行：症状 → 原因 → 现在的做法（出处）。',
+  '| 症状 | 原因 | 现在的做法 |',
+  '|---|---|---|',
+  '| 出金单卡在待审核 | 钱包锁顺序 | 先锁钱包 |',
+  '| 门户注册后没回原页 | 路由丢了 state | 带上 from |',
+  '| 门户注册后没回原页 | 路由丢了 state | 带上 from |',
+  '| 天气不好 | 不知道 | 未查到 |',
+  '',
+  '## 8. 别的',
+  '不动',
+  '',
+  S9,
+  '| 来源 | 内容 | 现在 |',
+  '|---|---|---|',
+  '| #1 审查 | e2e 用例没变异 | 待补 |',
+  '',
+  '### crm-funds-list#1 留下的（门户，C166）',
+  '- 资金记录页没有"正在核对"',
+  '',
+  '#### 已修',
+  '- 划转冻结写错',
+  '',
+  '### #183 审查留下的（低风险）',
+  '1. 后台登录页手机上挤',
+  '',
+  '## 10. 列表组件',
+  '不动',
+].join('\n');
+
+function dir(text = ORIGINAL) {
+  const d = mkdtempSync(join(tmpdir(), 'split-'));
+  made.push(d);
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, '项目索引.md'), text);
+  return d;
+}
+
+test('搬：问题按模块进文件、两节只留指向表；第 9 节一个小节一个文件，零散的表格行进模块的 零散.md', () => {
+  const d = dir();
+  const r = split(d);
+  assert.deepEqual(r.moved, { 问题: 4, 遗留零散: 1, 遗留小节: 2 });
+  const fund = readFileSync(join(d, '项目索引/问题/资金.md'), 'utf8');
+  assert.match(fund, /出金单卡在待审核/);
+  assert.ok(fund.split('\n').includes(MARK));
+  const portal = readFileSync(join(d, '项目索引/问题/客户与门户.md'), 'utf8');
+  assert.equal(portal.split('\n').filter((l) => l.startsWith('| 门户注册')).length, 2, '重复行也照搬两次');
+  assert.match(readFileSync(join(d, '项目索引/问题/其他.md'), 'utf8'), /天气不好/);
+  assert.ok(existsSync(join(d, '项目索引/遗留/资金/crm-funds-list-1.md')));
+  assert.match(readFileSync(join(d, '项目索引/遗留/资金/crm-funds-list-1.md'), 'utf8'), /#### 已修\n- 划转冻结写错/);
+  const idx = readFileSync(join(d, '项目索引.md'), 'utf8');
+  assert.doesNotMatch(idx, /出金单卡在待审核|### crm-funds-list/);
+  assert.match(idx, /## 8\. 别的\n不动/);
+  assert.match(idx, /## 10\. 列表组件\n不动/);
+  assert.deepEqual(verify(d, ORIGINAL), []);
+});
+
+test('重复跑：没有新内容什么都不写；合 staging 后两节又多出来的行和小节，再跑一次追加到对应文件', () => {
+  const d = dir();
+  split(d);
+  assert.deepEqual(split(d).moved, { 问题: 0, 遗留零散: 0, 遗留小节: 0 });
+  const idx = readFileSync(join(d, '项目索引.md'), 'utf8')
+    .replace('| `项目索引/问题/其他.md` | 归不进上面任何一类的 |', '| `项目索引/问题/其他.md` | 归不进上面任何一类的 |\n| 钱包流水重复 | 没加唯一键 | 加唯一键 |')
+    .replace('\n## 10. 列表组件', '\n### crm-funds-list#1 补充\n- 又一条\n\n## 10. 列表组件');
+  writeFileSync(join(d, '项目索引.md'), idx);
+  const r = split(d);
+  assert.deepEqual(r.moved, { 问题: 1, 遗留零散: 0, 遗留小节: 1 });
+  const fund = readFileSync(join(d, '项目索引/问题/资金.md'), 'utf8').split('\n');
+  assert.ok(fund.indexOf('| 钱包流水重复 | 没加唯一键 | 加唯一键 |') > fund.indexOf('| 出金单卡在待审核 | 钱包锁顺序 | 先锁钱包 |'));
+  assert.match(readFileSync(join(d, '项目索引/遗留/资金/crm-funds-list-1.md'), 'utf8'), /### crm-funds-list#1 补充\n- 又一条/);
+});
+
+test('绕过：搬完以后删掉一行、改掉一个字、多写一行、把重复行少搬一次——自证都报出来', () => {
+  const cases = [
+    ['删一行', '项目索引/问题/其他.md', (t) => t.replace('| 天气不好 | 不知道 | 未查到 |\n', ''), /丢了.*天气不好/],
+    ['改一个字', '项目索引/问题/资金.md', (t) => t.replace('先锁钱包', '后锁钱包'), /丢了.*先锁钱包/],
+    ['多一行', '项目索引/问题/资金.md', (t) => `${t}| 凭空多的 | 不在 base | 里 |\n`, /多了.*凭空多的/],
+    ['重复行少一次', '项目索引/问题/客户与门户.md', (t) => t.replace('| 门户注册后没回原页 | 路由丢了 state | 带上 from |\n', ''), /丢了.*门户注册后没回原页/],
+  ];
+  for (const [name, f, edit, re] of cases) {
+    const d = dir();
+    split(d);
+    writeFileSync(join(d, f), edit(readFileSync(join(d, f), 'utf8')));
+    const p = verify(d, ORIGINAL);
+    assert.ok(p.length > 0, name);
+    assert.match(p.join('\n'), re, name);
+  }
+});
+
+test('绕过：小节里的行搬丢了、或者留在索引里没搬也没有出现在小文件里——自证报"丢了"', () => {
+  const d = dir();
+  split(d);
+  const f = join(d, '项目索引/遗留/资金/crm-funds-list-1.md');
+  writeFileSync(f, readFileSync(f, 'utf8').replace('- 划转冻结写错\n', ''));
+  assert.match(verify(d, ORIGINAL).join('\n'), /丢了.*划转冻结写错/);
+  const d2 = dir();
+  split(d2);
+  appendFileSync(join(d2, '项目索引/遗留/资金/crm-funds-list-1.md'), '- 划转冻结写错\n');
+  assert.match(verify(d2, ORIGINAL).join('\n'), /多了.*划转冻结写错/);
+});
+
+test('base 上已经拆过：跳过（返回 null）', () => {
+  const d = dir();
+  split(d);
+  const migrated = readFileSync(join(d, '项目索引.md'), 'utf8');
+  assert.equal(verify(d, migrated), null);
+});
+
+test('分类和文件名：关键词分高的赢、没命中进其他；任务号成文件名、去掉禁放词', () => {
+  assert.equal(classify('| 出金审批卡住 | 钱包 | 改 |').name, '资金');
+  assert.equal(classify('| CI e2e 红 | playwright 超时 | 等待 |').name, 'CI与测试设施');
+  assert.equal(classify('| 什么都不是 | | |').name, '其他');
+  assert.equal(slug('### crm-proto-gap#1 第 3 项留下的（后台首页）'), 'crm-proto-gap-1-第3项');
+  assert.equal(slug('### #183 审查留下的（低风险）'), 'pr183-审查');
+  assert.equal(slug('### 上线前必须处理的待办（规则 15）'), '上线前必须处理的');
+});

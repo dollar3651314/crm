@@ -17,12 +17,21 @@
 //   ⑦ mapFixedLine（可选）：项目地图第 line 行必须逐字等于 text，地图里任何一行都不许匹配 forbid（正则）；
 //      用来冻结版本行（crm #185：每个 PR 都往同一行累加版本说明，并行 PR 必然冲突），也防止把版本说明挪到别的行接着累加；
 //      mapNumberedMax（可选）：[{ section: "## 标题", max }]，这一节顶格编号条目不许超过 max（不再在末尾追加编号）
+//   ⑧ fragments（可选，crm-doc-split#2）：[{ dir, section, head }]——索引的某一节拆成了 dir 下按功能分开的小文件（scripts/split-index.mjs 搬的）：
+//      小文件算索引的一部分（里面反引号写的路径照样算"写进了索引"、照样核"路径存在"）；小文件本身只要索引里写了它或它所在的目录就算写进索引；
+//      索引里那一节只许留指向 dir 的表（别的表格行、### 小节都报：新内容写进小文件）；给了 head 的，每个小文件都要有这一行表头
+//   ⑨ fileRows（可选，crm-doc-split#2，主会话定 A）：{ section, maxDesc }——"文件"那一节每行只写"这个文件是干什么的"，不再往行尾追加"（#PR）…"历史。
+//      要 --base-ref（和目标分支比；不给就跳过这一条并提示）：新加的行说明不超过 maxDesc 个字、不许出现"（#数字）"或"（#PR号）"；
+//      目标分支已有的行（按第一格认）不许变长（超过 max(原长, maxDesc) 报），"（#数字）"的个数不许变多——旧内容保留，可以删短
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
-const cfgPath = process.argv[2] || '项目索引.config.json';
+const argv = process.argv.slice(2);
+const baseAt = argv.indexOf('--base-ref');
+const baseRef = baseAt >= 0 ? argv[baseAt + 1] : null;
+const cfgPath = argv.find((a, i) => !a.startsWith('--') && i !== baseAt + 1) || '项目索引.config.json';
 if (!existsSync(join(ROOT, cfgPath))) { console.error(`找不到配置文件 ${cfgPath}`); process.exit(2); }
 const cfg = JSON.parse(readFileSync(join(ROOT, cfgPath), 'utf8'));
 const MAP = cfg.map || '项目地图.md';
@@ -68,17 +77,78 @@ for (const e of external) for (const f of [MAP, INDEX]) {
 
 const index = read(INDEX);
 const ticks = (text) => [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]);
-const written = new Set(ticks(index));
 
-// ② 文件都写进了索引
 let files;
 try {
   files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter((f) => f && existsSync(join(ROOT, f)));
 } catch { console.error('需要在 git 仓库里运行'); process.exit(2); }
+
+// ⑧ 拆出去的小文件算索引的一部分
+const fragments = (cfg.fragments || []).map((x) => ({ ...x, dir: x.dir.replace(/\/$/, '') }));
+const fragFiles = files.filter((f) => f.endsWith('.md') && fragments.some((x) => f.startsWith(`${x.dir}/`)));
+const indexTicks = ticks(index);
+const written = new Set([...indexTicks, ...fragFiles.flatMap((f) => ticks(read(f)))]);
+const fragCovered = (f) => indexTicks.some((t) => t === f || f.startsWith(`${t.replace(/\/$/, '')}/`) && fragments.some((x) => t.startsWith(x.dir)));
+{
+  const lines = index.split('\n');
+  for (const x of fragments) {
+    const start = lines.findIndex((l) => l.startsWith('## ') && l.includes(x.section));
+    if (start < 0) { problems.push(`索引里找不到"${x.section}"这一节（项目索引配置 fragments）`); continue; }
+    for (let i = start + 1; i < lines.length && !lines[i].startsWith('## '); i++) {
+      const l = lines[i];
+      if (/^#{3,} /.test(l)) problems.push(`${INDEX} 第 ${i + 1} 行：第"${x.section}"节已拆到 ${x.dir}/，这里不再写小节（${l.slice(0, 40)}）——写进 ${x.dir}/ 下对应的文件，或跑 node scripts/split-index.mjs 搬过去`);
+      else if (/^\|/.test(l) && !/^\|(\s*:?-+:?\s*\|)+\s*$/.test(l) && !/^\|\s*(文件|目录)\s*\|/.test(l) && !new RegExp('^\\|\\s*`' + x.dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/').test(l))
+        problems.push(`${INDEX} 第 ${i + 1} 行：第"${x.section}"节已拆到 ${x.dir}/，这里只留指向表（${l.slice(0, 40)}）——写进 ${x.dir}/ 下对应的文件，或跑 node scripts/split-index.mjs 搬过去`);
+    }
+    if (x.head) for (const f of fragFiles.filter((f) => f.startsWith(`${x.dir}/`))) {
+      if (!read(f).split('\n').includes(x.head)) problems.push(`${f} 缺表头"${x.head}"（${x.section}的小文件格式不变）`);
+    }
+  }
+}
+
+// ② 文件都写进了索引
 const glob = (p) => new RegExp('^' + p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\//g, '\u0001').replace(/\*\*/g, '\u0002').replace(/\*/g, '[^/]*').replace(/\u0001/g, '(.*/)?').replace(/\u0002/g, '.*') + '$');
 const inc = (cfg.files?.include || []).map(glob), exc = (cfg.files?.exclude || []).map(glob);
 scope = files.filter((f) => inc.some((r) => r.test(f)) && !exc.some((r) => r.test(f)));
-for (const f of scope) if (!written.has(f)) problems.push(`没有写进索引的文件：${f}`);
+for (const f of scope) if (!written.has(f) && !(fragFiles.includes(f) && fragCovered(f))) problems.push(`没有写进索引的文件：${f}`);
+
+// ⑨ "文件"那一节每行只写这个文件是干什么的（和目标分支比）
+if (cfg.fileRows) {
+  const { section: fsec, maxDesc } = cfg.fileRows;
+  const rowsOf = (text) => {
+    const ls = text.split('\n');
+    const st = ls.indexOf(fsec);
+    const out = new Map();
+    if (st < 0) return null;
+    for (let i = st + 1; i < ls.length && !ls[i].startsWith('## '); i++) {
+      const m = /^\|([^|]*[^|\s][^|]*)\|(.*?)\s*\|?\s*$/.exec(ls[i]);
+      if (m && /`/.test(m[1]) && !out.has(m[1].trim())) out.set(m[1].trim(), { desc: m[2].trim(), line: i + 1 });
+    }
+    return out;
+  };
+  const PRTAG = /（#(\d+|PR号)）/g;
+  const head = rowsOf(index);
+  if (!head) problems.push(`索引里找不到"${fsec}"这一节（项目索引配置 fileRows）`);
+  else if (!baseRef) console.log(`（没给 --base-ref，跳过"文件行只写干什么、不追加（#PR）历史"这一条；CI 会查）`);
+  else {
+    let baseText = null;
+    try { baseText = execFileSync('git', ['show', `${baseRef}:${INDEX}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }); }
+    catch { problems.push(`取不到 ${baseRef}:${INDEX}（先 git fetch）`); }
+    const base = baseText === null ? null : rowsOf(baseText) || new Map();
+    if (base) for (const [key, { desc, line }] of head) {
+      const tags = (desc.match(PRTAG) || []).length;
+      const b = base.get(key);
+      if (!b) {
+        if (tags) problems.push(`${INDEX} 第 ${line} 行（${key}）：新加的文件行不写"（#PR）…"历史，只写这个文件是干什么的；改了什么看 PR 正文和 git log`);
+        if (desc.length > maxDesc) problems.push(`${INDEX} 第 ${line} 行（${key}）：新加的文件行说明 ${desc.length} 字，超过 ${maxDesc}：只写这个文件是干什么的，细节写进代码注释或 PR 正文`);
+      } else {
+        const bt = (b.desc.match(PRTAG) || []).length;
+        if (tags > bt) problems.push(`${INDEX} 第 ${line} 行（${key}）：已有的文件行不再往后追加"（#PR）…"（${bt} → ${tags} 处）；旧内容保留，新的改动看 PR 正文和 git log`);
+        if (desc.length > Math.max(b.desc.length, maxDesc)) problems.push(`${INDEX} 第 ${line} 行（${key}）：已有的文件行变长了（${b.desc.length} → ${desc.length} 字）；旧内容保留、可以删短，要改写成"干什么的"就别超过 ${maxDesc} 字`);
+      }
+    }
+  }
+}
 
 // ⑥ 禁放文件
 const allow = (cfg.forbidden?.allow || []).map(glob);
