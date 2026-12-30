@@ -144,7 +144,7 @@ export function LoginPage() {
               <Input.Password autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
             </label>
             {error && <Alert type="error" role="alert" data-testid="login-error" message={error} style={{ marginBottom: 12 }} />}
-            <Button type="primary" htmlType="submit" loading={busy} block>
+            <Button type="primary" htmlType="submit" loading={busy} disabled={busy} block>
               {t('login.next')}
             </Button>
           </form>
@@ -159,7 +159,7 @@ export function LoginPage() {
             {error && <Alert type="error" role="alert" data-testid="login-error" message={error} style={{ marginBottom: 12 }} />}
             <Space>
               <Button onClick={backToPassword}>{t('login.back')}</Button>
-              <Button type="primary" htmlType="submit" loading={busy}>
+              <Button type="primary" htmlType="submit" loading={busy} disabled={busy}>
                 {t('login.submit')}
               </Button>
             </Space>
@@ -203,7 +203,7 @@ export function LoginPage() {
             {error && <Alert type="error" role="alert" data-testid="login-error" message={error} style={{ marginBottom: 12 }} />}
             <Space>
               <Button onClick={backToPassword}>{t('login.back')}</Button>
-              <Button type="primary" htmlType="submit" loading={busy} disabled={!secret}>
+              <Button type="primary" htmlType="submit" loading={busy} disabled={busy || !secret}>
                 {t('login.bind')}
               </Button>
             </Space>

@@ -5,6 +5,7 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import zhCN from './zh-CN.json';
 import en from './en.json';
+import { portalName } from '../config/names';
 
 export type Lang = 'zh-CN' | 'en';
 const LANG_KEY = 'crm-portal-lang';
@@ -26,6 +27,15 @@ void i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
   returnNull: false,
 });
+
+// 浏览器标签标题、<html lang> 跟着语言走（crm-regression-fix-b#1，后台早就这样做：PR #10 产品复审 🟢2）：index.html 里写死的是中文品牌
+function syncDocument(lang: string): void {
+  if (typeof document === 'undefined') return;
+  document.title = portalName(lang);
+  document.documentElement.lang = lang;
+}
+i18n.on('languageChanged', syncDocument);
+syncDocument(i18n.language);
 
 export function setLanguage(lang: Lang): void {
   void i18n.changeLanguage(lang);

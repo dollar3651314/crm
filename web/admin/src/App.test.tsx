@@ -6,7 +6,7 @@ import { App } from './App';
 import i18n from './i18n';
 import names from '../../names.json';
 import { ICON_OF, MENU, MENU_ITEMS } from './config/menu';
-import { FULL, ME, apiError, json, loggedIn, stubApi } from './testsupport/api';
+import { FULL, ME, SA, apiError, json, loggedIn, stubApi } from './testsupport/api';
 
 function renderAt(path: string) {
   return render(
@@ -97,6 +97,13 @@ test('中英两份翻译的键一样多（漏翻会拦）', async () => {
     Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v as object, `${p}${k}.`) : [`${p}${k}`]));
   expect(keys(en).sort()).toEqual(keys(zh).sort());
   for (const m of MENU_ITEMS) expect(keys(zh)).toContain(`menu.${m.key}`);
+});
+
+test('crm-regression-fix-b#1：英文翻译的值里没有中文', async () => {
+  const en = (await import('./i18n/en.json')).default;
+  const flat = (o: object, p = ''): Array<[string, string]> =>
+    Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? flat(v as object, `${p}${k}.`) : [[`${p}${k}`, String(v)] as [string, string]]));
+  expect(flat(en).filter(([, v]) => /[\u4e00-\u9fff]/.test(v))).toEqual([]);
 });
 
 test('顶栏：铃铛左边的"服务器时间 GMT+2"，偏移取自后端（夏令 +3），一次都没取到就不显示（Amos 2026-12-09 定）', async () => {
@@ -225,4 +232,19 @@ test('退出竞态：退出前发出的 /me 之后回 401（比退出的回应�
   // 登录页不能留着"登录已失效"的提示（中途去过 /login?back=…&reason=… 时登录页按那次的原因显示，换网址也不会清）
   expect(await screen.findByLabelText('密码')).toBeInTheDocument();
   expect(screen.queryByText(/登录已失效/)).toBeNull();
+});
+
+test('crm-regression-fix-b：超管在顶栏看得到当前版本（提交号前 8 位），本机构建写"版本未知"；非超管不显示', async () => {
+  loggedIn({ '/api/admin/me': () => json({ ...SA, version: '441a30c9' }) });
+  const { unmount } = renderAt('/home');
+  expect(await within(await screen.findByRole('banner')).findByTestId('app-version')).toHaveTextContent('版本 441a30c9');
+  unmount();
+  loggedIn({ '/api/admin/me': () => json({ ...SA, version: null }) });
+  const second = renderAt('/home');
+  expect(await within(await screen.findByRole('banner')).findByTestId('app-version')).toHaveTextContent('版本未知（本机构建）');
+  second.unmount();
+  loggedIn({}, ME);
+  renderAt('/home');
+  expect(await within(await screen.findByRole('banner')).findByTestId('me-name')).toHaveTextContent('刘洁');
+  expect(screen.queryByTestId('app-version')).toBeNull();
 });

@@ -661,7 +661,7 @@ export function IbAppsPage() {
       />
       <div className="dl-foot">
         <span>{t('ibapp.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('ibapp.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('ibapp.more')}</Button>}
       </div>
     </>
   );

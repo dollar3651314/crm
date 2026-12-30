@@ -362,7 +362,7 @@ export function ReconDiffPage() {
       )}
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('funds.more')}</Button>}
       </div>
       <ReasonModal
         open={!!reasonFor}

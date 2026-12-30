@@ -248,6 +248,31 @@ test('筛选和搜索：按状态、来源筛，搜单号 / 内容 / 提交人�
   expect(screen.getByTestId('kpi-finished')).toHaveTextContent('1');
 });
 
+test('crm-regression-fix-b#1 第 17 项：英文界面审批列表的摘要翻成英文（"KYC 认证 v1（C…）"）；搜英文、原中文都能搜到', async () => {
+  await i18n.changeLanguage('en');
+  loggedIn(
+    routes({
+      '/api/admin/approvals?tab=all&span=30d': () =>
+        json(list([row({ id: 1, no: 'B1', summary: 'KYC 认证 v1（C8M3QZ7KD2X6）' }), row({ id: 2, no: 'B2', summary: '测试单 Z' })])),
+    }),
+    CS,
+  );
+  const user = setupUser();
+  renderAt('/approvals?tab=all');
+  const table = await screen.findByRole('table');
+  await within(table).findByRole('link', { name: 'B1' }, LONG);
+  expect(within(table).getByText('KYC verification v1 (C8M3QZ7KD2X6)')).toBeInTheDocument();
+  expect(within(table).queryByText('KYC 认证 v1（C8M3QZ7KD2X6）')).toBeNull();
+  const box = screen.getAllByRole('searchbox')[0];
+  await user.type(box, 'verification');
+  expect(within(table).getByRole('link', { name: 'B1' })).toBeInTheDocument();
+  expect(within(table).queryByRole('link', { name: 'B2' })).toBeNull();
+  await user.clear(box);
+  await user.type(box, '认证');
+  expect(within(table).getByRole('link', { name: 'B1' })).toBeInTheDocument();
+  expect(within(table).queryByRole('link', { name: 'B2' })).toBeNull();
+});
+
 test('详情：别人审核中时写原因、没有领取按钮；已挂起时列出原因；已结束写结果和驳回原因；审批记录里系统释放写明原因', async () => {
   const d = (over: object) => () => json(detail(over));
   loggedIn(

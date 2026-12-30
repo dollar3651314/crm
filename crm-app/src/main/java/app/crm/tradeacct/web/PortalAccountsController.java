@@ -65,12 +65,13 @@ public class PortalAccountsController {
       o.put("leverage", a.get("leverage"));
       // crm-mt5-sync-guard#1：同步时在 MT5 找不到 → 余额、信用不给旧快照（null），unsynced = true，页面显示"未同步 / 取不到"
       boolean unsynced = a.get("missingSince") != null;
-      o.put("balance", unsynced ? null : a.get("balance"));
+      MtLiveService.Live l = "ACTIVE".equals(a.get("status")) ? live.of(((Number) a.get("login")).longValue()) : null;
+      // crm-regression-fix-b#1 第 6 项：余额和净值同一时刻从 MT5 取（以前余额用每 10 分钟同步一次的快照，划转后净值新、余额旧）；取不到再用快照
+      o.put("balance", unsynced ? null : l != null && l.balance() != null ? l.balance() : a.get("balance"));
       o.put("credit", unsynced ? null : a.get("credit"));
       o.put("unsynced", unsynced);
       o.put("status", a.get("status"));
       o.put("openedAt", a.get("openedAt"));
-      MtLiveService.Live l = "ACTIVE".equals(a.get("status")) ? live.of(((Number) a.get("login")).longValue()) : null;
       o.put("equity", l == null ? null : l.equity());
       o.put("positions", l == null ? null : l.positions());
       o.put("liveAt", l == null ? null : l.at());

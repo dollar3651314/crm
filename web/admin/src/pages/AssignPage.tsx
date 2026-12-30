@@ -167,7 +167,7 @@ function RowAssign({ r, sales, onDone, dst }: { r: CustomerRow; sales: { id: num
     <div className="asg-row" onClick={(e) => e.stopPropagation()}>
       <Select<number> size="small" aria-label={t('asg.pickFor', { name: r.name || r.customerNo })} placeholder={t('cust.assignTo')} className="asg-sel" value={to} onChange={setTo}
         options={sales.map((s) => ({ value: s.id, label: s.name }))} />
-      <Button size="small" type="primary" loading={busy} disabled={dst} title={dst ? t('cust.dstFreeze') : undefined} onClick={() => void go()} data-testid={`assign-${r.id}`}>{t('asg.assign')}</Button>
+      <Button size="small" type="primary" loading={busy} disabled={busy || dst} title={dst ? t('cust.dstFreeze') : undefined} onClick={() => void go()} data-testid={`assign-${r.id}`}>{t('asg.assign')}</Button>
       {err && <div className="field-error" role="alert">{err}</div>}
     </div>
   );
@@ -258,7 +258,7 @@ function Handover({ sales, onDone, dst }: { sales: { id: number; name: string; s
       <Checkbox checked={ok} onChange={(e) => setOk(e.target.checked)}>{t('asg.hoCheck')}</Checkbox>
       {err && <Alert type="error" role="alert" message={err} style={{ marginTop: 8 }} data-testid="ho-error" />}
       <div style={{ marginTop: 8 }}>
-        <Button danger type="primary" loading={busy} disabled={dst || !!pv?.dstFreeze} title={dst || pv?.dstFreeze ? t('cust.dstFreeze') : undefined} onClick={() => void submit()} data-testid="ho-submit">{t('asg.hoSubmit')}</Button>
+        <Button danger type="primary" loading={busy} disabled={busy || (dst || !!pv?.dstFreeze)} title={dst || pv?.dstFreeze ? t('cust.dstFreeze') : undefined} onClick={() => void submit()} data-testid="ho-submit">{t('asg.hoSubmit')}</Button>
       </div>
     </section>
   );

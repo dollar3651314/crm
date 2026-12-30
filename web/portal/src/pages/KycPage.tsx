@@ -1,6 +1,7 @@
 import { Alert, Button, Checkbox, Form, Input, Progress, Radio, Select, Skeleton, Steps } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { FILE_FIELD, KYC_ITEMS, KYC_REASONS, PROFILE, filesFor, itemsFor, label, type DocType } from '../config/kycItems';
 import {
@@ -146,8 +147,38 @@ function KycForm({
   const slots = filesFor(docType).filter((k) => open.includes(k));
   const agreeNeeded = view.agreementsNeeded !== false;
   const steps: StepKey[] = [...(profileOpen ? (['profile'] as const) : []), ...(agreeNeeded ? (['agree'] as const) : []), ...(slots.length ? (['files'] as const) : []), 'confirm'];
-  const [step, setStep] = useState(0);
-  const key = steps[Math.min(step, steps.length - 1)];
+  // 步骤进浏览器历史（crm-regression-fix-b#1 第 9 项，测试经理回归 M 第 2 轮 🟡9）：下一步 = 压一条 history（state.kycStep），
+  // 上一步 / 浏览器后退 = 回上一条，填过的资料还在（都在本组件的 state 里）；浏览器前进也能回到后面的步骤。
+  // reached = 这次打开后校验通过、走到过的最远一步：刷新后资料没了，历史里的 kycStep 再大也从第 1 步开始；
+  // 回到前面的步骤改了内容，reached 退回当前步，浏览器"前进"不能跳过重新校验。
+  const location = useLocation();
+  const navigate = useNavigate();
+  const histStep = Number((location.state as { kycStep?: unknown } | null)?.kycStep) || 0;
+  const [reached, setReached] = useState(0);
+  const step = Math.max(0, Math.min(histStep, reached, steps.length - 1));
+  const key = steps[step];
+  const goStep = (n: number) => navigate(`${location.pathname}${location.search}`, { state: { ...(location.state as object | null), kycStep: n } });
+  const back = () => navigate(-1);
+  const [dirty, setDirty] = useState(false);
+  const touch = () => {
+    setDirty(true);
+    setReached((r) => Math.min(r, step));
+  };
+  useEffect(() => {
+    // 刚打开（含刷新）时历史里停在后面的步骤：资料已经没了，把这一条改回第 1 步
+    if (histStep > 0) navigate(`${location.pathname}${location.search}`, { replace: true, state: { ...(location.state as object | null), kycStep: 0 } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时做一次
+  }, []);
+  useEffect(() => {
+    // 填了没提交就刷新 / 关页：浏览器自己的"离开此页？"提示
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
   const [excluded, setExcluded] = useState<string[]>([]);
   useEffect(() => {
@@ -166,7 +197,10 @@ function KycForm({
   const upload = useRef<Upload | null>(null);
   useEffect(() => () => upload.current?.cancel(), []);
 
-  const set = (p: Partial<Profile>) => setProfile((x) => ({ ...x, ...p }));
+  const set = (p: Partial<Profile>) => {
+    touch();
+    setProfile((x) => ({ ...x, ...p }));
+  };
   const countries = useMemo(() => countryOptions(lang), [lang]);
   const countryExcluded = !!profile.country && excluded.includes(profile.country);
 
@@ -212,10 +246,12 @@ function KycForm({
       return;
     }
     if (key === 'files' && !validateFiles()) return;
-    setStep((x) => x + 1);
+    setReached((r) => Math.max(r, step + 1));
+    goStep(step + 1);
   }
 
   async function pick(k: string, f: File | undefined) {
+    touch();
     setFiles((x) => ({ ...x, [k]: f }));
     setFileErr((x) => ({ ...x, [k]: undefined }));
     if (!f) return;
@@ -252,6 +288,7 @@ function KycForm({
     try {
       upload.current = uploadKyc(form, setProgress);
       await upload.current.done;
+      setDirty(false);
       onDone();
     } catch (e) {
       setProgress(null);
@@ -352,21 +389,27 @@ function KycForm({
           <Form.Item label={t('kyc.f.expiry')} validateStatus={errors.expiry ? 'error' : undefined} help={errors.expiry}>
             <Input aria-label={t('kyc.f.expiry')} type="date" value={profile.expiry} min={serverDay ?? undefined} onChange={(e) => set({ expiry: e.target.value })} />
           </Form.Item>
-          <Nav step={step} onBack={() => setStep((x) => x - 1)} nextDisabled={countryExcluded} />
+          <Nav step={step} onBack={back} nextDisabled={countryExcluded} />
         </Form>
       )}
 
       {key === 'agree' && (
         <Form layout="vertical" className="kyc-section" noValidate data-testid="step-agree" onFinish={next}>
           <p>{t('kyc.agreeIntro')}</p>
-          <Checkbox checked={agree.terms} onChange={(e) => setAgree((a) => ({ ...a, terms: e.target.checked }))}>
+          <Checkbox checked={agree.terms} onChange={(e) => {
+            touch();
+            setAgree((a) => ({ ...a, terms: e.target.checked }));
+          }}>
             {t('kyc.agreeTerms', { v: view.agreementVersions?.TERMS ?? '' })}
           </Checkbox>
-          <Checkbox checked={agree.risk} onChange={(e) => setAgree((a) => ({ ...a, risk: e.target.checked }))}>
+          <Checkbox checked={agree.risk} onChange={(e) => {
+            touch();
+            setAgree((a) => ({ ...a, risk: e.target.checked }));
+          }}>
             {t('kyc.agreeRisk', { v: view.agreementVersions?.RISK ?? '' })}
           </Checkbox>
           {agreeErr && !(agree.terms && agree.risk) && <Alert type="error" showIcon message={t('err.AGREEMENT_REQUIRED')} data-testid="agree-error" />}
-          <Nav step={step} onBack={() => setStep((x) => x - 1)} />
+          <Nav step={step} onBack={back} />
         </Form>
       )}
 
@@ -394,7 +437,7 @@ function KycForm({
           {totalBytes() > KYC_TOTAL_MAX_MB * 1024 * 1024 && (
             <Alert type="error" showIcon message={t('kyc.up.tooLarge', { maxMb: KYC_FILE_MAX_MB, totalMb: KYC_TOTAL_MAX_MB })} />
           )}
-          <Nav step={step} onBack={() => setStep((x) => x - 1)} />
+          <Nav step={step} onBack={back} />
         </Form>
       )}
 
@@ -431,9 +474,9 @@ function KycForm({
             {uploading ? (
               <Button onClick={() => upload.current?.cancel()}>{t('kyc.up.cancel')}</Button>
             ) : (
-              step > 0 && <Button onClick={() => setStep((x) => x - 1)}>{t('kyc.back')}</Button>
+              step > 0 && <Button onClick={back}>{t('kyc.back')}</Button>
             )}
-            <Button type="primary" loading={uploading} onClick={() => void submit()} data-testid="kyc-submit">
+            <Button type="primary" loading={uploading} disabled={uploading} onClick={() => void submit()} data-testid="kyc-submit">
               {t(submitErr ? 'kyc.resubmit' : 'kyc.submit')}
             </Button>
           </div>

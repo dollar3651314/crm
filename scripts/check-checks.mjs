@@ -63,6 +63,7 @@ export const HAND_SCAN = {
   'check-db-accounts.mjs': 'compose 用 yaml 解析器读；建账号脚本里的 SQL 是 MySQL 方言、没有可靠的 node 解析器，按分号拆句、空白规范化后正则只认 CREATE USER / GRANT 两种固定写法，认不出的一律报；找密码变量名用词边界正则在服务定义的 JSON 文本里搜',
   'check-images.mjs': 'Dockerfile 没有现成的解析器，FROM 行格式固定按行认；yml 里的 image: 也按行认、带变量的一律报错，宁可误报',
   'check-migrations.mjs': 'MySQL 方言的 SQL 在 node 里没有可靠的解析器；按语句规范化后用正则匹配白名单，认不出的语句一律拒，不靠解析器也不会放过',
+  'check-sys-text.mjs': '读的是 Java 源码（node 里没有可用的 Java 解析器）：按括号、字符串配平取调用参数，正则只用来认中文字符、字符串字面量和把连续的 X 并成一个；规则本身就是正则（web/sysText.json 里的整句模式），前端同样用它翻译',
   'check-project-index.mjs': '读的是 Markdown 表格里反引号包起来的路径和配置里的名单正则（项目索引.config.json 的 lists），按行处理即可，没有需要语法树的结构',
   'split-index.mjs': '读的是项目索引 Markdown 的标题行、表格行和小节（按行处理），拼的只是文件名和指向表的前缀匹配，没有需要语法树的结构',
   'precheck-outsource.mjs': '外包交付预检：读的是 git diff 的文本、Markdown 完成表、Java 测试源码（node 里没有可用的 Java 解析器），JS / TS 测试和 Java 共用一套先去掉注释和字符串再按行认的扫描；审计、放宽测试两项明说是启发式，查不到的写法列在文件头',

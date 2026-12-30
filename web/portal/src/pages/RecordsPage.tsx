@@ -6,6 +6,7 @@ import { FUND_KINDS, FUND_STATES, type FundRecord, type FundRecordsPage, atSecon
 import { LoadError } from './common';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, type SpanValue } from './listSpan';
 import { PageHead } from '../components/PageHead';
+import { sysText } from '../lib/sysText';
 
 /**
  * 门户 › 资金记录（L16，原型"资金记录"页；crm-funds-list#1，AC-35-09）：本人的入金、出金、划转、人工调整，按时间新 → 旧。
@@ -32,7 +33,7 @@ function useNarrow(): boolean {
 }
 
 export function RecordsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const narrow = useNarrow();
   const [span, setSpan] = useState<SpanValue>({});
   const [kind, setKind] = useState<string | undefined>();
@@ -77,7 +78,7 @@ export function RecordsPage() {
     // crm-usdt-wording#1：入金实付和入账不一样（入账按两位小数）时附上实付，能和入金邮件、站内信对上
     if (r.kind === 'DEPOSIT' && r.paidAmount) return [r.chain, t('rec.paid', { v: r.paidAmount })].filter(Boolean).join(' · ');
     if (r.kind === 'DEPOSIT' || r.kind === 'WITHDRAW') return r.chain ?? '';
-    return r.note ?? '';
+    return sysText(r.note, i18n.language); // 英文界面系统说明翻成英文（crm-regression-fix-b#1 第 3 项）
   };
   const stateTag = (r: FundRecord) => <Tag color={STATE_COLOR[r.state]}>{t(`rec.state.${r.state}`, { defaultValue: r.state })}</Tag>;
   const items = data?.items ?? [];

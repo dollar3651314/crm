@@ -62,6 +62,12 @@ export function AppLayout() {
     <span className="me">
       <span data-testid="me-name">{me.name}</span>
       {me.testAdmin && <Tag color="orange">{t('shell.testAdmin')}</Tag>}
+      {/* 超管看得到当前跑的版本（提交号前 8 位），测试经理验收时核对测试服是哪个版本（crm-regression-fix-b） */}
+      {me.superAdmin && (
+        <span className="me-ver" data-testid="app-version">
+          {me.version ? t('shell.version', { v: me.version }) : t('shell.versionUnknown')}
+        </span>
+      )}
       <Button size="small" icon={<LogoutOutlined />} onClick={() => void logout()}>
         {t('shell.logout')}
       </Button>

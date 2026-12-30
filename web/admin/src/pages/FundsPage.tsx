@@ -182,7 +182,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
       <Table<WdRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || !!status || !!chain} title={t('funds.emptyWd')} desc="" onClear={() => { setSpan({}); setStatus(undefined); setChain(undefined); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('funds.more')}</Button>}
       </div>
       <Modal open={!!detail} title={t('funds.withdrawDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
         {detail && (
@@ -340,7 +340,7 @@ function Adjustments({ canView }: { canView: boolean }) {
       <Table<AdjRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || !!status || !!source} title={t('funds.emptyAdj')} desc="" onClear={() => { setSpan({}); setStatus(undefined); setSource(undefined); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('funds.more')}</Button>}
       </div>
       <Modal open={open} title={t('funds.adjCreate')} onCancel={() => setOpen(false)} onOk={() => void submit()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -462,7 +462,7 @@ function DepositExceptions({ canView }: { canView: boolean }) {
       <Table<DepRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || status !== 'PENDING'} title={t('funds.emptyDep')} desc="" onClear={() => { setSpan({}); setStatus('PENDING'); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('funds.more')}</Button>}
       </div>
       <ReasonModal
         open={!!action}
@@ -627,7 +627,7 @@ function Funds({ canView }: { canView: boolean }) {
       <Table<Row> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span)} title={t('funds.emptyTransfers')} desc="" onClear={() => { setSpan({}); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('funds.more')}</Button>}
       </div>
       <Modal open={!!detail} title={t('funds.detail')} footer={null} onCancel={() => setDetail(null)}>
         {detail && <pre data-testid="fund-detail">{JSON.stringify(detail, null, 2)}</pre>}

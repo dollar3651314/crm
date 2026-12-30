@@ -157,9 +157,9 @@ export function mt5PasswordProblem(p: string): 'length' | 'chars' | 'mix' | null
   return null;
 }
 
-/** 类型名按界面语言；没有就用类型码；都没有写"—" */
+/** 类型名按界面语言；没有就用类型码（英文界面先用类型码、最后才用中文名，crm-regression-fix-b#1 第 17 项）；都没有写"—" */
 export function typeName(o: { type: string | null; typeNameZh: string | null; typeNameEn: string | null }, zh: boolean): string {
-  return (zh ? o.typeNameZh : o.typeNameEn) || o.typeNameZh || o.type || '—';
+  return (zh ? o.typeNameZh || o.typeNameEn || o.type : o.typeNameEn || o.type || o.typeNameZh) || '—';
 }
 
 /** 金额显示两位小数（后端是 BigDecimal，JSON 里可能是数字或字符串）；没有写"—" */

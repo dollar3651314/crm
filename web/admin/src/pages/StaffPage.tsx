@@ -11,6 +11,7 @@ import { DataScopeLabel, dataScopeColumn, dataScopeOptions } from '../components
 import { ListEmpty, RangeTooLong, SpanFilter, rangeTooLong, spanParams, type SpanValue } from '../components/ListFilters';
 import { useListState } from '../listState';
 import { PageHead } from '../components/PageHead';
+import { roleLabel } from '../config/roleName';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
 export interface StaffRow {
@@ -102,7 +103,7 @@ function roleOptions(roles: RoleOption[], t: (k: string) => string) {
   return roles.map((r) => ({
     value: r.id,
     disabled: r.assignable === false,
-    label: r.assignable === false ? `${r.name}${t('staff.starRoleOnlySa')}` : r.name,
+    label: r.assignable === false ? `${roleLabel(r.code, r.name)}${t('staff.starRoleOnlySa')}` : roleLabel(r.code, r.name),
   }));
 }
 
@@ -196,7 +197,7 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
     }
   };
   return (
-    <Modal open={open} title={title} onCancel={onCancel} onOk={() => void submit()} okText={okText} okButtonProps={{ danger, loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+    <Modal open={open} title={title} onCancel={onCancel} onOk={() => void submit()} okText={okText} okButtonProps={{ danger, loading: busy, disabled: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <Alert type="warning" showIcon message={warn} style={{ marginBottom: 12 }} />
       {children}
       <label className="field">
@@ -270,7 +271,7 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
     }
   };
   return (
-    <Modal open={open} title={t('staff.create')} onCancel={onClose} onOk={() => void submit()} okText={t('staff.sendInvite')} okButtonProps={{ loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+    <Modal open={open} title={t('staff.create')} onCancel={onClose} onOk={() => void submit()} okText={t('staff.sendInvite')} okButtonProps={{ loading: busy, disabled: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <label className="field">
         <span className="field-label">{t('staff.email')}</span>
         <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -543,7 +544,7 @@ export function StaffListPage() {
                 </div>
                 {/* 标签灰、值正文色（三行一样，PR #27 第 3 轮复审 🟢E） */}
                 <div><span className="subtle">{t('staff.twofa')}{t('audit.colon')}</span><TwoFa r={r} /></div>
-                <div data-testid="staff-card-role"><span className="subtle">{t('staff.role')}{t('audit.colon')}</span>{r.roleName}</div>
+                <div data-testid="staff-card-role"><span className="subtle">{t('staff.role')}{t('audit.colon')}</span>{roleLabel(r.roleCode, r.roleName)}</div>
                 <div><span className="subtle">{t('role.scope')}{t('audit.colon')}</span><DataScopeLabel v={r.dataScope} /></div>
               </div>
             ))
@@ -567,7 +568,7 @@ export function StaffListPage() {
           // 角色名可能是一长串英文：宽屏只让这一列折行、定宽，别的列不折（第 1 批 D4-2 多了数据范围一列，1280 宽英文才放得下按钮）
           // D4-3：姓名、2FA 按内容宽以后，1280 英文的自动表格布局把长角色名挤到 109px（每行 5 个字母）；格子里包一层最小 8em 的块，
           // 挤不动角色列，宽度从最后登录（日期、时分可以分两行）那边来
-          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200, render: (v: string) => <span className="cell-min-role">{v}</span> },
+          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200, render: (v: string, r: StaffRow) => <span className="cell-min-role">{roleLabel(r.roleCode, v)}</span> },
           // 数据范围（D4-2）：表头、单元格都不折行（"数据范/围"，PR #27 联合审查 🟡1）
           dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope),
           { title: t('staff.email'), dataIndex: 'email' },
@@ -697,7 +698,7 @@ export function StaffDetailPage() {
         <Descriptions bordered size="small" column={{ xs: 1, md: 2 }}>
           <Descriptions.Item label={t('staff.name')}>{d.name}</Descriptions.Item>
           <Descriptions.Item label={t('staff.email')}>{d.email}</Descriptions.Item>
-          <Descriptions.Item label={t('staff.role')}>{d.roleName}</Descriptions.Item>
+          <Descriptions.Item label={t('staff.role')}>{roleLabel(d.roleCode, d.roleName)}</Descriptions.Item>
           <Descriptions.Item label={t('role.scope')}>
             <DataScopeLabel v={d.dataScope} />
           </Descriptions.Item>
