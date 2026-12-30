@@ -301,7 +301,8 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
         Map.entry("staff/{id}", String.valueOf(d.sales())), Map.entry("kyc/{applicationId}", String.valueOf(d.kycApp())),
         Map.entry("doc/{docId}", String.valueOf(d.kycDoc())), Map.entry("accounts/{login}", String.valueOf(d.login())), Map.entry("ib/{customerNo}", d.ibNo()),
         Map.entry("roles/{id}", String.valueOf(d.roleId())), Map.entry("mail-templates/{key}", "STAFF_INVITE"),
-        Map.entry("applications/{no}", d.ibApp()));
+        Map.entry("applications/{no}", d.ibApp()),
+        Map.entry("deals/{deal}", "1")); // crm-sim-console#2 查看某笔成交：只回模拟器给的成交摘要（登录号、品种、手数、盈亏），没有客户资料；模拟器没起也回 200 + 说明
     String[] seg = route.split("/");
     StringBuilder out = new StringBuilder();
     for (int i = 1; i < seg.length; i++) {
