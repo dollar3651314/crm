@@ -4335,6 +4335,104 @@ test('crm-demo-env#1 crm topup-sim deposit：进 mt5-sim 容器调 /sim/topup/de
   assert.equal(d.calls(), '');
 });
 
+test('crm-topup-sim-faults#1 crm topup-sim replay / pause：进 mt5-sim 容器调 /sim/topup/replay、/sim/topup/pause；deposit 输出事件号；参数不对 → 2、不碰容器；生产机拒绝、不进 mt5-sim', () => {
+  const home = () => ({ env: { CRM_HOME: demoHome() } });
+  // deposit 打印事件号（replay 要用）
+  let d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { eventId: 'evt_0123456789abcdef', type: 'deposit', status: 200, response: '{"ok":true}' } }) });
+  let r = restoreRun(['topup-sim', 'deposit', 'C11Z7T0BQ488', '10.123456'], sys(), d, '', home());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /事件号 evt_0123456789abcdef（造"回调重放"：sudo crm topup-sim replay evt_0123456789abcdef）/);
+  assert.deepEqual(d.execIn(), [{ customerId: 'C11Z7T0BQ488', amount: '10.123456', chain: 'TRC20' }], '实付 6 位小数原样发');
+
+  // replay：同一个事件号原样再发；crm-app 回 200（重复，只入一次）→ ✓
+  const dup = http(200, { retcode: '0 Done', answer: { eventId: 'evt_0123456789abcdef', type: 'deposit', status: 200, response: '{"accepted":true,"duplicate":true,"result":"DUPLICATE_SAME"}' } });
+  d = fakeDocker('', resolved(), { exec: dup });
+  r = restoreRun(['topup-sim', 'replay', 'evt_0123456789abcdef'], sys(), d, '', home());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /已把到账回调 evt_0123456789abcdef 原样再发一次/);
+  assert.match(r.stdout, /✓ crm-app 收下了（HTTP 200）：.*DUPLICATE_SAME/);
+  assert.match(d.calls(), /^cat <&3 _ POST \/sim\/topup\/replay$/m, '事件号不在命令行里，只经标准输入');
+  assert.deepEqual(d.execIn(), [{ eventId: 'evt_0123456789abcdef' }], '不带 --amount 就不发金额');
+  // replay --amount：同一事件号不同金额
+  d = fakeDocker('', resolved(), { exec: dup.replace('DUPLICATE_SAME', 'DIFFERENT_AMOUNT') });
+  r = restoreRun(['topup-sim', 'replay', 'evt_0123456789abcdef', '--amount', '20.5'], sys(), d, '', home());
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /换成金额 20\.5 USDT 再发一次（同一事件号不同金额/);
+  assert.deepEqual(d.execIn(), [{ eventId: 'evt_0123456789abcdef', amount: '20.5' }]);
+  // crm-app 拒收 → 退出 1；模拟器没有这个事件号（400）→ 退出 1、说原因
+  d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { eventId: 'evt_1', type: 'deposit', status: 401, response: '{"code":"TOPUP_SIGNATURE"}' } }) });
+  r = restoreRun(['topup-sim', 'replay', 'evt_1'], sys(), d, '', home());
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ crm-app 回 401/);
+  assert.deepEqual(d.execIn(), [{ eventId: 'evt_1' }], '只发了这一次，不重试');
+  d = fakeDocker('', resolved(), { exec: http(400, { retcode: '400 bad request', message: '没有这个到账回调（事件号不对，或不是到账回调）：evt_9' }) });
+  r = restoreRun(['topup-sim', 'replay', 'evt_9'], sys(), d, '', home());
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 模拟器没发（400）：没有这个到账回调/);
+  assert.deepEqual(d.execIn(), [{ eventId: 'evt_9' }], '只问了这一次，不重试');
+
+  // pause on / off
+  d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { paused: true, was: false } }) });
+  r = restoreRun(['topup-sim', 'pause', 'on'], sys(), d, '', home());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /✓ TopUP 模拟器已暂停服务/);
+  assert.match(r.stdout, /测完一定要恢复：sudo crm topup-sim pause off/);
+  assert.match(d.calls(), /^cat <&3 _ POST \/sim\/topup\/pause$/m);
+  assert.deepEqual(d.execIn(), [{ paused: true }], 'paused 是布尔值，不是字符串');
+  d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { paused: false, was: true } }) });
+  r = restoreRun(['topup-sim', 'pause', 'off'], sys(), d, '', home());
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✓ TopUP 模拟器已恢复服务/);
+  assert.deepEqual(d.execIn(), [{ paused: false }]);
+  d = fakeDocker('', resolved(), { exec: http(500, { retcode: '500', message: 'x' }) });
+  r = restoreRun(['topup-sim', 'pause', 'on'], sys(), d, '', home());
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 模拟器没改（500）/);
+  assert.deepEqual(d.execIn(), [{ paused: true }], '只发了这一次，不重试');
+  // status 显示暂停中
+  d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { running: true, paused: true, deposits: [], payouts: [], deliveries: [{ type: 'deposit', eventId: 'evt_1', status: 200 }] } }) });
+  r = restoreRun(['topup-sim', 'status'], sys(), d, '', home());
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /⚠ 暂停服务中（crm 调 TopUP 都是 503）：恢复执行 sudo crm topup-sim pause off/);
+  assert.match(r.stdout, /deposit evt_1 → crm-app 回 200/);
+  d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { running: true, paused: false, deposits: [], payouts: [], deliveries: [] } }) });
+  r = restoreRun(['topup-sim', 'status'], sys(), d, '', home());
+  assert.doesNotMatch(r.stdout, /暂停服务中/);
+
+  // 参数不对：退出 2，不碰容器
+  for (const args of [['topup-sim', 'replay'], ['topup-sim', 'replay', 'abc'], ['topup-sim', 'replay', 'evt_'], ['topup-sim', 'replay', 'evt_1 x'], ['topup-sim', 'replay', 'evt_1', '20'],
+    ['topup-sim', 'replay', 'evt_1', '--amount'], ['topup-sim', 'replay', 'evt_1', '--amount', '0'], ['topup-sim', 'replay', 'evt_1', '--amount', '0.00'], ['topup-sim', 'replay', 'evt_1', '--amount', '-1'],
+    ['topup-sim', 'replay', 'evt_1', '--amount', '1.1234567'], ['topup-sim', 'replay', 'evt_1', '--amount', '1', 'x'], ['topup-sim', 'replay', 'evt_1', '--fee', '1'],
+    ['topup-sim', 'pause'], ['topup-sim', 'pause', 'yes'], ['topup-sim', 'pause', 'on', 'x'], ['topup-sim', 'pause', 'ON']]) {
+    d = fakeDocker();
+    r = restoreRun(args, sys(), d, '', home());
+    assert.equal(r.status, 2, `${args.join(' ')}：${r.stdout}`);
+    assert.equal(d.calls(), '', `${args.join(' ')}：不碰容器`);
+  }
+  // 生产机拒绝：只记被拒，不进 mt5-sim（三种像生产的情况任一）
+  const launched = demoHome();
+  writeFileSync(join(launched, 'LAUNCHED'), '2026-12-25 Amos\n');
+  for (const [why, h, mk] of [
+    ['CRM_DEPLOY=production', demoHome({ CRM_DEPLOY: 'production' }), () => fakeDocker('', resolved(), { exec: dup })],
+    ['有上线标记', launched, () => fakeDocker('', resolved(), { exec: dup })],
+    ['compose 解析出 prod', demoHome(), () => fakeDocker('', PROD, { exec: dup })],
+  ]) {
+    for (const args of [['topup-sim', 'replay', 'evt_1'], ['topup-sim', 'replay', 'evt_1', '--amount', '5'], ['topup-sim', 'pause', 'on'], ['topup-sim', 'pause', 'off']]) {
+      d = mk();
+      r = restoreRun(args, sys(), d, '', { env: { CRM_HOME: h } });
+      assert.equal(r.status, 1, `${why} ${args.join(' ')}：${r.stdout}`);
+      assert.match(r.stdout, /拒绝：生产机不能用 crm topup-sim/, why);
+      assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], `${why} ${args.join(' ')}：只记被拒`);
+      assert.ok(!/_ POST \/sim\//.test(d.calls()), `${why} ${args.join(' ')}：不进 mt5-sim`);
+    }
+  }
+  d = fakeDocker('', resolved(), { exec: dup });
+  r = restoreRun(['topup-sim', 'pause', 'on'], sys({ ruid: 1000 }), d, '', home());
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /要用 root 运行/);
+  assert.equal(d.calls(), '');
+});
+
 // ---- crm-demo-env#4：crm demo-trade（给客户造成交，验收"交易"用；只给测试环境）----
 const TRADE_OK = http(200, { retcode: '0 Done', answer: {
   login: 500123, symbol: 'EURUSD', balance: 637.5,

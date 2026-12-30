@@ -45,6 +45,29 @@ public class TopUpSimController {
     }
   }
 
+  /**
+   * 回调重放（crm-topup-sim-faults#1）：{eventId: 到账回调的事件号, amount: 可选，换成这个金额 = 同一事件号不同金额}。
+   * 回 {eventId, type, status, response}，同 deposit。模拟器没启动 → 409；没有这个事件号、金额不对 → 400（不发）。
+   */
+  @PostMapping("/replay")
+  public ResponseEntity<Map<String, Object>> replay(@RequestBody Map<String, Object> b) {
+    if (!topup.running()) return ResponseEntity.status(409).body(Map.of("retcode", "409 not running", "message", "TopUP 模拟器没启动（没配端口或 Key / 签名密钥）"));
+    try {
+      return ResponseEntity.ok(WebApiController.ok(topup.replay(str(b, "eventId"), str(b, "amount"))));
+    } catch (IllegalArgumentException e) {
+      return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", e.getMessage()));
+    }
+  }
+
+  /** 暂停服务（crm-topup-sim-faults#1）：{paused: true | false} → {paused, was}。paused 不是布尔值 → 400、不改 */
+  @PostMapping("/pause")
+  public ResponseEntity<Map<String, Object>> pause(@RequestBody Map<String, Object> b) {
+    Object v = b == null ? null : b.get("paused");
+    if (!(v instanceof Boolean on)) return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "paused 要是 true 或 false"));
+    boolean was = topup.setPaused(on);
+    return ResponseEntity.ok(WebApiController.ok(Map.of("paused", on, "was", was)));
+  }
+
   private static String str(Map<String, Object> b, String k) {
     Object v = b == null ? null : b.get(k);
     return v == null ? null : v.toString();

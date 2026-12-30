@@ -100,9 +100,12 @@
 #                             只给测试环境（crm-demo-env#5）：mt5-sim 的数据丢了（换版本前还没落盘、数据卷被删）时，按 crm 库里的镜像（mt_account：登录号、组、杠杆、余额、信用）
 #                             把"crm 有、模拟器里没有"的 MT5 账号补回模拟器；已经在模拟器里的一个不动（丢数据之后新开的账号照旧）。只读查 crm 库，不改 crm。
 #                             不带 --confirm 只列出要补哪些、退出 2；补回来的只有账号和余额（成交、持仓补不回来；MT5 密码随机，客户在门户改 MT5 密码重设）。生产机拒绝
-#   crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status
+#   crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | replay <事件号> [--amount <金额>] | pause on|off | status
 #                             只给测试环境（crm-demo-env#1）：TopUP 模拟器假装这个客户往他的入金地址转了一笔，发签名对的到账回调给 crm-app（几秒内到账）；
-#                             status 看模拟器收到的到账、打款和最近的回调结果。生产机拒绝
+#                             金额最多 6 位小数（实付 10.123456 → crm 入账 10.12）。造意外情况（crm-topup-sim-faults#1，验收 X32）：replay 把这个事件号的
+#                             到账回调原样再发一次（crm 应当只入账一次），带 --amount 换成别的金额（同一事件号不同金额，crm 不入账、进财务待办）；
+#                             pause on 让模拟器"暂停服务"（开放 API 一律 503 service_unavailable，同 TopUP 维护），pause off 恢复。
+#                             status 看是否暂停、到账、打款和最近的回调结果（事件号给 replay 用）。生产机拒绝
 #   crm sim-mails <邮箱>      只给测试环境：看假邮箱（SMTP 模拟）最近发给这个邮箱的 5 封信（标题、验证码和链接），自己在门户注册、提现时取验证码用；超管也可以在后台"模拟邮箱（仅测试环境）"页看。生产机拒绝
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
@@ -1744,7 +1747,16 @@ if ib: print("这个客户有上级 IB：平仓那笔几分钟后出佣金明细
 else: print("这个客户没有上级 IB：不产生佣金。")
 print("再执行一次会再多 1 笔平仓成交（新成交号），已算过的成交不会重复算佣金。")' "$res" "$cno" "$ib"
 }
-topup_sim_usage() { say "用法：sudo crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status"; exit 2; }
+topup_sim_usage() { say "用法：sudo crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | replay <事件号> [--amount <金额>] | pause on|off | status"; exit 2; }
+# 到账回调投递结果（replay 用）：$1 = 模拟器回的 answer JSON；crm-app 回 200 → ✓、退出 0，别的 → ✗、退出 1
+topup_sim_delivery() { python3 -c '
+import json, sys
+d = (json.loads(sys.argv[1]).get("answer") or {})
+st = d.get("status")
+print("  事件号 %s（再发一次：sudo crm topup-sim replay %s）" % (d.get("eventId"), d.get("eventId")))
+res = (d.get("response") or "")[:300]
+if st == 200: print("✓ crm-app 收下了（HTTP 200）：%s" % res)
+else: print("✗ crm-app 回 %s：%s" % (st, res)); sys.exit(1)' "$1"; }
 cmd_topup_sim() {
   local action="${1:-}" out code res
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm topup-sim …）"; exit 2; }
@@ -1763,7 +1775,39 @@ import json, sys
 d = (json.loads(sys.argv[1]).get("answer") or {})
 st = d.get("status")
 if st == 200: print("✓ 已发到账回调，crm-app 收下了（%s USDT，%s）：刷新门户看钱包余额" % (sys.argv[2], sys.argv[3]))
-else: print("✗ 已发到账回调，crm-app 回 %s：%s" % (st, (d.get("response") or "")[:300])); sys.exit(1)' "$res" "$3" "${4:-TRC20}" ;;
+else: print("✗ 已发到账回调，crm-app 回 %s：%s" % (st, (d.get("response") or "")[:300]))
+print("  事件号 %s（造\"回调重放\"：sudo crm topup-sim replay %s）" % (d.get("eventId"), d.get("eventId")))
+sys.exit(0 if st == 200 else 1)' "$res" "$3" "${4:-TRC20}" ;;
+    replay)
+      # crm-topup-sim-faults#1：同一个事件号再发一次（可换金额）；参数在碰容器之前核
+      local amount=""
+      [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --amount ]; } || topup_sim_usage
+      [[ "$2" =~ ^evt_[A-Za-z0-9]{1,64}$ ]] || { say "事件号是 evt_ 开头的一串字母数字（sudo crm topup-sim status 的\"最近的回调\"、deposit 的输出里有）"; exit 2; }
+      if [ "$#" -eq 4 ]; then
+        [[ "$4" =~ ^[0-9]{1,9}(\.[0-9]{1,6})?$ ]] && [[ ! "$4" =~ ^0+(\.0+)?$ ]] || { say "--amount 要是大于 0 的数字（最多 6 位小数），例如 20 或 10.5"; exit 2; }
+        amount=$4
+      fi
+      demo_refuse_production topup-sim ""
+      if [ -n "$amount" ]; then out="$(sim_call POST /sim/topup/replay "$(json_obj eventId "$2" amount "$amount")")" || exit 4
+      else out="$(sim_call POST /sim/topup/replay "$(json_obj eventId "$2")")" || exit 4; fi
+      { read -r code; read -r res; } < <(ops_json <<< "$out")
+      if [ "$code" != 200 ]; then say "✗ 模拟器没发（$code）：$(restore_refusal "$res")"; exit 1; fi
+      if [ -n "$amount" ]; then say "已把到账回调 $2 换成金额 $amount USDT 再发一次（同一事件号不同金额：crm 不再入账，记\"金额不一致\"进后台\"资金管理 › 入金回调待财务\"）："
+      else say "已把到账回调 $2 原样再发一次（回调重放：crm 应当只入账一次，钱包余额不变、不再发通知）："; fi
+      topup_sim_delivery "$res" ;;
+    pause)
+      [ "$#" -eq 2 ] && { [ "$2" = on ] || [ "$2" = off ]; } || topup_sim_usage
+      demo_refuse_production topup-sim ""
+      local flag=false; [ "$2" = on ] && flag=true
+      out="$(sim_call POST /sim/topup/pause "{\"paused\":$flag}")" || exit 4
+      { read -r code; read -r res; } < <(ops_json <<< "$out")
+      [ "$code" = 200 ] || { say "✗ 模拟器没改（$code）：$(restore_refusal "$res")"; exit 1; }
+      if [ "$2" = on ]; then
+        say "✓ TopUP 模拟器已暂停服务：crm 调 TopUP 一律收到 503 service_unavailable（取入金地址、打款、查到账、查付款都不通；到账、打款完成的回调照发）。"
+        say "  门户入金页取新地址会提示\"入金地址暂时取不到，请稍后重试\"；测完一定要恢复：sudo crm topup-sim pause off（模拟器重启后仍是暂停的）"
+      else
+        say "✓ TopUP 模拟器已恢复服务"
+      fi ;;
     status)
       [ "$#" -eq 1 ] || topup_sim_usage
       demo_refuse_production topup-sim ""
@@ -1774,6 +1818,7 @@ else: print("✗ 已发到账回调，crm-app 回 %s：%s" % (st, (d.get("respon
 import json, sys
 a = json.loads(sys.argv[1]).get("answer") or {}
 print("TopUP 模拟器：%s" % ("在跑" if a.get("running") else "没起（.env 里没有 CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET？等下一次 crm update 补上）"))
+if a.get("paused"): print("⚠ 暂停服务中（crm 调 TopUP 都是 503）：恢复执行 sudo crm topup-sim pause off")
 print("到账 %d 笔、打款 %d 笔；最近的回调：" % (len(a.get("deposits") or []), len(a.get("payouts") or [])))
 for d in (a.get("deliveries") or [])[-5:]: print("  %s %s → crm-app 回 %s" % (d.get("type"), d.get("eventId"), d.get("status")))' "$res" ;;
     *) topup_sim_usage ;;
