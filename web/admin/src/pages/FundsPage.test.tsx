@@ -85,6 +85,8 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
   expect(await screen.findByTestId('withdraw-detail')).toHaveTextContent('NEW_ADDRESS');
+  // #263 审查 🟡3：风险标记另外按中文显示
+  expect(screen.getAllByTestId('withdraw-risk').map((x) => x.textContent)).toEqual(['首次出金', '新地址']);
 });
 
 

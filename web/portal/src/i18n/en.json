@@ -87,6 +87,7 @@
   "err": {
     "network": "Can't reach the server. What you entered is kept.",
     "TOO_FREQUENT": "Too many attempts. Try again in {{minutes}} min.",
+    "WITHDRAW_RATE_LIMITED": "Too many withdrawal submissions: up to {{limit}} per minute, and rejected ones count too. Try again in {{minutes}} min; your verification code is still valid.",
     "LIMITER_code": "System busy. No code was sent. Please try later.",
     "LIMITER_submit": "System busy. Nothing was submitted. Please try later.",
     "BUSY": "Too busy right now. Please retry shortly.",
@@ -135,6 +136,7 @@
     "sendCode": "Send code",
     "resend": "Resend",
     "resendIn": "Resend in {{s}}s",
+    "resendInMin": "Resend in about {{m}} min",
     "codeSent": "Sending a code to {{email}} (valid {{expireMinutes}} min). Resend in {{resendSeconds}}s. Check spam if it doesn't arrive.",
     "taken": "This email is already registered. <a>Sign in</a>",
     "code": "Verification code",
@@ -537,6 +539,7 @@
     "codePlaceholder": "6-digit code",
     "sendCode": "Send code",
     "resendIn": "Resend in {{seconds}}s",
+    "resendInMin": "Resend in about {{m}} min",
     "codeSent": "Code sent. Check your email.",
     "submit": "Submit withdrawal",
     "requestHint": "Clicking repeatedly on a slow network, or clicking again after a failure, still creates one request. Submitting once in each of two windows creates two.",
@@ -566,6 +569,9 @@
       "WAIT_PAYMENT": "Payment processing",
       "REFUNDED": "Payment failed, refunded to wallet",
       "WITHDRAWN": "Withdrawn",
+      "FAILED": "Failed",
+      "FAILED_VOID": "Failed",
+      "PENDING_FIN_CONFIRM": "Payment processing",
       "REJECTED": "Rejected"
     },
     "unknown": "The withdrawal result is unknown. Do not submit it again; check back later."

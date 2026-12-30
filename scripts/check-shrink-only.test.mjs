@@ -78,6 +78,30 @@ test('绕过：名单字段改名、删掉、声明两次都读不出来（直�
   assert.equal(fieldInit(lex('class A { void f() { EXEMPT = Set.of("/x"); } }'), 'EXEMPT'), null, '赋值语句不是字段声明');
 });
 
+test('绕过：脚本里的豁免对象（check-usdt 的 ALLOW）加一个键报；删键、改理由通过；展开、计算键、声明两次认不出直接报（#265 审查 🟡4）', () => {
+  const JS = { kind: 'jsKeys', field: 'ALLOW' };
+  const src = (body) => `// ALLOW 注释里的 { 'x': 1 } 不算\nexport const ALLOW = ${body};\nconst OTHER = { 'z': 'zz' };`;
+  assert.deepEqual(read(JS, src(`{ 'web/a.tsx': '理由一二三四五六七八九', b: "理由" }`)), ['web/a.tsx', 'b']);
+  assert.equal(diff(JS, src(`{ 'web/a.tsx': '理由', 'web/b.tsx': '理由' }`), src(`{ 'web/a.tsx': '理由' }`)).length, 1);
+  assert.deepEqual(diff(JS, src(`{}`), src(`{ 'web/a.tsx': '理由' }`)), []);
+  assert.deepEqual(diff(JS, src(`{ 'web/a.tsx': '改了理由' }`), src(`{ 'web/a.tsx': '理由' }`)), []);
+  assert.deepEqual(diff(JS, src(`{ 'web/a.tsx': { why: '嵌套', n: 1 } }`), src(`{ 'web/a.tsx': '理由' }`)), [], '值里的对象不当键');
+  assert.throws(() => read(JS, src(`{ ...MORE }`)), /展开/);
+  assert.throws(() => read(JS, src(`{ ['web/' + 'a.tsx']: '理由' }`)), /展开|计算键/);
+  assert.throws(() => read(JS, src(`{}`) + src(`{}`)), /两次/);
+  assert.throws(() => read(JS, 'export const ALLOW2 = {};'), /找不到常量/);
+  assert.throws(() => read(JS, src(`Object.fromEntries([])`)), /对象字面量/);
+});
+
+test('绕过：模板种子允许写 USD 的最后版本 LAST_LEGACY_VERSION 调大要报（#265 审查 🟡4）', () => {
+  const L = LISTS.find((l) => l.field === 'LAST_LEGACY_VERSION');
+  assert.ok(L && L.kind === 'int');
+  const v = (n) => `class C { static final int LAST_LEGACY_VERSION = ${n}; }`;
+  assert.equal(diff(L, v(71), v(70)).length, 1);
+  assert.deepEqual(diff(L, v(70), v(70)), []);
+  assert.ok(LISTS.some((l) => l.file === 'scripts/check-usdt.mjs' && l.kind === 'jsKeys' && l.field === 'ALLOW'));
+});
+
 test('绕过：列表时间筛选缺口加一个 gap 列表', () => {
   const cat = (...gaps) => JSON.stringify({ lists: [{ id: 'L1', timeDefault: '30d' }, ...gaps.map((id) => ({ id, timeDefault: 'gap' }))] });
   assert.equal(diff(GAP, cat('L16', 'L17'), cat('L16')).length, 1);

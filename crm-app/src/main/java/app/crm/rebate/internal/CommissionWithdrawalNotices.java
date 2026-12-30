@@ -51,8 +51,8 @@ public class CommissionWithdrawalNotices {
             "Your commission withdrawal of " + amount + " USDT has arrived in your wallet" + (repaid ? "; " + rep + " USDT was used to repay your debt" : "") + "."));
         case REJECTED -> {
           String why = e.reason() == null ? "请联系客服" : e.reason();
-          customers.inOwnTxLocked(e.customerId(), () -> customers.addNotice(e.customerId(), "E-29", "提佣未通过", "Commission withdrawal rejected",
-              "你的提佣申请（" + amount + " USDT）未通过：" + why + "。金额已退回佣金钱包。",
+          customers.inOwnTxLocked(e.customerId(), () -> customers.addNotice(e.customerId(), "E-29", "提佣已驳回", "Commission withdrawal rejected",
+              "你的提佣申请（" + amount + " USDT）已驳回：" + why + "。金额已退回佣金钱包。",
               "Your commission withdrawal of " + amount + " USDT was rejected: " + why + ". The amount has been returned to your commission wallet."));
           mailer.send(TemplateKey.CUST_CWD_REJECTED, customers.get(e.customerId()).email(),
               MailVars.of().put("amount", amount).put("reason", why));

@@ -75,6 +75,14 @@ export function cooldownSeconds(e: unknown): number {
   return Number.isFinite(s) && s > 0 ? Math.ceil(s) : 0;
 }
 
+/**
+ * 发码按钮倒计时超过 120 秒时改按分钟显示（Amos 12-30 定：120 秒以内按秒倒计时，超过显示"约 N 分钟后可重发"，向上取整；
+ * crm-regression-fix-a#1 #263 审查遗留）。返回 0 表示按秒显示
+ */
+export function waitMinutes(seconds: number): number {
+  return seconds > 120 ? Math.ceil(seconds / 60) : 0;
+}
+
 /** 429 的"x 分钟"：retryAfter 秒向上取整成分钟（方案 3 通用规则：前端分不出是哪种限流，一律通用） */
 export function retryMinutes(e: ApiError): number {
   const s = Number(e.extra.retryAfter);
@@ -87,6 +95,8 @@ export function retryMinutes(e: ApiError): number {
  */
 export function errorText(t: TFunction, e: unknown, scene: 'code' | 'submit' | 'other' = 'other'): string {
   if (!(e instanceof ApiError)) return t('err.network');
+  // #263 审查 🟡2：出金提交限次要讲清每分钟几次、被拒的也算
+  if (e.code === 'WITHDRAW_RATE_LIMITED') return t('err.WITHDRAW_RATE_LIMITED', { limit: e.extra.limit ?? 3, minutes: retryMinutes(e) });
   if (e.status === 429) return t('err.TOO_FREQUENT', { minutes: retryMinutes(e) });
   if (e.code === 'LIMITER_UNAVAILABLE') return t(scene === 'code' ? 'err.LIMITER_code' : 'err.LIMITER_submit');
   if (e.code === 'BUSY') return t('err.BUSY');
