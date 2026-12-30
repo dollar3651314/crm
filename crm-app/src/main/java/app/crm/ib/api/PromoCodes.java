@@ -27,6 +27,19 @@ public interface PromoCodes {
   /** 按推广码找；空串、不存在、IB 节点停用、IB 的客户账号被禁用（AC-01-04）都返回空（不抛错，AC-01-54 要能照常提交） */
   Optional<Resolved> resolve(String code);
 
+  /** {@link #whyInvalid} 的原因：格式不对（全角、中间有空格、太长等，去首尾空白、转大写后不是 IB + 8 位十六进制） */
+  String BAD_FORMAT = "BAD_FORMAT";
+  /** {@link #whyInvalid} 的原因：格式对，但没有这个码 */
+  String NOT_FOUND = "NOT_FOUND";
+  /** {@link #whyInvalid} 的原因：码在，但 IB 节点停用或 IB 的客户账号被禁用 */
+  String IB_DISABLED = "IB_DISABLED";
+
+  /**
+   * crm-proto-gap-2 新 13：手填的推广码为什么无效——只给后台标注用，<b>不回给客户</b>（客户那边照常注册、不提示，防探测哪些码有效）。
+   * 没填（空、只有空白）或有效 → 空；否则 {@link #BAD_FORMAT} / {@link #NOT_FOUND} / {@link #IB_DISABLED}。
+   */
+  Optional<String> whyInvalid(String code);
+
   /** 推广码的格式：IB + 8 位十六进制（大写；{@link #codeFor} 只生成这种） */
   Pattern FORMAT = Pattern.compile("IB[0-9A-F]{8}");
 

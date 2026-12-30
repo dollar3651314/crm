@@ -67,6 +67,9 @@ interface Account {
 
 interface CustomerDetail extends Omit<CustomerRow, 'tags'> {
   promoCode: string | null;
+  /** crm-proto-gap-2 新 13：注册时手填、但无效的推广码原文和原因（BAD_FORMAT / NOT_FOUND / IB_DISABLED；只在后台看，客户那边不提示） */
+  badPromoCode?: string | null;
+  badPromoReason?: string | null;
   kycLocked: boolean;
   tags: { id: number; name: string }[];
   followUps: FollowUp[];
@@ -261,10 +264,12 @@ interface Filters extends ListState {
   source?: string;
   country?: string;
   parentIb?: string;
+  /** crm-proto-gap-2 新 13：只看注册时带了无效推广码的（手填或推广链接带来的都算，#270 审查 🟡1）（'true'） */
+  badPromo?: string;
 }
 const DEFAULTS: Filters = { q: '', sort: 'desc', size: 10 };
 const CLEARED: Partial<Filters> = {
-  q: '', status: undefined, tagId: undefined, salesId: undefined, verified: undefined, source: undefined, country: undefined, parentIb: undefined, span: undefined, from: undefined, to: undefined,
+  q: '', status: undefined, tagId: undefined, salesId: undefined, verified: undefined, source: undefined, country: undefined, parentIb: undefined, badPromo: undefined, span: undefined, from: undefined, to: undefined,
 };
 const SOURCES = ['PROMO_LINK', 'PROMO_CODE', 'NATURAL', 'IB_INVITE'];
 
@@ -331,7 +336,7 @@ function CustomerList({ me }: { me: Me | null }) {
       const v = sp[k];
       if (v) ps.set(k, v);
     }
-    for (const k of ['status', 'tagId', 'salesId', 'verified', 'source'] as const) {
+    for (const k of ['status', 'tagId', 'salesId', 'verified', 'source', 'badPromo'] as const) {
       const v = f[k];
       if (v) ps.set(k, v);
     }
@@ -348,6 +353,7 @@ function CustomerList({ me }: { me: Me | null }) {
     { kind: 'span' },
     { kind: 'select', key: 'status', label: t('cust.col.status'), testId: 'f-status', options: ['REGISTERED', 'ACTIVE', 'DISABLED'].map((v) => ({ value: v, label: t(`cust.st.${v}`) })) },
     { kind: 'select', key: 'verified', label: t('cust.col.kyc'), testId: 'f-verified', options: [{ value: 'true', label: t('cust.kycOk') }, { value: 'false', label: t('cust.kycNo') }] },
+    { kind: 'select', key: 'badPromo', label: t('cust.fBadPromo'), testId: 'f-bad-promo', options: [{ value: 'true', label: t('cust.badPromoOnly') }] },
     { kind: 'select', key: 'tagId', label: t('cust.tag'), testId: 'f-tag', options: tags.map((x) => ({ value: String(x.id), label: x.name })) },
     { kind: 'select', key: 'source', label: t('cust.col.source'), testId: 'f-source', options: SOURCES.map((v) => ({ value: v, label: sourceText(t, v) })) },
     { kind: 'text', key: 'country', label: t('cust.fCountry'), testId: 'f-country', className: 'f-q' },
@@ -828,6 +834,12 @@ function CustomerDetailView({ me }: { me: Me | null }) {
               <Descriptions.Item label={t('cust.col.country')}>{d.countryCode}</Descriptions.Item>
               <Descriptions.Item label={t('cust.col.created')}>{at(d.createdAt)}</Descriptions.Item>
               <Descriptions.Item label={t('cust.col.source')}>{sourceText(t, d.refSource)}{d.promoCode ? <span className="subtle mono"> · {d.promoCode}</span> : null}</Descriptions.Item>
+              {d.badPromoReason && (
+                // crm-proto-gap-2 新 13：注册时带的推广码无效（手填或链接带来，后台不区分；客户那边没提示）；要改归属用"换上级"
+                <Descriptions.Item label={t('cust.badPromo')}>
+                  <span data-testid="cust-bad-promo"><span className="mono">{d.badPromoCode || '—'}</span> · {t(`cust.badPromoWhy.${d.badPromoReason}`, { defaultValue: d.badPromoReason })}</span>
+                </Descriptions.Item>
+              )}
               <Descriptions.Item label={t('cust.defaultParent')}><span data-testid="cust-parent"><ParentIb r={d} /></span></Descriptions.Item>
               <Descriptions.Item label={t('cust.col.sales')}><span data-testid="cust-sales"><SalesCell r={d} /></span></Descriptions.Item>
               <Descriptions.Item label={t('cust.col.status')}><CustomerStatus v={d.status} /></Descriptions.Item>

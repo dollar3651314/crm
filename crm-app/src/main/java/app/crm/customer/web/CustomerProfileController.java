@@ -48,9 +48,10 @@ public class CustomerProfileController {
       @RequestParam(required = false) Boolean verified, @RequestParam(required = false) String span, @RequestParam(required = false) String from,
       @RequestParam(required = false) String to, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
       @RequestParam(required = false) String source, @RequestParam(required = false) String country, @RequestParam(required = false) String parentIb,
+      @RequestParam(required = false) Boolean badPromo,
       HttpServletRequest req) {
     return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, salesId, unassigned, verified, span, from, to,
-        new CustomerProfileService.MoreFilter(source, country, parentIb), size, after);
+        new CustomerProfileService.MoreFilter(source, country, parentIb, badPromo), size, after);
   }
 
   /**

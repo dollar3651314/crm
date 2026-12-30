@@ -1304,7 +1304,15 @@
     "kpiFunded": "已入金",
     "kpiWalletSum": "钱包余额合计 USDT",
     "fCountry": "国家代码",
-    "fParentIb": "上级 IB 客户号"
+    "fParentIb": "上级 IB 客户号",
+    "fBadPromo": "无效推广码",
+    "badPromoOnly": "只看注册时带了无效推广码的",
+    "badPromo": "注册时带的推广码无效",
+    "badPromoWhy": {
+      "BAD_FORMAT": "格式不对（全角、中间有空格等）",
+      "NOT_FOUND": "没有这个码",
+      "IB_DISABLED": "IB 已停用或被禁用"
+    }
   },
   "asg": {
     "sub": "有上级的客户跟 IB 的销售；自然流量按国家规则分，都不中的进待分配池。以确认那一刻为界：之前的业绩留原销售，之后算新销售。",

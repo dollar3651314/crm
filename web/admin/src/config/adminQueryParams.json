@@ -90,7 +90,7 @@
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
     "/api/admin/sim-mailbox": ["to"],
     "/api/admin/audit/options": ["from", "span", "to"],
-    "/api/admin/customers": ["after", "country", "from", "hasFollowUp", "parentIb", "q", "salesId", "size", "source", "span", "status", "tagId", "to", "unassigned", "verified"],
+    "/api/admin/customers": ["after", "badPromo", "country", "from", "hasFollowUp", "parentIb", "q", "salesId", "size", "source", "span", "status", "tagId", "to", "unassigned", "verified"],
     "/api/admin/customers/handover-preview": ["fromStaff"],
     "/api/admin/customers/tags": ["after", "size"],
     "/api/admin/funds/ledger": ["after", "from", "q", "size", "span", "status", "to", "type"],

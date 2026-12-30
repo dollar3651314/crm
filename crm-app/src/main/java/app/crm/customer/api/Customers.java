@@ -61,6 +61,12 @@ public interface Customers {
   /** 邮箱验证通过的时刻（注册时验证码验过才算） */
   void markEmailVerified(long id, LocalDateTime atUtc);
 
+  /**
+   * crm-proto-gap-2 新 13：注册时手填的推广码无效——记下原文（去首尾空白，超过 64 字截断）和原因（{@code PromoCodes.BAD_FORMAT / NOT_FOUND / IB_DISABLED}），
+   * 只给后台看（客户列表筛选、档案），客户那边不提示
+   */
+  void markBadPromo(long id, String rawCode, String reason);
+
   /** 登录成功：清空错误次数和锁定 */
   void loginOk(long id, LocalDateTime atUtc);
 
