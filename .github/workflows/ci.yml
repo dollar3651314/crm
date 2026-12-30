@@ -811,7 +811,8 @@ jobs:
       - name: 装 Playwright
         working-directory: e2e
         run: ../scripts/ci-playwright.sh install
-      - name: crm demo-seed → 门户、后台看数据 → 门户入金经模拟器到账
+      # crm-topup-sim-faults#1：同一步接着跑 TopUP 模拟器造意外情况（验收 X32）——回调重放只入一次、实付和入账不一致 / 同号不同额进财务待办、暂停服务时门户提示且不重复下单
+      - name: crm demo-seed → 门户、后台看数据 → 门户入金经模拟器到账 → TopUP 回调重放、金额不一致、暂停服务
         working-directory: e2e
         env:
           CRM_E2E_INFERRED_REQUIRED: "1"
@@ -820,7 +821,7 @@ jobs:
           CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
         run: |
           ../scripts/demo-seed-ci.sh "$RUNNER_TEMP/crm-stack.env" "$CRM_DEMO_CREDS"
-          npx playwright test -c playwright.demo.config.ts demo-seed.spec.ts
+          npx playwright test -c playwright.demo.config.ts demo-seed.spec.ts demo-topup-faults.spec.ts
       # crm-demo-env#4：验收清单 A8（交易）——真执行 `crm demo-trade` 给演示客户造成交，门户看持仓、后台同步余额，等算佣核对上级 IB 的佣金（IB 门户、后台），
       # 再执行一次只多算新成交；加客户不存在、没有 MT5 账号、亏损超余额、保证金不够等拒绝。算佣只算 MT5 时间 2 分钟前的成交，这一步要 6～8 分钟
       - name: crm demo-trade → 门户看持仓 → 上级 IB 佣金（IB 门户、后台）

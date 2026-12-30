@@ -168,6 +168,103 @@ class TopUpSimTest {
   }
 
   @Test
+  void 回调重放_同一个事件号同样的data重新签名_换金额只改amount和credited_没有这个事件号不发() throws Exception {
+    assertThat(call("POST", "/api/v1/customers", "{\"customer_id\":\"CDEMO4\"}", "idem-4001").statusCode()).isEqualTo(200);
+    TopUpSim.Delivery first = sim.deposit("CDEMO4", "TRC20", "10.123456");
+    JsonNode a = JSON.readTree(callbacks.get(0).body());
+    assertThat(a.path("data").path("amount").asString()).as("实付原样 6 位小数").isEqualTo("10.123456");
+
+    TopUpSim.Delivery again = sim.replay(first.eventId(), null);
+    assertThat(again.eventId()).isEqualTo(first.eventId());
+    assertThat(again.status()).isEqualTo(200);
+    assertThat(callbacks).hasSize(2);
+    Callback cb = callbacks.get(1);
+    assertThat(cb.eventId()).as("请求头里的事件号也一样").isEqualTo(first.eventId());
+    assertThat(cb.sig()).isEqualTo(hmac(SECRET, cb.ts() + "\n" + cb.body()));
+    JsonNode b = JSON.readTree(cb.body());
+    assertThat(b.path("id").asString()).isEqualTo(first.eventId());
+    assertThat(b.path("type").asString()).isEqualTo("deposit");
+    assertThat(b.path("data")).as("data 和第一次一字不差").isEqualTo(a.path("data"));
+    assertThat(sim.state().get("deposits")).as("重放不记新的到账").asList().hasSize(1);
+
+    TopUpSim.Delivery diff = sim.replay(first.eventId(), "20");
+    assertThat(diff.eventId()).isEqualTo(first.eventId());
+    JsonNode c = JSON.readTree(callbacks.get(2).body());
+    assertThat(c.path("data").path("amount").asString()).isEqualTo("20.00");
+    assertThat(c.path("data").path("credited").asString()).isEqualTo("20.00");
+    assertThat(c.path("data").path("txid").asString()).as("别的不变").isEqualTo(a.path("data").path("txid").asString());
+    assertThat(sim.replay(first.eventId(), null).status()).isEqualTo(200);
+    assertThat(JSON.readTree(callbacks.get(3).body()).path("data").path("amount").asString()).as("换金额那次不改记下的原文").isEqualTo("10.123456");
+
+    int before = callbacks.size();
+    assertThatThrownBy(() -> sim.replay("evt_nosuch", null)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("没有这个到账回调");
+    assertThatThrownBy(() -> sim.replay(null, null)).isInstanceOf(IllegalArgumentException.class);
+    for (String bad : new String[] {"0", "-1", "abc", "1.1234567"}) {
+      assertThatThrownBy(() -> sim.replay(first.eventId(), bad)).as(bad).isInstanceOf(IllegalArgumentException.class);
+    }
+    // 打款完成的回调不能当到账重放
+    String body = "{\"kind\":\"payout\",\"chain\":\"tron\",\"to\":\"TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7\",\"amount\":\"5.00\",\"customer_id\":\"CDEMO4\"}";
+    assertThat(call("POST", "/api/v1/withdrawals", body, "idem-4002").statusCode()).isEqualTo(200);
+    for (int i = 0; i < 100 && sim.payoutsAcknowledged() < 1; i++) Thread.sleep(50);
+    String wdEvent = callbacks.get(callbacks.size() - 1).eventId();
+    int afterPayout = callbacks.size();
+    assertThatThrownBy(() -> sim.replay(wdEvent, null)).isInstanceOf(IllegalArgumentException.class);
+    assertThat(callbacks).hasSize(afterPayout);
+    assertThat(afterPayout).as("被拒的重放一个都没发").isEqualTo(before + 1);
+  }
+
+  @Test
+  void 暂停服务_下单查状态都回503_什么都不建_回调照发_退出后照常() throws Exception {
+    assertThat(call("POST", "/api/v1/customers", "{\"customer_id\":\"CDEMO5\"}", "idem-5001").statusCode()).isEqualTo(200);
+    assertThat(sim.setPaused(true)).isFalse();
+    assertThat(sim.state().get("paused")).isEqualTo(true);
+    String wd = "{\"kind\":\"payout\",\"chain\":\"tron\",\"to\":\"TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7\",\"amount\":\"5.00\",\"customer_id\":\"CDEMO5\"}";
+    for (String[] r : new String[][] {{"POST", "/api/v1/customers", "{\"customer_id\":\"CDEMO6\"}"}, {"POST", "/api/v1/orders", "{\"customer_id\":\"CDEMO5\",\"chain\":\"eth\"}"},
+        {"POST", "/api/v1/withdrawals", wd}, {"GET", "/api/v1/customers?customer_id=CDEMO5", null}, {"GET", "/api/v1/deposits?customer_id=CDEMO5", null},
+        {"GET", "/api/v1/withdrawals?withdrawal_no=WD-1", null}, {"GET", "/api/v1/balance", null}}) {
+      HttpResponse<String> res = call(r[0], r[1], r[2], r[0].equals("POST") ? "idem-p-" + r[1].length() + r[0] : null);
+      assertThat(res.statusCode()).as(r[0] + " " + r[1]).isEqualTo(503);
+      assertThat(JSON.readTree(res.body()).path("error").path("code").asString()).isEqualTo("service_unavailable");
+    }
+    // 签名不对的也是 503（维护在验签之前）
+    assertThat(call("POST", "/api/v1/customers", "{}", KEY, "wrong", Instant.now().getEpochSecond(), "idem-5009").statusCode()).isEqualTo(503);
+    // 暂停期间被挡的请求什么都没建：没有新客户、没有地址、没有付款；幂等记录也没留（退出后同一个幂等键照常建）
+    assertThat(sim.state().get("customers")).isEqualTo(1);
+    assertThat(sim.state().get("payouts")).asList().isEmpty();
+    // 到账回调照发（客户转账不受 TopUP 维护影响）
+    assertThat(sim.deposit("CDEMO5", "TRC20", "3").status()).isEqualTo(200);
+
+    assertThat(sim.setPaused(false)).isTrue();
+    assertThat(sim.state().get("paused")).isEqualTo(false);
+    assertThat(call("POST", "/api/v1/withdrawals", wd, "idem-p-" + "/api/v1/withdrawals".length() + "POST").statusCode()).as("同一个幂等键：暂停时没记，现在照常建").isEqualTo(200);
+    assertThat(call("GET", "/api/v1/customers?customer_id=CDEMO5", null, null).statusCode()).isEqualTo(200);
+    assertThat(call("POST", "/api/v1/orders", "{\"customer_id\":\"CDEMO5\",\"chain\":\"eth\"}", "idem-5010").statusCode()).isEqualTo(403);
+    sim.setPaused(true);
+    sim.reset();
+    assertThat(sim.paused()).as("reset（/sim/reset）也退出暂停").isFalse();
+  }
+
+  @Test
+  void 控制接口_pause只认布尔值_replay没这个事件号400_没启动409() throws Exception {
+    TopUpSimController c = new TopUpSimController(sim);
+    for (Object bad : new Object[] {"true", 1, null}) {
+      java.util.Map<String, Object> body = new java.util.HashMap<>();
+      body.put("paused", bad);
+      assertThat(c.pause(body).getStatusCode().value()).as(String.valueOf(bad)).isEqualTo(400);
+      assertThat(sim.paused()).as("被拒不改").isFalse();
+    }
+    assertThat(c.pause(null).getStatusCode().value()).isEqualTo(400);
+    var on = c.pause(java.util.Map.of("paused", true));
+    assertThat(on.getStatusCode().value()).isEqualTo(200);
+    assertThat(on.getBody().get("answer")).isEqualTo(java.util.Map.of("paused", true, "was", false));
+    assertThat(sim.paused()).isTrue();
+    assertThat(c.replay(java.util.Map.of("eventId", "evt_nosuch")).getStatusCode().value()).isEqualTo(400);
+    assertThat(callbacks).as("没发").isEmpty();
+    TopUpSim off = new TopUpSim(-1, "127.0.0.1", "", SECRET, "", 0);
+    assertThat(new TopUpSimController(off).replay(java.util.Map.of("eventId", "evt_1")).getStatusCode().value()).isEqualTo(409);
+  }
+
+  @Test
   void 没有Key或签名密钥就不起() throws Exception {
     TopUpSim off = new TopUpSim(-1, "127.0.0.1", "", SECRET, "", 0);
     off.start();
