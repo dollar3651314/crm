@@ -227,7 +227,7 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     // E-48 给安全提醒邮箱：入账金额固定两位小数（说明书 32 的 TZ-4；B6-10 审查 🟡5）
     String no = app.crm.customer.api.CustomerNo.display(customerNo(w.cCust));
     assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? ORDER BY id DESC LIMIT 1", String.class,
-        "%解冻佣金：客户 " + no + "%")).contains("冻结期间的佣金 " + frozenSum.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " USD 已入账");
+        "%解冻佣金：客户 " + no + "%")).contains("冻结期间的佣金 " + frozenSum.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " USDT 已入账");
     // 重新领取后能通过
     tx(() -> center.claim(f1, approvalOf(cwd)));
   }

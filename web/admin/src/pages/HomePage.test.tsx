@@ -133,7 +133,7 @@ test('D4-b 看板框架只给 ZJ-02：有的看到"经营看板"、数据来源�
   const dash = await screen.findByTestId('home-dash', {}, LONG);
   expect(within(dash).getByRole('heading', { name: '经营看板' })).toBeInTheDocument();
   expect(dash).toHaveTextContent('数字来自日报快照（服务器时间），和"日报"页一致；资金单的实时状态看资金管理。');
-  expect(await within(dash).findByTestId('dash-deposit', {}, LONG)).toHaveTextContent('今天入金—USD日报上线后显示');
+  expect(await within(dash).findByTestId('dash-deposit', {}, LONG)).toHaveTextContent('今天入金—USDT日报上线后显示');
   expect(within(dash).getByTestId('dash-registrations')).toHaveTextContent('今天新注册—人日报上线后显示');
   expect(within(dash).getAllByText('日报上线后显示')).toHaveLength(4);
   // 空状态在看板上面（原型：没有待办时空状态 + 看板）
@@ -170,9 +170,9 @@ test('crm-proto-gap#1 看板接上日报：4 张卡今天的数（千分位两�
   loggedIn({ [TODOS]: () => json({ items: [], now: NOW }), [DASH]: () => json(LIVE) }, { ...ME, perms: ['ZJ-02'] });
   renderAt('/home');
   const dash = await screen.findByTestId('home-dash', {}, LONG);
-  expect(await within(dash).findByTestId('dash-deposit', {}, LONG)).toHaveTextContent('今天入金12,500.50USD近 7 天 40,000.00');
-  expect(within(dash).getByTestId('dash-withdrawal')).toHaveTextContent('今天出金3,000.00USD近 7 天 9,000.25');
-  expect(within(dash).getByTestId('dash-netDeposit')).toHaveTextContent('今天净入金9,500.50USD近 7 天 30,999.75');
+  expect(await within(dash).findByTestId('dash-deposit', {}, LONG)).toHaveTextContent('今天入金12,500.50USDT近 7 天 40,000.00');
+  expect(within(dash).getByTestId('dash-withdrawal')).toHaveTextContent('今天出金3,000.00USDT近 7 天 9,000.25');
+  expect(within(dash).getByTestId('dash-netDeposit')).toHaveTextContent('今天净入金9,500.50USDT近 7 天 30,999.75');
   expect(within(dash).getByTestId('dash-registrations')).toHaveTextContent('今天新注册12人近 7 天 1,234 · 认证 56');
   expect(dash).toHaveTextContent('数据截至 14:30:05（服务器时间）');
   expect(within(dash).queryByText('日报上线后显示')).toBeNull();
@@ -181,7 +181,7 @@ test('crm-proto-gap#1 看板接上日报：4 张卡今天的数（千分位两�
   expect(within(chart).getByRole('img', { name: '近 7 天入金和出金折线图' })).toBeInTheDocument();
   const hits = within(chart).getAllByTestId('dash-day');
   expect(hits).toHaveLength(7);
-  expect(hits[6].querySelector('title')?.textContent).toBe('2026-12-12：入金 12,500.50 · 出金 3,000.00 · 净入金 9,500.50（USD）');
+  expect(hits[6].querySelector('title')?.textContent).toBe('2026-12-12：入金 12,500.50 · 出金 3,000.00 · 净入金 9,500.50（USDT）');
   expect(chart).toHaveTextContent('12-06');
   expect(chart).toHaveTextContent('12-12');
   expect(chart).toHaveTextContent('15k');
@@ -193,7 +193,7 @@ test('crm-proto-gap#1 看板英文；负的净入金照写负号；只有 1 天�
   loggedIn({ [TODOS]: () => json({ items: [], now: NOW }), [DASH]: () => json(one) }, { ...ME, perms: ['ZJ-02'] });
   renderAt('/home');
   const dash = await screen.findByTestId('home-dash', {}, LONG);
-  expect(await within(dash).findByTestId('dash-netDeposit', {}, LONG)).toHaveTextContent('Net deposits today-30.00USDLast 7 days -50.00');
+  expect(await within(dash).findByTestId('dash-netDeposit', {}, LONG)).toHaveTextContent('Net deposits today-30.00USDTLast 7 days -50.00');
   expect(within(dash).getByTestId('dash-registrations')).toHaveTextContent('Last 7 days 1,234 · verified 56');
   expect(within(dash).queryByTestId('dash-chart')).toBeNull();
   await i18n.changeLanguage('zh-CN');

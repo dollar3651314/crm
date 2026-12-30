@@ -72,6 +72,20 @@ test('B4-1 门户出金页：没有验证码不发请求；可选记录里的“
   await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals/req-1/cancel')).toBe(true));
 });
 
+test('🟡14 出金记录：审批驳回写"已驳回"、付款失败退回写"付款失败，已退回钱包"，和资金记录同一个说法（不用服务端兜底文字）', async () => {
+  backend({
+    'GET /api/portal/withdrawals': { body: { items: [
+      { ...ROW, requestId: 'r-rej', status: 'REJECTED', statusText: '' },
+      { ...ROW, requestId: 'r-ref', status: 'REFUNDED', statusText: '' },
+    ] } },
+  });
+  renderAt();
+  const list = await screen.findByText('已驳回');
+  expect(list).toBeInTheDocument();
+  expect(screen.getByText('付款失败，已退回钱包')).toBeInTheDocument();
+  expect(screen.queryByText('已拒绝')).toBeNull();
+});
+
 test('AC-05-08 提交响应超时：提示结果不明、按请求编号显示真实状态、没有再提交一笔', async () => {
   let historyCalls = 0;
   const calls = backend({
