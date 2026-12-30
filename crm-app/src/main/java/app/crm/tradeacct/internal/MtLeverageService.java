@@ -69,6 +69,13 @@ public class MtLeverageService {
   private final Audit audit;
   private final java.time.Clock clock;
   private final TransactionTemplate tx;
+  /**
+   * send / finish 用：它们在审批或客户提交的事务<b>提交后回调</b>里跑，默认传播会加入刚提交完的那个事务，认领、结论要等回调跑完才落库——
+   * MT5 已经改好、这边还没落库的几秒里同步会把本方修改当成外部改动（#269 审查 🟡1；问题索引《资金》"提交后回调用默认传播"第 2 次）。
+   * 一律另开事务（REQUIRES_NEW），审计也写在这个事务里（不在回调里直接写进刚提交完的连接）；人工重试、扫描这些不在回调里的调用效果一样。
+   * 测试里由 arch/AfterCommitTxGuard 核对
+   */
+  private final TransactionTemplate txNew;
   private final TradeNotices notices;
 
   /** 第 7 批 B7-2：恢复数据待确认时的闸门 */
@@ -87,6 +94,8 @@ public class MtLeverageService {
     this.audit = audit;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
+    this.txNew = new TransactionTemplate(txm);
+    this.txNew.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
   /**
@@ -178,7 +187,7 @@ public class MtLeverageService {
   public String send(long orderId) {
     // B7-2：恢复数据待确认，不认领、不发 user/update；单子留在"已通过"，确认后扫描（scanStale）自动再发
     if (restore.pending()) return "APPROVED";
-    Map<String, Object> o = tx.execute(st -> {
+    Map<String, Object> o = txNew.execute(st -> {
       int claimed = jdbc.update("UPDATE mt_leverage_order SET status='SENDING', sent_at=? WHERE id=? AND status='APPROVED'", ClockConfig.utc(clock), orderId);
       List<Map<String, Object>> rows = jdbc.query("SELECT o.order_no, o.login, o.from_leverage, o.to_leverage, o.customer_id, o.status FROM mt_leverage_order o WHERE o.id=?",
           (rs, i) -> {
@@ -254,14 +263,14 @@ public class MtLeverageService {
   private void finish(long orderId, String status, String err) {
     String error = err == null || err.length() <= 64 ? err : err.substring(0, 64);
     long owner = ownerOf(orderId);
-    tx.executeWithoutResult(st -> {
+    txNew.executeWithoutResult(st -> {
       customers.lockForUpdate(owner); // #177 方向 B：客户行最先（结论要写站内信）
       jdbc.update("UPDATE mt_leverage_order SET status=?, retcode=?, error_code=?, finished_at=? WHERE id=?",
           status, null, error, "UNKNOWN".equals(status) ? null : ClockConfig.utc(clock), orderId);
       afterResult(orderId, status, false);
+      audit.write(new Entry(Actor.system(), "风控", "mt_leverage_order", String.valueOf(orderId), "改杠杆结果",
+          Map.of(), Map.of("status", status), Map.of("error", error == null ? "" : error), null, null, "UNKNOWN".equals(status)));
     });
-    audit.write(new Entry(Actor.system(), "风控", "mt_leverage_order", String.valueOf(orderId), "改杠杆结果",
-        Map.of(), Map.of("status", status), Map.of("error", error == null ? "" : error), null, null, "UNKNOWN".equals(status)));
   }
 
   /**

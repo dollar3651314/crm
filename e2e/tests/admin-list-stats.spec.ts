@@ -165,16 +165,17 @@ test('crm-proto-gap-2 PR-B：客户列表、佣金与日结、IB 申请、风控
   await expect(page.getByTestId('kpi-ia-withdrawn')).toContainText(String(ia.stats.withdrawn));
   await page.screenshot({ path: test.info().outputPath('ibapps-1440.png'), fullPage: true });
 
-  const rk = await all(page, '/api/admin/risk/restrictions?span=30d');
-  const active = rk.rows.filter((r) => r.status === 'ACTIVE');
-  expect(rk.stats.active).toBe(active.length);
-  expect(rk.stats.withdrawal).toBe(count(active, (r) => r.type === 'WITHDRAWAL'));
-  expect(rk.stats.commissionFreeze).toBe(count(active, (r) => r.type === 'COMMISSION_FREEZE'));
-  expect(rk.stats.openAccountBan).toBe(count(active, (r) => r.type === 'OPEN_ACCOUNT_BAN'));
-  expect(Number(rk.stats.withdrawal)).toBeGreaterThanOrEqual(1);
+  // 风控统计卡用 staging #273 的口径（stats.cards：现在生效中的条数，不跟筛选走）；明细取"生效中 + 全部时间"逐行数
+  const rk = await all(page, '/api/admin/risk/restrictions?status=ACTIVE&span=all');
+  const cards = rk.stats.cards as Record<string, number>;
+  expect(cards.active).toBe(rk.rows.length);
+  expect(cards.WITHDRAWAL).toBe(count(rk.rows, (r) => r.type === 'WITHDRAWAL'));
+  expect(cards.COMMISSION_FREEZE).toBe(count(rk.rows, (r) => r.type === 'COMMISSION_FREEZE'));
+  expect(cards.OPEN_ACCOUNT_BAN).toBe(count(rk.rows, (r) => r.type === 'OPEN_ACCOUNT_BAN'));
+  expect(cards.WITHDRAWAL).toBeGreaterThanOrEqual(1);
   await page.goto('/admin/risk');
-  await expect(page.getByTestId('kpi-risk-active')).toContainText(String(rk.stats.active));
-  await expect(page.getByTestId('kpi-risk-freeze')).toContainText(String(rk.stats.commissionFreeze));
+  await expect(page.getByTestId('kpi-active')).toContainText(String(cards.active));
+  await expect(page.getByTestId('kpi-freeze')).toContainText(String(cards.COMMISSION_FREEZE));
   await page.screenshot({ path: test.info().outputPath('risk-1440.png'), fullPage: true });
 
   const ms = await all(page, '/api/admin/mt/symbols');
