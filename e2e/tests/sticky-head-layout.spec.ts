@@ -167,7 +167,7 @@ async function bgAlpha(page: Page, sel: string): Promise<string> {
 }
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`固定区域实底（${theme}）：后台顶栏、二级菜单、页头，门户顶栏、页头背景都不透明（alpha = 1），没有毛玻璃（crm-sticky-tabs#2，Amos"同意改成 实底"）`, async ({ browser }) => {
+  test(`固定区域实底（${theme}）：后台顶栏、二级菜单、页头，门户顶栏、页头、手机底部导航背景都不透明（alpha = 1），没有毛玻璃（crm-sticky-tabs#2 / #3，Amos"同意改成 实底""底部导航也改成实底"）`, async ({ browser }) => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 800 } });
     const page = await ctx.newPage();
     await page.addInitScript((th) => { localStorage.setItem('crm-admin-theme', th); localStorage.setItem('crm-portal-theme', th); }, theme);
@@ -188,6 +188,11 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.locator('.page-head h1')).toBeVisible();
     for (const sel of ['.ptop', '.page-head']) expect(await bgAlpha(page, sel), `门户 ${theme}：${sel} 背景透明度`).toMatch(/^1（/);
     expect(await page.locator('.ptop').evaluate((n) => getComputedStyle(n).backdropFilter), `门户 ${theme}：顶栏还有毛玻璃`).toBe('none');
+    // 手机宽度才有底部导航（crm-sticky-tabs#3）
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect(page.getByTestId('tabbar')).toBeVisible();
+    expect(await bgAlpha(page, '[data-testid="tabbar"]'), `门户 ${theme}：底部导航背景透明度`).toMatch(/^1（/);
+    expect(await page.getByTestId('tabbar').evaluate((n) => getComputedStyle(n).backdropFilter), `门户 ${theme}：底部导航还有毛玻璃`).toBe('none');
     await ctx.close();
   });
 }
