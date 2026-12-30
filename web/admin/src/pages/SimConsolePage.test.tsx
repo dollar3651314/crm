@@ -63,7 +63,7 @@ test('模拟一笔交易：默认 0.1 手、+25、持仓 0.1、EURUSD；模拟�
 test('参数不对（后端 400）：显示后端的提示原文；回调重放不填金额只发事件号，填了才带金额；暂停 / 恢复；改成交手数', async () => {
   const f = loggedIn({
     [B]: () => json(STATUS),
-    [`${B}/deposit`]: () => apiError(400, 'BAD_PARAM', '金额要是数字（最多 6 位小数），例如 1000 或 250.5'),
+    [`${B}/deposit`]: () => apiError(400, 'BAD_PARAM', '金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5'),
     [`${B}/replay`]: () => json({ ok: true, text: '已把到账回调 evt_A 原样再发一次', simStatus: 200, raw: null }),
     [`${B}/pause`]: () => json({ ok: true, text: '✓ TopUP 模拟器已恢复服务', simStatus: 200, raw: null }),
     [`${B}/deal-lots`]: () => json({ ok: true, text: '✓ 已把模拟器里成交 102 的手数改成 0.2', simStatus: 200, raw: null }),
@@ -73,7 +73,7 @@ test('参数不对（后端 400）：显示后端的提示原文；回调重放�
   await screen.findByTestId('sim-con-status-text');
   await user.type(screen.getByTestId('sim-con-deposit-amount'), 'abc');
   await user.click(screen.getByTestId('sim-con-deposit'));
-  expect(await screen.findByTestId('sim-con-deposit-error')).toHaveTextContent('金额要是数字（最多 6 位小数），例如 1000 或 250.5');
+  expect(await screen.findByTestId('sim-con-deposit-error')).toHaveTextContent('金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5');
 
   await user.type(screen.getByTestId('sim-con-replay-event'), 'evt_A');
   await user.click(screen.getByTestId('sim-con-replay'));
@@ -94,6 +94,25 @@ test('参数不对（后端 400）：显示后端的提示原文；回调重放�
   await user.click(screen.getByTestId('sim-con-deal'));
   expect(await screen.findByTestId('sim-con-deal-text')).toHaveTextContent('✓ 已把模拟器里成交 102 的手数改成 0.2');
   expect(bodyOf(f, `${B}/deal-lots`)).toEqual([{ deal: '102', lots: '0.2' }]);
+});
+
+test('查看某笔成交（crm-sim-console#2）：按成交号 GET 只读查，显示结果一行和白名单原文；没填发 0 让后端按格式拒，显示后端的提示', async () => {
+  const f = loggedIn({
+    [B]: () => json(STATUS),
+    [`${B}/deals/103`]: () => json({ ok: true, text: '成交 103：MT5 登录号 8300001，XAUUSD 卖，平仓 0.25 手，盈亏 -12.50', simStatus: 200, raw: '{"answer":{"Deal":103}}' }),
+    [`${B}/deals/0`]: () => apiError(400, 'BAD_PARAM', '成交号只能是数字（模拟一笔交易的结果、后台"佣金与日结 › 佣金明细"里有）'),
+  }, SA);
+  renderAt('/sim-console');
+  const user = setupUser();
+  await screen.findByTestId('sim-con-status-text');
+  await user.click(screen.getByTestId('sim-con-view'));
+  expect(await screen.findByTestId('sim-con-view-error')).toHaveTextContent('成交号只能是数字');
+  await user.type(screen.getByTestId('sim-con-view-no'), ' 103 ');
+  await user.click(screen.getByTestId('sim-con-view'));
+  expect(await screen.findByTestId('sim-con-view-text')).toHaveTextContent('成交 103：MT5 登录号 8300001，XAUUSD 卖，平仓 0.25 手，盈亏 -12.50');
+  expect(screen.getByTestId('sim-con-view-raw')).toHaveTextContent('"Deal":103');
+  const urls = f.mock.calls.map(([u, init]) => `${(init as RequestInit | undefined)?.method ?? 'GET'} ${String(u)}`).filter((u) => u.includes('/deals/'));
+  expect(urls).toEqual([`GET ${B}/deals/0`, `GET ${B}/deals/103`]);
 });
 
 test('请求没回来时按钮不能再点：连点"模拟入金"只发一次（不会入两笔金）', async () => {

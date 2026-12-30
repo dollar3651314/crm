@@ -22,7 +22,7 @@ const audits = () => Number(sql(`SELECT COUNT(*) FROM audit_log WHERE action = '
 
 /** 点一个操作按钮，等后端回来，返回结果那一块的文字 */
 async function act(page: Page, button: string, path: string, block: string): Promise<string> {
-  const res = page.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === (path === BASE ? 'GET' : 'POST'));
+  const res = page.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === (path === BASE || path.startsWith(`${BASE}/deals/`) ? 'GET' : 'POST'));
   await page.getByTestId(button).click();
   expect((await res).status()).toBe(200);
   const box = page.getByTestId(`sim-con-${block}-text`);
@@ -90,7 +90,8 @@ test('主流程：超管在后台模拟入金 → 门户钱包到账；模拟一
   expect(holdDeal).toBeGreaterThan(deal);
   await expect.poll(async () => (await accounts(portal)).find((a) => a.login === acc0.login)?.positions, { timeout: 30_000 }).toBe(positions0 + 1);
   await page.screenshot({ path: 'test-results/sim-console-trade.png', fullPage: true });
-  expect(audits() - audits0, '状态 1 次 + 入金 1 次 + 交易 1 次，各一条审计').toBe(3);
+  // crm-sim-console#2：打开页面读状态（GET）不记审计，只有入金、交易这两次写操作各一条
+  expect(audits() - audits0, '入金 1 次 + 交易 1 次，各一条审计；读状态不记').toBe(2);
   expect(sql(`SELECT JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.simOp')) FROM audit_log WHERE action = '模拟器操作' ORDER BY id DESC LIMIT 1;`)).toBe('模拟一笔交易');
 
   // ③ 回调重放：同一个事件号原样再发 → crm 只入账一次
@@ -113,6 +114,14 @@ test('主流程：超管在后台模拟入金 → 门户钱包到账；模拟一
   expect(await act(page, 'sim-con-deal', `${BASE}/deal-lots`, 'deal')).toContain(`✓ 已把模拟器里成交 ${holdDeal} 的手数改成 0.2`);
   await page.getByTestId('sim-con-deal-no').fill('999999999');
   expect(await act(page, 'sim-con-deal', `${BASE}/deal-lots`, 'deal')).toMatch(/^✗ 没改（模拟器回 200 .*）：deal 不存在/);
+
+  // ⑤b 查看某笔成交（crm-sim-console#2，只读）：刚改过的持仓成交是 0.2 手；没有的照实说查不到；GET 不记审计
+  const audits1 = audits();
+  await page.getByTestId('sim-con-view-no').fill(String(holdDeal));
+  expect(await act(page, 'sim-con-view', `${BASE}/deals/${holdDeal}`, 'view')).toContain(`成交 ${holdDeal}：MT5 登录号 ${acc0.login}，EURUSD 买，开仓 0.2 手`);
+  await page.getByTestId('sim-con-view-no').fill('999999999');
+  expect(await act(page, 'sim-con-view', `${BASE}/deals/999999999`, 'view')).toMatch(/^✗ 查不到（模拟器回 200 .*）：deal 不存在/);
+  expect(audits(), '查看成交不记审计').toBe(audits1);
 
   // ⑥ 佣金：平仓那笔 0.10 手 × 5.00 = 0.50（算佣每 15 秒一轮、只算 MT5 时间 2 分钟前的成交）
   await expect.poll(() => items(deal)[0], { timeout: 300_000, intervals: [5_000] }).toBe('1');
@@ -143,7 +152,13 @@ test('意外情况都被拒、不留副作用：参数不对、客户不存在�
   const bad = page.waitForResponse((r) => new URL(r.url()).pathname === `${BASE}/deposit`);
   await page.getByTestId('sim-con-deposit').click();
   expect((await bad).status()).toBe(400);
-  await expect(page.getByTestId('sim-con-deposit-error')).toHaveText('金额要是数字（最多 6 位小数），例如 1000 或 250.5');
+  await expect(page.getByTestId('sim-con-deposit-error')).toHaveText('金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5');
+  // 金额 0 也拒（crm-sim-console#2：和回调重放、命令行一样要大于 0）
+  await page.getByTestId('sim-con-deposit-amount').fill('0');
+  const zero = page.waitForResponse((r) => new URL(r.url()).pathname === `${BASE}/deposit`);
+  await page.getByTestId('sim-con-deposit').click();
+  expect((await zero).status()).toBe(400);
+  await expect(page.getByTestId('sim-con-deposit-error')).toHaveText('金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5');
 
   // 客户不存在
   await page.getByTestId('sim-con-deposit-no').fill('C000 0000 0000');
