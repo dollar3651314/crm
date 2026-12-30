@@ -196,3 +196,27 @@ test('绕过：新行带（#PR）或（#PR号）、新行太长、旧行往后�
   assert.equal(nob.code, 1, nob.out);
   assert.match(nob.out, /取不到 nosuch/);
 });
+
+test('目标是 main（发版 PR）：第 1 节文件行检查跳过并打印理由；目标是 staging 照查', () => {
+  const base = fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史 |');
+  const d = based(base, fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史；（#13）又一段 |'));
+  execFileSync('git', ['branch', 'main', 'base'], { cwd: d });
+  execFileSync('git', ['branch', 'staging', 'base'], { cwd: d });
+  const main = runArgs(d, ['--base-ref', 'main']);
+  assert.equal(main.code, 0, main.out);
+  assert.match(main.out, /目标是 main：内容在合进 staging 时已经查过/);
+  const st = runArgs(d, ['--base-ref', 'staging']);
+  assert.equal(st.code, 1, st.out);
+  assert.match(st.out, /不再往后追加/);
+});
+
+test('绕过：base 名字只是带 main（mainline、x/main-1）——照查', () => {
+  const base = fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史 |');
+  const d = based(base, fragIndex('', '', '| `src/a.mjs` | 示例（#12）历史；（#13）又一段 |'));
+  for (const b of ['mainline', 'main-1']) execFileSync('git', ['branch', b, 'base'], { cwd: d });
+  for (const ref of ['mainline', 'main-1']) {
+    const r = runArgs(d, ['--base-ref', ref]);
+    assert.equal(r.code, 1, `${ref}\n${r.out}`);
+    assert.match(r.out, /不再往后追加/, ref);
+  }
+});

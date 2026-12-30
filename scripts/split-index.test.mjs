@@ -130,3 +130,44 @@ test('分类和文件名：关键词分高的赢、没命中进其他；任务�
   assert.equal(slug('### #183 审查留下的（低风险）'), 'pr183-审查');
   assert.equal(slug('### 上线前必须处理的待办（规则 15）'), '上线前必须处理的');
 });
+
+// ---- 发版 PR（目标是 main）跳过、目标是 staging 照查（crm-doc-split-review#1 🔴1）
+import { spawnSync, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { targetsMain } from './split-index.mjs';
+const SCRIPT = fileURLToPath(new URL('./split-index.mjs', import.meta.url));
+
+/** 临时 git 仓库：main、staging 两个分支都是拆之前的索引，工作区拆完后再删掉一行（自证该红） */
+function gitRepo() {
+  const d = dir();
+  const git = (...a) => execFileSync('git', a, { cwd: d, stdio: 'pipe' });
+  git('init', '-q', '-b', 'staging');
+  git('add', '-A');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-qm', 'base');
+  git('branch', 'main');
+  split(d);
+  const f = join(d, '项目索引/问题/其他.md');
+  writeFileSync(f, readFileSync(f, 'utf8').replace('| 天气不好 | 不知道 | 未查到 |\n', ''));
+  return d;
+}
+const cli = (d, ref) => spawnSync(process.execPath, [SCRIPT, '--verify', '--base-ref', ref], { cwd: d, encoding: 'utf8' });
+
+test('目标是 main（main、origin/main）：自证跳过并打印理由；目标是 staging：照查（删了一行就红）', () => {
+  const d = gitRepo();
+  const main = cli(d, 'main');
+  assert.equal(main.status, 0, main.stderr);
+  assert.match(main.stdout, /目标是 main：内容在合进 staging 时已经查过/);
+  const st = cli(d, 'staging');
+  assert.equal(st.status, 1, st.stdout);
+  assert.match(st.stderr, /丢了.*天气不好/);
+  assert.equal(targetsMain('origin/main'), true);
+});
+
+test('绕过：base 名字只是带 main（mainline、origin/main-x、origin/staging-main、feature/main/x）——不算目标是 main，照查', () => {
+  for (const ref of ['mainline', 'origin/main-x', 'origin/staging-main', 'feature/main/x', 'origin/staging']) assert.equal(targetsMain(ref), false, ref);
+  const d = gitRepo();
+  execFileSync('git', ['branch', 'mainline', 'staging'], { cwd: d });
+  const r = cli(d, 'mainline');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /丢了/);
+});

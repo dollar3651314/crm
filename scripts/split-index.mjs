@@ -9,6 +9,8 @@
 //                                                     自证"一条不丢"：base 上第 7、9 节还有内容（即这是搬家的那个 PR）时，
 //                                                     base 两节的每一行（多重集合，不只比行数）都必须原样出现在 head 的小文件或两节里，
 //                                                     head 小文件里也不许多出 base 没有的行（生成的标题、表头、说明行除外）。base 上已经搬过就跳过。
+//                                                     目标分支是 main（发版 PR，staging → main）时跳过：内容在合进 staging 时已经查过（crm-doc-split-review#1 🔴1）。
+//                                                     只按 --base-ref 是不是 main 判断（CI 里它只由目标分支 BASE_REF 决定），没有别的开关。
 //
 // 分到哪个模块：按整行（第 9 节按整个 ### 小节）里的关键词打分，分高的赢，同分按 MODULES 的先后；一个都没命中进"其他"。
 // 分错了不影响"不丢"，事后人工挪到对的文件即可（挪行不算改内容）。
@@ -234,6 +236,12 @@ function multiset(ls) { const m = new Map(); for (const l of ls) m.set(l, (m.get
 function diff(a, b) { const out = []; for (const [l, n] of a) { const k = n - (b.get(l) || 0); for (let i = 0; i < k; i++) out.push(l); } return out; }
 
 /** 自证一条不丢。返回问题列表（空 = 通过）；base 上已经搬过返回 null（跳过） */
+/** 目标分支是不是 main（--base-ref 写成 main 或 <远端>/main）。发版 PR 的两条和目标分支比的检查跳过 */
+export function targetsMain(baseRef) {
+  return baseRef === 'main' || /^[^/]+\/main$/.test(String(baseRef));
+}
+export const MAIN_SKIP = '目标是 main：内容在合进 staging 时已经查过，跳过';
+
 export function verify(root, baseText, headText = readText(root, INDEX)) {
   const bl = baseText.split('\n');
   const b7 = sectionRange(bl, S7), b9 = sectionRange(bl, S9);
@@ -262,6 +270,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const i = args.indexOf('--base-ref');
     const ref = i >= 0 ? args[i + 1] : null;
     if (!ref) { console.error('要给 --base-ref'); process.exit(2); }
+    if (targetsMain(ref)) { console.log(`拆分自证：${MAIN_SKIP}（--base-ref ${ref}）`); process.exit(0); }
     let baseText;
     try { baseText = execFileSync('git', ['show', `${ref}:${INDEX}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }); }
     catch { console.error(`取不到 ${ref}:${INDEX}（先 git fetch）`); process.exit(2); }
