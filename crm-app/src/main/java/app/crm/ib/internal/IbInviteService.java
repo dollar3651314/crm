@@ -141,7 +141,8 @@ public class IbInviteService implements IbInvites {
           m.put("id", rs.getLong("id"));
           m.put("at", rs.getObject("created_at", LocalDateTime.class));
           m.put("invitee", MaskedName.of(rs.getString("name"), rs.getString("email")));
-          m.put("registeredAt", rs.getObject("registered_at", LocalDateTime.class).toString().replace('T', ' '));
+          // 到秒（crm-regression-fix-b 🟡16：以前 toString 带毫秒，整秒时又不带秒）
+          m.put("registeredAt", rs.getObject("registered_at", LocalDateTime.class).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
           m.put("status", portalStatus(rs.getString("status")));
           return m;
         }, args.toArray());

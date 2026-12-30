@@ -10,7 +10,7 @@
       "HEDGED": "Deals on hedging accounts",
       "MONTH": "This month is 200%+ of last month"
     },
-    "redBar": "Red flags: {{list}}. Approving needs a second confirmation and a note (FL-Q38).",
+    "redBar": "Red flags: {{list}}. Approving needs a second confirmation and a note.",
     "amount": "This withdrawal USDT",
     "balance": "Commission wallet",
     "frozen": "Frozen",
@@ -1017,6 +1017,7 @@
     }
   },
   "cust": {
+    "noName": "(no name yet)",
     "b": {
       "disable": "Disable login…",
       "disableTitle": "Disable login (high risk): {{name}}",
@@ -1033,9 +1034,9 @@
       "blocked": "Disabled",
       "block": "Disable…",
       "blockTitle": "Disable this withdrawal address (high risk)",
-      "blockWarn": "After disabling {{address}}, the customer can no longer withdraw to it. Withdrawals in progress are not affected. The customer gets an in-app message and an email (E-51; address shows first 6 and last 4 characters, no reason).",
+      "blockWarn": "After disabling {{address}}, the customer can no longer withdraw to it. Withdrawals in progress are not affected. The customer gets an in-app message and an email (address shows first 6 and last 4 characters, no reason).",
       "blockOk": "Disable address",
-      "blockDone": "Disabled; the customer was notified (E-51). Audit log recorded",
+      "blockDone": "Disabled; the customer was notified. Audit log recorded",
       "bankTitle": "Bank accounts",
       "bankNone": "Phase 1 only supports USDT deposits and withdrawals; no bank accounts (reserved).",
       "noteTitle": "Notes",
@@ -1621,7 +1622,7 @@
     "lastFailed": "Last sync: {{at}} failed (see the red bar at the top)",
     "goRuns": "View sync runs",
     "pg": {
-      "hint": "A symbol group is the last level of the symbol path in MT5; crm does not create them (FL-Q14).",
+      "hint": "A symbol group is the last level of the symbol path in MT5; crm does not create them.",
       "total": "Symbol groups",
       "empty": "No symbols synced yet",
       "count": "{{n}} symbols",
@@ -1806,7 +1807,7 @@
     "wdRefund": "Refund to wallet",
     "wdRefundReason": "Refund reason (required)",
     "wdRefundReasonRequired": "Refund reason is required",
-    "wdManualCheck": "TopUP back-office verification (required when TG-1 is offline)",
+    "wdManualCheck": "TopUP back-office verification (required until the TopUP lookup API is live)",
     "tab": {
       "all": "All transactions",
       "deposit": "Deposits",
@@ -1993,7 +1994,7 @@
     },
     "empty": "No daily report data yet",
     "emptyDesc": "After customers register or deposit, the daily rows will appear here.",
-    "note": "Deposits use the amount the customer actually paid; fees are settled offline and are not shown in the daily report (FL-Q21 Amos 12-08)."
+    "note": "Deposits use the amount the customer actually paid; fees are settled offline and are not shown in the daily report."
   },
   "plans": {
     "title": "Rebate plans",
@@ -2213,7 +2214,7 @@
     }
   },
   "ibtree": {
-    "sub": "Every IB's level, upline, plan, direct customers and sub-IBs; open a row for details. Parent changes start from the detail page and take effect when O2 approves them in Approvals.",
+    "sub": "Every IB's level, upline, plan, direct customers and sub-IBs; open a row for details. Parent changes start from the detail page and take effect when approved in Approvals.",
     "listTab": "IBs",
     "ordersTab": "Parent changes",
     "search": "Name / customer no. / promo code",
@@ -2268,7 +2269,7 @@
     "chainOf": "Chain: {{chain}}",
     "rowsBad": "Some cells exceed the cap or are only partly filled (fill all or none)",
     "reason": "Reason",
-    "submitted": "Parent change {{no}} submitted; waiting for O2 to approve in Approvals",
+    "submitted": "Parent change {{no}} submitted; waiting for approval in Approvals",
     "oldParent": "Old upline",
     "effective": "Effective (server time)",
     "rejectReason": "Rejection reason",
@@ -2386,7 +2387,7 @@
   },
   "restore": {
     "pending": "Data restore pending confirmation (restored at {{at}})",
-    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, Amos confirms on the server; then super admins turn the switches back on one by one.",
+    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, the administrator in charge confirms on the server; then super admins turn the switches back on one by one.",
     "toCheck": "Go to restore check"
   },
   "restoreCheck": {
@@ -2418,7 +2419,7 @@
     "title": "Restore check",
     "noPerm": "No permission for restore check (ZJ-06)",
     "none": "No data restore on record; nothing to check",
-    "listTitle": "Checklist (check every item before Amos confirms on the server)",
+    "listTitle": "Checklist (check every item before the administrator in charge confirms on the server)",
     "restored": "Restored at {{at}} to the backup of {{point}}",
     "group": "Category",
     "total": "Total",
@@ -2428,7 +2429,7 @@
       "marked": "Approving withdrawals, adjustments and transfers marked after restore",
       "waiting": "Approved, waiting adjustments and commission withdrawals"
     },
-    "allDone": "All checked; ready for Amos to confirm",
+    "allDone": "All checked; ready for the administrator in charge to confirm on the server",
     "left": "{{n}} item(s) left to check",
     "gateNote": "\"Not found\" can be marked for resend only after the gate: the later of the last send and the restore command + 24 hours (TopUP may still be processing).",
     "wdTitle": "Withdrawals pending finance confirmation (attach a TopUP record no. or screenshot file name; high-risk audit)",
@@ -2547,7 +2548,7 @@
     "viewHint": "Look up a simulator deal by number: type, login, symbol, lots, profit, time. For checking created deals and changed lots; changes nothing.",
     "viewDeal": "Deal no. to view",
     "viewSubmit": "View deal",
-    "dealTitle": "Change lots of a simulator deal (acceptance R7 Z3)",
+    "dealTitle": "Change lots of a simulator deal",
     "dealHint": "The simulator emits a deal update event; check how crm handles a deal that already has commission.",
     "deal": "Deal no.",
     "dealLots": "New lots",
@@ -2573,10 +2574,10 @@
     "accountsD": "Includes accounts being opened; at the limit the portal cannot open a new account.",
     "accountsValue": "{{n}}",
     "accountsRange": "Enter a whole number from {{min}} to {{max}}",
-    "large": "Security alert (N13): large single amount",
+    "large": "Security alert: large single amount",
     "largeD": "When an approved withdrawal, adjustment or commission withdrawal reaches this amount, all super admins and the security alert emails are told. Alert only, nothing is blocked.",
     "largeValue": "≥ {{v}} USDT",
-    "tier": "Security alert (N13): approver's daily total step",
+    "tier": "Security alert: approver's daily total step",
     "tierD": "An approver's approved total in one server day triggers one alert each time it passes a step. Alert only, nothing is blocked.",
     "tierValue": "Every {{v}} USDT",
     "claim": "Release claimed approvals after",

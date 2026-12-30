@@ -417,7 +417,7 @@ public class AccountTransferService implements AccountTransferOps {
     alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_CATEGORY, ALERT_CATEGORY + ":" + child.txNo(),
         "管理员单人完成：互转子单" + what + " " + child.txNo(), "Done by an admin alone: account transfer leg " + whatEn + " " + child.txNo(),
         "互转子单 " + child.txNo() + "（第 " + child.leg() + " 段，金额 " + money(child.amount()) + "，父单 " + parent.txNo() + "）由管理员（员工号 " + ctx.staffId()
-            + "）自己" + what + "，原因：" + manual.why() + "。按 Amos 12-23 的决定管理员可以一人完成；这条提醒供事后核对，审计日志里这一条标了\"管理员单人完成\"。",
+            + "）自己" + what + "，原因：" + manual.why() + "。按负责人的决定，管理员可以一人完成；这条提醒供事后核对，审计日志里这一条标了\"管理员单人完成\"。",
         "Account transfer leg " + child.txNo() + " (leg " + child.leg() + ", amount " + money(child.amount()) + ", parent " + parent.txNo() + ") was " + whatEn
             + " by an admin alone (staff ID " + ctx.staffId() + "). Reason: " + manual.why()
             + ". Admins may do this alone; this alert is for later review. The audit log marks it \"done by an admin alone\"."),

@@ -50,8 +50,8 @@ class RestorePendingCheck {
     LocalDateTime point = s.get().restorePointUtc();
     rules.on(T_RESTORE, current, MonitorRules.AMOS_HIGH, new MonitorRules.Text("恢复数据待确认：出金、调账、划转都停着", "Data restore pending: payouts, adjustments and transfers are on hold",
         "crm 在 " + at + " UTC 恢复了数据（恢复点 " + point + " UTC），现在出金不发、调账和划转停在待发、5 个业务开关全关。"
-            + "财务逐笔核对完后由 Amos 在服务器上执行 crm restore-confirm；确认前每小时提醒一次。",
+            + "财务逐笔核对完后由负责人在服务器上执行 crm restore-confirm；确认前每小时提醒一次。",
         "crm restored data at " + at + " UTC (restore point " + point + " UTC). Payouts are not sent, adjustments and transfers are on hold and all 5 business switches"
-            + " are off. After finance checks each item, Amos runs crm restore-confirm on the server; this reminder repeats hourly until then."));
+            + " are off. After finance checks each item, the administrator in charge runs crm restore-confirm on the server; this reminder repeats hourly until then."));
   }
 }

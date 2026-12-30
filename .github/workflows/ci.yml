@@ -185,6 +185,8 @@ jobs:
         run: node scripts/check-button-busy.mjs
       - name: 资金单系统说明都有英文（crm-app 写进 fund_tx.reason 的中文说明要在 web/sysText.json 有规则；英文模式残留中文同类第 2 次，C165 ③）
         run: node scripts/check-sys-text.mjs
+      - name: 界面不露内部编号（i18n 文案、资金单说明英文里不许有 FL-Q21、O2、N13、Amos 这类评审编号和人名；权限点 ZJ-01 照常写；crm-regression-fix-b 🟡15）
+        run: node scripts/check-ui-codes.mjs
       - name: 金额单位全站只写 USDT（前端字面量、JSX 文字、i18n 不许单独写 USD；后端由 arch/CurrencyUnitTest 管；USD / USDT 混用第 2 次，C165 ③）
         run: node scripts/check-usdt.mjs
       - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和所在分支比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
