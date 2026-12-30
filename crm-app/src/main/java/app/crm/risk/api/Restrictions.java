@@ -8,7 +8,7 @@ public interface Restrictions {
   String WITHDRAWAL = "WITHDRAWAL";
   /** 冻结佣金（第 5 批；表结构先留类型）。 */
   String COMMISSION_FREEZE = "COMMISSION_FREEZE";
-  /** 禁开新账号（不在第 4 批；表结构先留类型）。 */
+  /** 禁开新账号（crm-regression-fix-a#1）：风控加，开户时锁客户行后加锁读，生效中 → 409 MT_OPEN_BANNED；不影响出金、提佣、已在开的单。 */
   String OPEN_ACCOUNT_BAN = "OPEN_ACCOUNT_BAN";
   /**
    * 恢复后差异（第 7 批 B7-5，R-43-08）：恢复点之后多拿了钱（孤儿付款、钱包 → MT5 的孤儿 deal）的客户，由系统加；限制出金、划转、互转。
