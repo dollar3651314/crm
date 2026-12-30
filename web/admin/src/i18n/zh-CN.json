@@ -114,6 +114,8 @@
     "notFound": "没有这个页面",
     "logout": "退出",
     "testAdmin": "测试管理员",
+    "version": "版本 {{v}}",
+    "versionUnknown": "版本未知（本机构建）",
     "permChanged": "你的权限已变更：菜单和按钮已按新权限刷新。",
     "gotIt": "知道了",
     "approvalsBadge": "审批中心角标：{{n}} 张待领取"
@@ -680,6 +682,7 @@
     "chartWithdrawal": "出金",
     "chartAria": "近 7 天入金和出金折线图",
     "chartTip": "{{day}}：入金 {{d}} · 出金 {{w}} · 净入金 {{n}}（USDT）",
+    "chartTapHint": "点图上某一天，看当天的入金、出金、净入金",
     "unitUsd": "USDT",
     "unitPeople": "人"
   },
@@ -2220,7 +2223,8 @@
     "status": "状态",
     "st": {
       "ACTIVE": "正常",
-      "SUSPENDED": "已停用"
+      "SUSPENDED": "已停用",
+      "CUSTOMER_DISABLED": "已停用（客户已禁用）"
     },
     "ib": "IB",
     "parent": "上级",

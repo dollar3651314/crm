@@ -13,6 +13,8 @@ export interface Me {
   simMailbox?: boolean;
   /** 显不显示"模拟入金 / 交易（仅测试环境）"菜单（crm-sim-console#1）：同上，后端只在非生产 + 超管时给 true */
   simConsole?: boolean;
+  /** 当前跑的版本（提交号前 8 位，crm-regression-fix-b）：只给超管；本机构建没有提交号时为 null */
+  version?: string | null;
 }
 
 /** 有没有这个权限点 */

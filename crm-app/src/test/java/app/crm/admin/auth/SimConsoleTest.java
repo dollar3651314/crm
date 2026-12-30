@@ -448,12 +448,18 @@ class SimConsoleTest extends ApprovalTestSupport {
           "Price":2400.5,"Profit":-12.5,"Commission":0,"Storage":0,"Comment":"%s","Time":1798588800,"TimeMsc":1798588800000}}""".formatted(leak)});
     JsonNode v = getOk(URL + "/deals/103", sa);
     assertThat(v.path("ok").asBoolean()).isTrue();
-    assertThat(v.path("text").asString()).isEqualTo("成交 103：MT5 登录号 8300001，XAUUSD 卖，平仓 0.25 手，盈亏 -12.50，时间 2026-12-30 00:00:00（UTC）");
+    assertThat(v.path("text").asString()).isEqualTo("成交 103：MT5 登录号 8300001，XAUUSD 卖，平仓 0.25 手，盈亏 -12.50，时间 2026-12-29 22:00:00（UTC），服务器时间 2026-12-30 00:00:00");
     assertThat(JSON.readTree(v.path("raw").asString())).isEqualTo(JSON.readTree("""
         {"retcode":"0 Done","answer":{"Deal":103,"Action":1,"Entry":1,"Login":8300001,"Symbol":"XAUUSD","Volume":2500,"Profit":-12.5,"Time":1798588800}}"""));
     assertThat(requests).containsExactly("GET /sim/deals/103");
     replies.put("/sim/deals/104", new Object[] {200, "{\"retcode\":\"0 Done\",\"answer\":{\"Deal\":104,\"Login\":8300001,\"Action\":0,\"Entry\":0,\"Symbol\":\"EURUSD\",\"Volume\":1000,\"Profit\":0,\"Time\":0}}"});
-    assertThat(getOk(URL + "/deals/104", sa).path("text").asString()).isEqualTo("成交 104：MT5 登录号 8300001，EURUSD 买，开仓 0.1 手，盈亏 +0.00，时间 1970-01-01 00:00:00（UTC）");
+    assertThat(getOk(URL + "/deals/104", sa).path("text").asString()).isEqualTo("成交 104：MT5 登录号 8300001，EURUSD 买，开仓 0.1 手，盈亏 +0.00，时间 —");
+
+    // crm-regression-fix-b 🟡18：余额类成交按类型写金额（不写"开仓 0 手"）；时间按服务器时间换算（冬令时 GMT+2、夏令时 GMT+3），和佣金明细同一口径
+    replies.put("/sim/deals/105", new Object[] {200, "{\"retcode\":\"0 Done\",\"answer\":{\"Deal\":105,\"Login\":8300001,\"Action\":2,\"Entry\":0,\"Symbol\":\"\",\"Volume\":0,\"Profit\":500,\"Time\":1782907200}}"});
+    assertThat(getOk(URL + "/deals/105", sa).path("text").asString()).isEqualTo("成交 105：MT5 登录号 8300001，余额操作 +500.00，时间 2026-07-01 09:00:00（UTC），服务器时间 2026-07-01 12:00:00");
+    replies.put("/sim/deals/106", new Object[] {200, "{\"retcode\":\"0 Done\",\"answer\":{\"Deal\":106,\"Login\":8300001,\"Action\":2,\"Profit\":-20.5,\"Time\":1798588800}}"});
+    assertThat(getOk(URL + "/deals/106", sa).path("text").asString()).isEqualTo("成交 106：MT5 登录号 8300001，余额操作 -20.50，时间 2026-12-29 22:00:00（UTC），服务器时间 2026-12-30 00:00:00");
 
     // 模拟器里没有：控制接口回 200 + 13 Not found
     replies.put("/sim/deals/999", new Object[] {200, "{\"retcode\":\"13 Not found\",\"message\":\"deal 不存在\",\"x\":\"%s\"}".formatted(leak)});

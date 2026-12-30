@@ -45,6 +45,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .login-qr img{border-radius:8px;background:#fff;padding:6px}
 .me{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
 .side-prefs .me{color:var(--side-text-2)}
+.me-ver{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 /* 登录前的页面（登录、接受邀请、IP 被拒）右上角的语言、主题（PR #8 产品复审 🟡1） */
 .prefs-bar{position:fixed;top:12px;right:16px;display:flex;gap:8px;z-index:10}
 .login-wrap{position:relative}
@@ -390,6 +391,8 @@ td .row-actions{margin-top:0}
 .chart .a2{fill:var(--c2);opacity:.1}
 .chart .hit{fill:transparent}
 .chart .hit:hover{fill:var(--row-hover)}
+.chart .hit.on{fill:var(--row-hover)}
+.chart-tip{margin-top:6px;font-size:12px;min-height:18px;overflow-wrap:anywhere}
 .chart .yl{position:absolute;right:calc(100% + 8px);transform:translateY(-50%);font-size:11px;color:var(--subtle);white-space:nowrap}
 .chart .xl{position:absolute;top:calc(100% + 6px);transform:translateX(-50%);font-size:11px;color:var(--subtle);white-space:nowrap}
 .chart .xl.start{transform:none}

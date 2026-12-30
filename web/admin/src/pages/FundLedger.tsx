@@ -5,6 +5,7 @@ import { api, errorText } from '../api';
 import { Kpis } from '../components/ListBits';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { at } from './CustomerPage';
+import { sysText } from '../lib/sysText';
 
 /**
  * 资金管理 ›「全部流水」「入金」两个 tab（L2，原型 funds 页；crm-funds-list#1 C、D）：GET /api/admin/funds/ledger（ZJ-01，按客户销售的数据范围）。
@@ -69,7 +70,7 @@ const money = (v: string | null | undefined) => {
 };
 
 export function FundLedger({ deposit }: { deposit?: boolean }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [rows, setRows] = useState<LedgerRow[]>([]);
   const [stats, setStats] = useState<LedgerStats | null>(null);
   const [total, setTotal] = useState(0);
@@ -142,7 +143,7 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
     if (r.type === 'WALLET_TO_MT5' || r.type === 'MT5_TO_WALLET') return `MT5 ${r.login ?? '—'}${r.mt5Deal ? ` · deal ${r.mt5Deal}` : ''}`;
     if (r.type === 'DEPOSIT') return [r.chain, r.topupNo].filter(Boolean).join(' · ');
     if (r.type === 'WITHDRAW') return [r.chain, r.payoutNo].filter(Boolean).join(' · ');
-    return r.reason ?? '';
+    return sysText(r.reason, i18n.language); // 英文界面系统说明翻成英文（crm-regression-fix-b#1 第 3 项）
   };
   const detailBtn = (r: LedgerRow) => <Button size="small" type="link" onClick={() => void open(r)}>{t('funds.detail')}</Button>;
   const cols = deposit
@@ -211,7 +212,7 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
         loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('funds.more')}</Button>}
       </div>
       <Modal open={!!detail} title={t('funds.ledger.detailTitle')} footer={null} width={720} onCancel={() => setDetail(null)}>
         {detail && <LedgerDetail d={detail} typeLabel={typeLabel} />}
@@ -222,7 +223,7 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
 
 /** 详情按字段（空的不显示）；互转父单带子单 */
 function LedgerDetail({ d, typeLabel }: { d: Record<string, unknown>; typeLabel: (v: string) => string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const s = (k: string) => (d[k] == null || d[k] === '' ? null : String(d[k]));
   const fields: [string, string | null][] = [
     ['txNo', s('txNo')],
@@ -247,7 +248,7 @@ function LedgerDetail({ d, typeLabel }: { d: Record<string, unknown>; typeLabel:
     ['actualAmount', s('actualAmount') && money(s('actualAmount'))],
     ['debtAmount', s('debtAmount') && money(s('debtAmount'))],
     ['source', s('source')],
-    ['reason', s('reason')],
+    ['reason', s('reason') && sysText(s('reason'), i18n.language)],
     ['createdAt', at(s('createdAt'))],
     ['updatedAt', s('updatedAt') && at(s('updatedAt'))],
   ];

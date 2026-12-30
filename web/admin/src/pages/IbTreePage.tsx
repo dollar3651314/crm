@@ -303,7 +303,7 @@ function IbTable({ rows, loading, empty }: { rows: IbRow[]; loading: boolean; em
         { title: t('ibtree.customers'), key: 'c', render: (_: unknown, r) => r.customers },
         { title: t('ibtree.subIbs'), key: 's', render: (_: unknown, r) => r.subIbs },
         { title: t('ibtree.sales'), key: 'sales', render: (_: unknown, r) => r.sales ?? '—' },
-        { title: t('ibtree.status'), key: 'st', render: (_: unknown, r) => <Tag>{t(`ibtree.st.${r.status}`, { defaultValue: r.status })}</Tag> },
+        { title: t('ibtree.status'), key: 'st', render: (_: unknown, r) => <Tag color={r.status === 'ACTIVE' ? 'green' : 'red'} data-testid="ib-status">{t(`ibtree.st.${r.status}`, { defaultValue: r.status })}</Tag> },
       ]}
     />
   );
@@ -394,7 +394,7 @@ function IbList() {
       <div className="dl-foot">
         <span>{t('ibtree.total', { n: total })}</span>
         {filtered && rows.length === 0 && <Button onClick={clear}>{t('ibtree.clear')}</Button>}
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('ibtree.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('ibtree.more')}</Button>}
       </div>
     </>
   );
@@ -452,7 +452,7 @@ function OrderList() {
           { title: t('ibtree.effective'), key: 'e', render: (_: unknown, r) => r.effectiveServer ?? '—' },
         ]}
       />
-      {next && <div className="dl-foot"><Button onClick={() => void load(next)} loading={loading}>{t('ibtree.more')}</Button></div>}
+      {next && <div className="dl-foot"><Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('ibtree.more')}</Button></div>}
     </>
   );
 }
@@ -487,7 +487,7 @@ function SubIbs({ no }: { no: string }) {
     <>
       {error && <Alert type="error" showIcon message={error} />}
       <IbTable rows={rows} loading={loading} empty={t('ibtree.noSubIbs')} />
-      {next && <div className="dl-foot"><Button onClick={() => void load(next)} loading={loading}>{t('ibtree.more')}</Button></div>}
+      {next && <div className="dl-foot"><Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('ibtree.more')}</Button></div>}
     </>
   );
 }
@@ -532,7 +532,7 @@ function Customers({ no }: { no: string }) {
           { title: '', key: 's', render: (_: unknown, r) => (r.split ? <Tag color="orange">{t('ibtree.split')}</Tag> : null) },
         ]}
       />
-      {next && <div className="dl-foot"><Button onClick={() => void load(next)} loading={loading}>{t('ibtree.more')}</Button></div>}
+      {next && <div className="dl-foot"><Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('ibtree.more')}</Button></div>}
     </>
   );
 }

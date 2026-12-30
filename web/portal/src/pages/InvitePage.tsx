@@ -122,7 +122,7 @@ export function InvitePage() {
       <h2>{t('invite.records')}</h2>
       <Table<InviteRow & { k: number }> rowKey="k" size="small" dataSource={rows} columns={cols} pagination={false}
         scroll={{ x: true }} locale={{ emptyText: t('invite.empty') }} />
-      {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading}>{t('commission.more')}</Button>}
+      {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading} disabled={loading}>{t('commission.more')}</Button>}
     </>
   );
 }
