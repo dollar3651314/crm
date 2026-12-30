@@ -194,6 +194,10 @@ function Withdrawals({ canView }: { canView: boolean }) {
               {Array.isArray(detail.suspendReasons) && detail.suspendReasons.length
                 ? <Tag color="orange">{t('funds.wdSuspendedReasons', { reasons: detail.suspendReasons.join(' / ') })}</Tag>
                 : null}
+              {/* #263 审查 🟡3：风险标记按中文显示（和审批页同一套 funds.risk.*），不只在下面原样 JSON 里写英文码 */}
+              {Array.isArray(detail.riskFlags) && detail.riskFlags.map((f) => (
+                <Tag key={String(f)} color="gold" data-testid="withdraw-risk">{t(`funds.risk.${String(f)}`, { defaultValue: String(f) })}</Tag>
+              ))}
             </Space>
             <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
             {detail.refundable
