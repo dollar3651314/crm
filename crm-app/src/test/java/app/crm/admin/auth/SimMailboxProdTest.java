@@ -74,10 +74,12 @@ class SimMailboxProdTest {
     when(staging.getIfAvailable()).thenReturn(new SimMailboxController(client, audit, env("staging")));
     MockHttpServletRequest nonSa = new MockHttpServletRequest();
     nonSa.setAttribute(AdminContext.ATTR, new AdminContext(2, "客服", "cs@example.test", "cs", Set.of("XT-01"), "203.0.113.8", "h", false));
-    assertThat(new AdminMeController(none).me(saRequest())).containsEntry("simMailbox", false);
-    assertThat(new AdminMeController(prod).me(saRequest())).containsEntry("simMailbox", false);
-    assertThat(new AdminMeController(staging).me(saRequest())).containsEntry("simMailbox", true);
-    Map<String, Object> m = new AdminMeController(staging).me(nonSa);
+    // crm-sim-console#1：构造多了测试环境页的 Bean（这里没有，只看 simMailbox）
+    ObjectProvider<SimConsoleController> noConsole = mock(ObjectProvider.class);
+    assertThat(new AdminMeController(none, noConsole).me(saRequest())).containsEntry("simMailbox", false);
+    assertThat(new AdminMeController(prod, noConsole).me(saRequest())).containsEntry("simMailbox", false);
+    assertThat(new AdminMeController(staging, noConsole).me(saRequest())).containsEntry("simMailbox", true);
+    Map<String, Object> m = new AdminMeController(staging, noConsole).me(nonSa);
     assertThat(m).containsEntry("simMailbox", false);
   }
 }

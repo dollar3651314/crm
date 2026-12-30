@@ -190,6 +190,7 @@ crm:
     # 测试服没配域名时经 SSH 隧道访问（ssh -L 8081:127.0.0.1:8081）
     public-url: ${CRM_ADMIN_URL:http://127.0.0.1:8081/admin}
   # 后台"模拟邮箱（仅测试环境）"页（crm-sim-mailbox#1）读 mt5-sim 假邮箱的地址：只走 compose 内网（mt5-sim 不对外开端口）；只在非生产段，生产不注册这个页
+  # 后台"模拟入金 / 交易（仅测试环境）"页（crm-sim-console#1）调 mt5-sim /sim/ 控制接口也用这个地址（SimConsoleClient）
   sim-mailbox:
     url: http://mt5-sim:8095
 ---
