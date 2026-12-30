@@ -64,6 +64,10 @@ test('crm-proto-gap-2 PR-B：客户列表、佣金与日结、IB 申请、风控
   const [c1, c2, c3] = ['A', 'B', 'C'].map((w) => customer(tag, w, country));
   sql(`INSERT INTO wallet (customer_id, kind, balance, frozen, debt, created_at, updated_at) VALUES (${c1}, 'MAIN', 1250.50, 0, 0, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)),`
     + ` (${c1}, 'COMMISSION', 99.00, 0, 0, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)), (${c2}, 'MAIN', 20.25, 0, 0, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3));`);
+  // 每个钱包配一条入账流水（余额 = 流水合计）：只写余额不写流水，钱包核对会报"钱包核对不一致"高级提醒，
+  // 首页待办多出一条，把后面跑的 alerts.spec 的角标数带歪（#268 CI 第 3 次）
+  sql(`INSERT INTO wallet_ledger (wallet_id, fund_tx_id, kind, before_balance, delta, after_balance, before_frozen, after_frozen, before_debt, after_debt, at_utc)`
+    + ` SELECT id, NULL, 'CREDIT', 0, balance, balance, 0, 0, 0, 0, UTC_TIMESTAMP(3) FROM wallet WHERE customer_id IN (${c1}, ${c2});`);
   const login0 = 7_200_000_000 + Number.parseInt(tag, 16) % 10_000_000;
   // MT5 账号数：不往 mt_account 写（会被定时同步当成"crm 有、MT5 没有"报提醒，影响别的用例）；按状态数的口径在 CustomerListStatsTest
   sql(`INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at) VALUES (${c2}, NULL, 1, NULL, 'ACTIVE', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)),`
@@ -118,7 +122,7 @@ test('crm-proto-gap-2 PR-B：客户列表、佣金与日结、IB 申请、风控
   await expect(stats).toContainText('明细条数：5');
   await expect(stats).toContainText('成交笔数：4');
   await expect(page.getByTestId('comm-stat-lots')).toHaveText('手数合计：4.75');
-  await expect(stats).toContainText('佣金合计 USD：12.00');
+  await expect(stats).toContainText('佣金合计 USDT：12.00');
   await expect(page.getByTestId('comm-stat-norule')).toHaveText('未配返佣：2');
   const api = await all(page, `/api/admin/commission/items?span=30d&login=${login0}`);
   const lotsByDeal = new Map(api.rows.map((r) => [String(r.deal), Number(r.lots)]));
