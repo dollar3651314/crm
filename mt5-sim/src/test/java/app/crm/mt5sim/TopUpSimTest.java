@@ -265,6 +265,135 @@ class TopUpSimTest {
   }
 
   @Test
+  void 按crm库补客户登记_列出缺的_补上后能假装转账_重复执行不动_禁用客户一样补() throws Exception {
+    // 模拟器从空开始（卷丢了）：crm 库里 3 条地址（CDEMO5 两条链、CDEMO6 是禁用客户），模拟器里一个都没有
+    List<TopUpSim.CrmAddress> crmRows = List.of(new TopUpSim.CrmAddress("CDEMO5", "TRC20", TopUpSim.addressOf("CDEMO5", "tron")),
+        new TopUpSim.CrmAddress("CDEMO5", "ERC20", TopUpSim.addressOf("CDEMO5", "eth")),
+        new TopUpSim.CrmAddress("CDEMO6", "TRC20", TopUpSim.addressOf("CDEMO6", "tron")));
+    assertThatThrownBy(() -> sim.deposit("CDEMO5", "TRC20", "10")).hasMessageContaining("还没在门户的入金页取过地址");
+    var check = sim.checkCustomers(crmRows);
+    assertThat(check.get("missing")).asList().hasSize(3);
+    assertThat(check.get("mismatched")).asList().isEmpty();
+    assertThat(check.get("total")).isEqualTo(3);
+    assertThat(sim.state().get("customers")).as("只核对、不补").isEqualTo(0);
+
+    long mod = sim.mod();
+    var r = sim.restoreCustomers(crmRows);
+    assertThat(r.get("added")).asList().hasSize(3);
+    assertThat(r.get("skipped")).isEqualTo(0);
+    assertThat(r.get("mismatched")).asList().isEmpty();
+    assertThat(sim.mod()).as("补了要落盘").isGreaterThan(mod);
+    assertThat(sim.state().get("customers")).isEqualTo(2);
+    JsonNode cust = JSON.readTree(call("GET", "/api/v1/customers?customer_id=CDEMO5", null, null).body());
+    assertThat(cust.path("addresses").findValuesAsString("address")).as("两条链的地址都登记上、和 crm 库里的一样")
+        .containsExactlyInAnyOrder(TopUpSim.addressOf("CDEMO5", "tron"), TopUpSim.addressOf("CDEMO5", "eth"));
+    assertThat(JSON.readTree(call("GET", "/api/v1/customers?customer_id=CDEMO6", null, null).body()).path("addresses").get(0).path("address").asString())
+        .isEqualTo(TopUpSim.addressOf("CDEMO6", "tron"));
+    TopUpSim.Delivery d = sim.deposit("CDEMO5", "TRC20", "10");
+    assertThat(d.status()).isEqualTo(200);
+    assertThat(JSON.readTree(callbacks.get(0).body()).path("data").path("address").asString()).isEqualTo(TopUpSim.addressOf("CDEMO5", "tron"));
+
+    // 重复执行：都已登记，不动、不落盘
+    mod = sim.mod();
+    var again = sim.restoreCustomers(crmRows);
+    assertThat(again.get("added")).asList().isEmpty();
+    assertThat(again.get("skipped")).isEqualTo(3);
+    assertThat(sim.mod()).isEqualTo(mod);
+    assertThat(sim.checkCustomers(crmRows).get("missing")).asList().isEmpty();
+
+    // 已登记了一部分（客户在、少一条链）→ 只补少的那条
+    sim.reset();
+    assertThat(call("POST", "/api/v1/orders", "{\"customer_id\":\"CDEMO5\",\"chain\":\"tron\",\"amount\":\"1\"}", "idem-5001").statusCode()).isEqualTo(403);
+    var part = sim.restoreCustomers(crmRows);
+    assertThat(part.get("added")).asList().extracting(x -> (Object) ((java.util.Map<?, ?>) x).get("chain")).containsExactlyInAnyOrder("ERC20", "TRC20");
+    assertThat(part.get("added")).asList().extracting(x -> (Object) ((java.util.Map<?, ?>) x).get("customerId")).containsExactlyInAnyOrder("CDEMO5", "CDEMO6");
+    assertThat(part.get("skipped")).isEqualTo(1);
+  }
+
+  @Test
+  void 按crm库补客户登记_有一条地址对不上就一条都不补_列出来_绝不覆盖() throws Exception {
+    // 模拟器里 CDEMO7 已经登记（tron），crm 库里的另一位客户地址被改过（和算法对不上）
+    assertThat(call("POST", "/api/v1/orders", "{\"customer_id\":\"CDEMO7\",\"chain\":\"tron\",\"amount\":\"1\"}", "idem-6001").statusCode()).isEqualTo(403);
+    String other = TopUpSim.addressOf("CDEMO9", "tron");
+    List<TopUpSim.CrmAddress> rows = List.of(new TopUpSim.CrmAddress("CDEMO8", "TRC20", TopUpSim.addressOf("CDEMO8", "tron")),
+        new TopUpSim.CrmAddress("CDEMO7", "ERC20", TopUpSim.addressOf("CDEMO7", "eth")),
+        new TopUpSim.CrmAddress("CDEMO10", "TRC20", other));
+    long mod = sim.mod();
+    var r = sim.restoreCustomers(rows);
+    assertThat(r.get("added")).asList().isEmpty();
+    assertThat(r.get("mismatched")).asList().hasSize(1);
+    @SuppressWarnings("unchecked")
+    var bad = (java.util.Map<String, String>) ((List<?>) r.get("mismatched")).get(0);
+    assertThat(bad).containsEntry("customerId", "CDEMO10").containsEntry("chain", "TRC20").containsEntry("address", other)
+        .containsEntry("expected", TopUpSim.addressOf("CDEMO10", "tron")).containsEntry("reason", "按模拟器的算法算出的地址和 crm 库里的不一样");
+    assertThat(sim.mod()).as("没改、不落盘").isEqualTo(mod);
+    assertThat(sim.state().get("customers")).as("对得上的 CDEMO8 也没补").isEqualTo(1);
+    assertThat(call("GET", "/api/v1/customers?customer_id=CDEMO8", null, null).statusCode()).isEqualTo(404);
+    assertThat(JSON.readTree(call("GET", "/api/v1/customers?customer_id=CDEMO7", null, null).body()).path("addresses")).as("CDEMO7 没多出 ERC20").hasSize(1);
+    assertThatThrownBy(() -> sim.deposit("CDEMO10", "TRC20", "10")).hasMessageContaining("还没在门户的入金页取过地址");
+    assertThat(callbacks).isEmpty();
+
+    // 其他对不上的：客户号、链不认识；模拟器里已登记的地址和 crm 的不一样（模拟器按 crm 的地址比，不覆盖已登记的）
+    var check = sim.checkCustomers(List.of(new TopUpSim.CrmAddress("C DEMO", "TRC20", "T1"), new TopUpSim.CrmAddress("CDEMO7", "DOGE", "x"),
+        new TopUpSim.CrmAddress("CDEMO7", "TRC20", other)));
+    assertThat(check.get("missing")).asList().isEmpty();
+    assertThat(check.get("mismatched")).asList().extracting(x -> (Object) ((java.util.Map<?, ?>) x).get("reason"))
+        .containsExactly("客户号格式不对", "链不认识（只认 TRC20、ERC20、BSC）", "按模拟器的算法算出的地址和 crm 库里的不一样");
+    // 模拟器里已登记的地址和 crm 不一样：只有状态文件被改过才会这样（算法是确定的），照样拒、列出模拟器里的那个
+    sim.restore(stateWith(sim, "CDEMO7", "tron", other));
+    String want = TopUpSim.addressOf("CDEMO7", "tron");
+    var drift = sim.restoreCustomers(List.of(new TopUpSim.CrmAddress("CDEMO7", "TRC20", want)));
+    assertThat(drift.get("mismatched")).asList().hasSize(1);
+    assertThat((java.util.Map<Object, Object>) ((List<?>) drift.get("mismatched")).get(0)).containsEntry("reason", "模拟器里已登记的地址和 crm 库里的不一样")
+        .containsEntry("expected", other);
+    assertThat(JSON.readTree(call("GET", "/api/v1/customers?customer_id=CDEMO7", null, null).body()).path("addresses").get(0).path("address").asString())
+        .as("不覆盖").isEqualTo(other);
+  }
+
+  /** 改状态文件：把某客户某链的地址换成 addr（模拟手改过的 state.json） */
+  static TopUpSim.State stateWith(TopUpSim sim, String id, String chain, String addr) {
+    TopUpSim.State s = sim.snapshot();
+    var cs = new java.util.LinkedHashMap<>(s.customers());
+    var m = new java.util.LinkedHashMap<>(cs.getOrDefault(id, java.util.Map.of()));
+    m.put(chain, addr);
+    cs.put(id, m);
+    return new TopUpSim.State(s.seq(), cs, s.payouts(), s.deposits(), s.deliveries(), s.idem(), s.events(), s.paused());
+  }
+
+  @Test
+  void 控制接口_补客户登记_请求体不对400_对不上409不补_没启动409() throws Exception {
+    TopUpSimController c = new TopUpSimController(sim);
+    java.util.Map<String, Object> wrongType = new java.util.HashMap<>();
+    wrongType.put("customers", List.of(java.util.Map.of("customerId", "CDEMO11", "chain", "TRC20", "address", 5)));
+    for (java.util.Map<String, Object> bad : List.of(java.util.Map.<String, Object>of(), java.util.Map.<String, Object>of("customers", "x"), wrongType,
+        java.util.Map.<String, Object>of("customers", List.of("x")))) {
+      assertThat(c.missingCustomers(bad).getStatusCode().value()).as(bad.toString()).isEqualTo(400);
+      assertThat(c.restoreCustomers(bad).getStatusCode().value()).as(bad.toString()).isEqualTo(400);
+    }
+    assertThat(c.restoreCustomers(null).getStatusCode().value()).isEqualTo(400);
+    assertThat(sim.state().get("customers")).isEqualTo(0);
+    String good = TopUpSim.addressOf("CDEMO11", "tron");
+    var ok = java.util.Map.<String, Object>of("customers", List.of(java.util.Map.of("customerId", "CDEMO11", "chain", "TRC20", "address", good)));
+    var miss = c.missingCustomers(ok);
+    assertThat(miss.getStatusCode().value()).isEqualTo(200);
+    assertThat(((java.util.Map<?, ?>) miss.getBody().get("answer")).get("missing")).asList().hasSize(1);
+    var wrong = java.util.Map.<String, Object>of("customers", List.of(java.util.Map.of("customerId", "CDEMO11", "chain", "TRC20", "address", good),
+        java.util.Map.of("customerId", "CDEMO12", "chain", "TRC20", "address", good)));
+    var refused = c.restoreCustomers(wrong);
+    assertThat(refused.getStatusCode().value()).isEqualTo(409);
+    assertThat(((java.util.Map<?, ?>) refused.getBody().get("answer")).get("mismatched")).asList().hasSize(1);
+    assertThat(sim.state().get("customers")).as("409 一条都不补").isEqualTo(0);
+    var done = c.restoreCustomers(ok);
+    assertThat(done.getStatusCode().value()).isEqualTo(200);
+    assertThat(((java.util.Map<?, ?>) done.getBody().get("answer")).get("added")).asList().hasSize(1);
+    assertThat(sim.state().get("customers")).isEqualTo(1);
+    TopUpSim off = new TopUpSim(-1, "127.0.0.1", "", SECRET, "", 0);
+    assertThat(new TopUpSimController(off).missingCustomers(ok).getStatusCode().value()).isEqualTo(409);
+    assertThat(new TopUpSimController(off).restoreCustomers(ok).getStatusCode().value()).isEqualTo(409);
+    assertThat(off.state().get("customers")).isEqualTo(0);
+  }
+
+  @Test
   void 没有Key或签名密钥就不起() throws Exception {
     TopUpSim off = new TopUpSim(-1, "127.0.0.1", "", SECRET, "", 0);
     off.start();
