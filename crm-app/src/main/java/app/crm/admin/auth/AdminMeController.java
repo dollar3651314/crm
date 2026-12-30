@@ -26,6 +26,13 @@ class AdminMeController {
   /** 当前版本：提交号前 8 位（镜像构建时的 CRM_REVISION，见 crm-app/Dockerfile）；本机构建没有，为 null */
   private final String version;
 
+  /** 测试里直接 new 的（SimMailboxProdTest、SimConsoleProdTest）：没有版本号 */
+  AdminMeController(org.springframework.beans.factory.ObjectProvider<SimMailboxController> simMailbox,
+      org.springframework.beans.factory.ObjectProvider<SimConsoleController> simConsole) {
+    this(simMailbox, simConsole, "");
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
   AdminMeController(org.springframework.beans.factory.ObjectProvider<SimMailboxController> simMailbox,
       org.springframework.beans.factory.ObjectProvider<SimConsoleController> simConsole,
       @org.springframework.beans.factory.annotation.Value("${CRM_REVISION:}") String revision) {

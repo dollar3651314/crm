@@ -618,6 +618,7 @@ describe('B6-9f L11 员工时间段', () => {
 
 test('crm-regression-fix-b#1 第 17 项：英文界面员工列表、详情的预置角色名写英文（财务 → Finance）；改过名的角色照原名', async () => {
   await i18n.changeLanguage('en');
+  sessionStorage.clear(); // 前面的用例记下的列表筛选（LB-6）会把 F9 筛掉
   const renamed = { ...F9, id: 12, name: 'F12', email: 'f12@example.test', roleName: '财务二组', roleCode: 'fn' };
   loggedIn({ '/api/admin/staff': () => json([F9, renamed]), '/api/admin/staff/9': () => json(detail()) }, SA);
   renderAt('/staff');

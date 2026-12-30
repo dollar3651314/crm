@@ -357,14 +357,44 @@ class SimConsoleController {
       JsonNode a = r.body().path("answer");
       int action = a.path("Action").asInt(-1);
       int entry = a.path("Entry").asInt(-1);
-      String side = action == 0 ? "买" : action == 1 ? "卖" : action == 2 ? "入金 / 出金（余额操作）" : "类型 " + action;
-      String in = entry == 0 ? "开仓" : entry == 1 ? "平仓" : entry == 2 ? "反手" : entry == 3 ? "对冲平仓" : "方向 " + entry;
-      String when = a.path("Time").isNumber() ? java.time.Instant.ofEpochSecond(a.path("Time").asLong()).toString().replace("T", " ").replace("Z", "（UTC）") : "—";
-      o = new Outcome(true, List.of(String.format(Locale.ROOT, "成交 %s：MT5 登录号 %s，%s %s，%s %s 手，盈亏 %+.2f，时间 %s", a.path("Deal").asString(""),
-          a.path("Login").asString(""), a.path("Symbol").asString(""), side, in, BigDecimal.valueOf(a.path("Volume").asLong(0)).movePointLeft(4).stripTrailingZeros().toPlainString(),
-          a.path("Profit").asDouble(0), when)), 200, pick(r.body(), RAW_DEAL_VIEW));
+      String what;
+      if (action == 0 || action == 1) {
+        String in = entry == 0 ? "开仓" : entry == 1 ? "平仓" : entry == 2 ? "反手" : entry == 3 ? "对冲平仓" : "方向 " + entry;
+        what = String.format(Locale.ROOT, "%s %s，%s %s 手，盈亏 %+.2f", a.path("Symbol").asString(""), action == 0 ? "买" : "卖", in,
+            BigDecimal.valueOf(a.path("Volume").asLong(0)).movePointLeft(4).stripTrailingZeros().toPlainString(), a.path("Profit").asDouble(0));
+      } else {
+        // 余额类成交（MT5 成交类型 2 余额、3 信用、4 费用、5 更正、6 奖金）：没有品种、手数，金额在 Profit（crm-regression-fix-b 🟡18：以前写成"开仓 0 手"）
+        String kind = switch (action) {
+          case 2 -> "余额操作";
+          case 3 -> "信用额操作";
+          case 4 -> "费用";
+          case 5 -> "更正";
+          case 6 -> "奖金";
+          default -> "成交类型 " + action;
+        };
+        what = String.format(Locale.ROOT, "%s %+.2f", kind, a.path("Profit").asDouble(0));
+      }
+      o = new Outcome(true, List.of(String.format(Locale.ROOT, "成交 %s：MT5 登录号 %s，%s，时间 %s", a.path("Deal").asString(""),
+          a.path("Login").asString(""), what, dealTime(a.path("Time")))), 200, pick(r.body(), RAW_DEAL_VIEW));
     }
     return reply(o);
+  }
+
+  /**
+   * 成交时间：MT5 给的是服务器时间（"墙上时间当 UTC 数出来的秒数"，GMT+2 / 夏令时 GMT+3），和 crm 同步成交（{@code CommissionCalcService.insertDeal}）
+   * 同一套 {@link app.crm.common.time.ServerTime} 换算成 UTC（crm-regression-fix-b 🟡18：以前直接当 UTC 显示，比佣金明细多 2 小时）。
+   * 夏令时结束那一小时墙上时间出现两遍，这里按第一遍算（同步时按读数分遍，这里只是显示）；不存在的那一小时只写服务器时间。
+   */
+  static String dealTime(JsonNode time) {
+    if (!time.isNumber() || time.asLong() <= 0) return "—";
+    java.time.LocalDateTime wall = app.crm.common.time.ServerTime.fromMt5Seconds(time.asLong());
+    java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
+    try {
+      java.time.Instant utc = app.crm.common.time.ServerTime.toUtc(wall, app.crm.common.time.ServerTime.Pass.FIRST);
+      return java.time.LocalDateTime.ofInstant(utc, java.time.ZoneOffset.UTC).format(f) + "（UTC），服务器时间 " + wall.format(f);
+    } catch (IllegalArgumentException e) {
+      return "服务器时间 " + wall.format(f);
+    }
   }
 
   // ———————————————————————————— 公共 ————————————————————————————
