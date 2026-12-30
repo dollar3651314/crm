@@ -29,10 +29,21 @@ test('crm-sim-mailbox#1 超管在后台模拟邮箱看到门户注册验证码 �
 
   const sa = seedStaff('E2E 模拟邮箱超管', 'sa');
   await login(page, sa);
+  // crm-simmail-click#1：进页面会自动查一次（?to= 空）。先等它回来再填邮箱、点"查看"，点完等带邮箱的那次回来再断言
+  // （以前没等：自动查还没回来时按钮在 loading，antd 把点击吞掉，带邮箱的请求没发出去，审计只有 1 条——第 46 行偶发红）
+  const isMailQuery = (to: string) => (r: { url(): string; request(): { method(): string } }) => {
+    const u = new URL(r.url());
+    return u.pathname === '/api/admin/sim-mailbox' && r.request().method() === 'GET' && u.searchParams.get('to') === to;
+  };
+  const first = page.waitForResponse(isMailQuery(''));
   await page.getByTestId('menu-sim-mailbox').click();
   await expect(page).toHaveURL(/\/admin\/sim-mailbox$/);
+  expect((await first).status()).toBe(200);
+  await expect(page.getByTestId('sim-mail-search')).toHaveAttribute('aria-busy', 'false');
   await page.getByTestId('sim-mail-to').fill(email);
+  const byEmail = page.waitForResponse(isMailQuery(email));
   await page.getByTestId('sim-mail-search').click();
+  expect((await byEmail).status()).toBe(200);
   const card = page.getByTestId('sim-mail').first();
   await expect(card.getByTestId('sim-mail-codes')).toContainText(real);
   await expect(card).toContainText(email);
