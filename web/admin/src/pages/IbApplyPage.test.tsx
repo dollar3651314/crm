@@ -198,6 +198,9 @@ describe('B5-6 IB 申请', () => {
   });
 
   it('IB 申请列表（SP-08）：按状态、来源筛，邀请来的发起人写"系统"，单号点进审批单', async () => {
+    // 宽屏：来源、发起人、上级、提交时间这几列手机上不显示（crm-regression-fix-b 🟡16，antd 表格 responsive: ['md']）；matchMedia 对 min-width 回 true
+    vi.stubGlobal('matchMedia', vi.fn((q: string) => ({ matches: !q.includes('max-width'), media: q, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, onchange: null, dispatchEvent: () => false })));
+    onTestFinished(() => vi.unstubAllGlobals());
     const item = { no: 'SP-2', status: 'PENDING', approvalStatus: 'PENDING', approvalId: 78, claimedByName: null, source: 'INVITE', customerNo: 'C-8', customerName: 'Dewi',
       initiator: null, parentNo: 'C-3', parentName: 'C', inviterNo: 'C-3', createdAt: '2026-12-09 10:00:00' };
     loggedIn({

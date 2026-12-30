@@ -125,6 +125,7 @@ function AffectedTable({ affected }: { affected: Affected[] }) {
   const { t } = useTranslation();
   return (
     <Table<Affected>
+      scroll={{ x: 'max-content' }}
       rowKey="ibNo"
       size="small"
       pagination={false}
@@ -289,6 +290,7 @@ function IbTable({ rows, loading, empty }: { rows: IbRow[]; loading: boolean; em
   const { t } = useTranslation();
   return (
     <Table<IbRow>
+      scroll={{ x: 'max-content' }}
       rowKey="ibNo"
       size="small"
       loading={loading}
@@ -435,6 +437,7 @@ function OrderList() {
       </Space>
       {error && <Alert type="error" showIcon message={error} />}
       <Table<OrderRow>
+        scroll={{ x: 'max-content' }}
         rowKey="no"
         size="small"
         loading={loading}
@@ -520,6 +523,7 @@ function Customers({ no }: { no: string }) {
     <>
       {error && <Alert type="error" showIcon message={error} />}
       <Table<CustomerRow>
+        scroll={{ x: 'max-content' }}
         rowKey="customerNo"
         size="small"
         loading={loading}

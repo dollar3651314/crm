@@ -639,11 +639,11 @@ export function IbAppsPage() {
         columns={[
           { title: t('ibapp.no'), key: 'no', render: (_: unknown, r) => (r.approvalId ? <Link to={`/approvals/${r.approvalId}`}>{r.no}</Link> : <Link to={`/ibapps/${r.no}`}>{r.no}</Link>) },
           { title: t('ibapp.customer'), key: 'c', render: (_: unknown, r) => `${r.customerName || ''} ${r.customerNo}` },
-          { title: t('ibapp.source'), key: 's', render: (_: unknown, r) => t(`ibapp.src.${r.source}`) },
-          { title: t('ibapp.initiator'), key: 'i', render: (_: unknown, r) => (r.source === 'INVITE' ? t('ibapp.system') : r.initiator ?? '—') },
-          { title: t('ibapp.parent'), key: 'p', render: (_: unknown, r) => (r.parentNo ? `${r.parentName || ''} ${r.parentNo}` : t('ibapp.noParent')) },
+          { title: t('ibapp.source'), key: 's', responsive: ['md'], render: (_: unknown, r) => t(`ibapp.src.${r.source}`) },
+          { title: t('ibapp.initiator'), key: 'i', responsive: ['md'], render: (_: unknown, r) => (r.source === 'INVITE' ? t('ibapp.system') : r.initiator ?? '—') },
+          { title: t('ibapp.parent'), key: 'p', responsive: ['md'], render: (_: unknown, r) => (r.parentNo ? `${r.parentName || ''} ${r.parentNo}` : t('ibapp.noParent')) },
           { title: t('ibapp.status'), key: 'st', render: (_: unknown, r) => <Space size={4}><StatusTag r={r} />{r.claimedByName && r.approvalStatus === 'CLAIMED' && <span className="subtle">{r.claimedByName}</span>}</Space> },
-          { title: t('ibapp.createdAt'), key: 'at', render: (_: unknown, r) => r.createdAt },
+          { title: t('ibapp.createdAt'), key: 'at', responsive: ['md'], render: (_: unknown, r) => r.createdAt },
         ]}
       />
       <div className="dl-foot">

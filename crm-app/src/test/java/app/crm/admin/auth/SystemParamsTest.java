@@ -269,7 +269,7 @@ class SystemParamsTest extends AdminTestSupport {
     List<String> sas = jdbc.queryForList("SELECT s.email FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'", String.class);
     assertThat(to).contains("alert1@example.test", "alert2@example.test", sa.email()).containsAll(sas).doesNotHaveDuplicates();
     Map<String, Object> m = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE kind = 'PARAM_CHANGED' AND id > ? ORDER BY id LIMIT 1", from);
-    assertThat(String.valueOf(m.get("subject"))).contains("N13 单笔大额门槛");
+    assertThat(String.valueOf(m.get("subject"))).contains("单笔大额门槛").doesNotContain("N13"); // 界面和信里不露内部编号（crm-regression-fix-b 🟡15）
     assertThat(String.valueOf(m.get("body"))).contains("参数提醒超管").contains("5000.00").contains("8000.00").contains("门槛调高");
     int per = to.size();
     body(save(SystemParams.LARGE_TIER, "30000", "每档调高", c).andExpect(status().isOk()));

@@ -1,0 +1,69 @@
+// 界面不露内部编号（crm-regression-fix-b 🟡15：IB 页"O2 审批"、设置页"安全提醒（N13）"、日报页脚"FL-Q21 Amos 12-08"）。
+// 扫两边界面文案（web/admin、web/portal 的 i18n/zh-CN.json、en.json 的值）和资金单系统说明的英文（web/sysText.json 的 en）：
+//   不许出现评审 / 清单编号（FL-Q21、O2、N13、E-51、TG-1、R7、Z3、AC-05-80、R-11-12、C145 这类）和人名 Amos；
+//   权限点编号（两个大写字母 - 两位数字，如 ZJ-01、XT-05）是员工在角色页看得到的东西，照常写；MT5、TRC20 这类行业名词也照常写（ALLOW）。
+// 读 JSON 用 JSON.parse；正则只用来在文案里认编号的样子（见 check-checks.mjs 的 HAND_SCAN）。
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const FILES = ['web/admin/src/i18n/zh-CN.json', 'web/admin/src/i18n/en.json', 'web/portal/src/i18n/zh-CN.json', 'web/portal/src/i18n/en.json'];
+/** 长得像编号、其实是行业名词的 */
+export const ALLOW = new Set(['MT5', 'MT4', 'TRC20', 'ERC20', 'BEP20', 'BSC20', 'H5', 'A4', 'B2B', 'B2C', 'P2P']);
+/** 权限点：两个大写字母 - 两位数字 */
+const PERM = /^[A-Z]{2}-\d{2}$/;
+/** 内部编号的样子（整个词都要像）：FL-Q21、S-Q32；E-51、TG-1、AC-05-80、R-11-12；O2、N13、R7、C145；B6-11a、D4-1 */
+export const SHAPES = [/^[A-Z]{1,2}-Q\d+$/, /^[A-Z]{1,3}-\d+(?:-\d+)*[a-z]?$/, /^[A-Z]\d{1,3}$/, /^[A-Z]\d{1,2}-\d+[a-z]?$/, /^Amos$/];
+
+/** 一句文案里的内部编号（去掉 {{变量}}，按字母、数字、连字符切词再看）；客户号例子（C8M3 QZ7K D2X6、C000001）不像编号，不算 */
+export function codesIn(text) {
+  const s = String(text).replace(/\{\{[^}]*\}\}/g, ' ');
+  const out = [];
+  for (const raw of s.split(/[^A-Za-z0-9-]+/)) {
+    const tok = raw.replace(/^-+|-+$/g, '');
+    if (!tok || ALLOW.has(tok) || PERM.test(tok)) continue;
+    if (SHAPES.some((r) => r.test(tok))) out.push(tok);
+  }
+  return out;
+}
+
+function walk(o, path, out) {
+  if (typeof o === 'string') out.push([path, o]);
+  else if (Array.isArray(o)) o.forEach((v, i) => walk(v, `${path}[${i}]`, out));
+  else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) walk(v, path ? `${path}.${k}` : k, out);
+  return out;
+}
+
+/** files：{ 路径: JSON 文本 }；sysText：web/sysText.json 的文本（可没有） */
+export function problems(files, sysText) {
+  const p = [];
+  for (const [f, text] of Object.entries(files)) {
+    for (const [k, v] of walk(JSON.parse(text), '', [])) {
+      const c = codesIn(v);
+      if (c.length) p.push(`${f} 的 ${k}：界面文案里有内部编号 ${[...new Set(c)].join('、')}（"${v.slice(0, 60)}"）`);
+    }
+  }
+  if (sysText) {
+    const t = JSON.parse(sysText);
+    for (const [i, r] of [...(t.rules ?? []), ...(t.summaryRules ?? [])].entries()) {
+      const c = codesIn(r.en ?? '');
+      if (c.length) p.push(`web/sysText.json 第 ${i + 1} 条规则的英文：有内部编号 ${[...new Set(c)].join('、')}`);
+    }
+  }
+  return p;
+}
+
+export function checkRepo(root = ROOT) {
+  const files = Object.fromEntries(FILES.map((f) => [f, readFileSync(resolve(root, f), 'utf8')]));
+  return problems(files, readFileSync(resolve(root, 'web/sysText.json'), 'utf8'));
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const p = checkRepo();
+  if (p.length) {
+    console.error(`界面文案里有内部编号，${p.length} 处（评审 / 清单编号、人名不给用户看；权限点 ZJ-01 这类照常写）：\n- ${p.join('\n- ')}`);
+    process.exit(1);
+  }
+  console.log('界面文案里没有内部编号');
+}

@@ -216,7 +216,7 @@ export function WithdrawPage() {
               </div>
               <div className="hint">{t('wd.toAddress', { address: maskAddress(r.address) })}</div>
               <div className="hint">{t('wd.at', { at: when(r.createdAt) })}</div>
-              {r.txHash && <div className="hint">{t('wd.txHash', { hash: r.txHash })}</div>}
+              {r.txHash && <div className="hint wrap-any" data-testid="wd-txhash">{t('wd.txHash', { hash: r.txHash })}</div>}
               {(r.cancellable ?? r.status === 'PENDING') && (
                 <Button size="small" onClick={() => void cancel(r.requestId)} data-testid="wd-cancel">{t('wd.cancel')}</Button>
               )}

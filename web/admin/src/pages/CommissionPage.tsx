@@ -149,21 +149,22 @@ function ItemsTab() {
       onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} onPressEnter={() => setFilter(draft)} />
   );
 
+  // 手机宽度（< 768）只显示成交时刻、IB、佣金、状态，别的列宽屏才显示（crm-regression-fix-b 🟡16：390 宽下只露出前几列，金额、状态在屏外）
   const cols = [
-    { title: t('comm.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
+    { title: t('comm.time'), key: 'time', render: (_: unknown, r: Row) => (
       <span>
         {r.timeUtc.replace('T', ' ')}
         {r.dstGmt && r.dstServerTime && <Tag style={{ marginLeft: 4 }}>{t('comm.dstGmt', { time: r.dstServerTime.replace('T', ' '), gmt: r.dstGmt })}</Tag>}
       </span>
     ) },
-    { title: t('comm.deal'), dataIndex: 'deal', key: 'deal', className: 'dl-nowrap' },
-    { title: t('comm.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
-    { title: t('comm.ib'), key: 'ib', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },
-    { title: t('comm.layer'), dataIndex: 'layer', key: 'layer', className: 'num dl-nowrap' },
-    { title: t('comm.group'), dataIndex: 'group', key: 'group' },
-    { title: t('comm.symbol'), key: 'symbol', render: (_: unknown, r: Row) => r.symbol || r.symbolGroup || '—' },
-    { title: t('comm.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap' },
-    { title: t('comm.rate'), key: 'rate', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.rate) },
+    { title: t('comm.deal'), dataIndex: 'deal', key: 'deal', className: 'dl-nowrap', responsive: ['md' as const] },
+    { title: t('comm.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap', responsive: ['md' as const] },
+    { title: t('comm.ib'), key: 'ib', className: 'wrap-any', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },
+    { title: t('comm.layer'), dataIndex: 'layer', key: 'layer', className: 'num dl-nowrap', responsive: ['md' as const] },
+    { title: t('comm.group'), dataIndex: 'group', key: 'group', responsive: ['md' as const] },
+    { title: t('comm.symbol'), key: 'symbol', render: (_: unknown, r: Row) => r.symbol || r.symbolGroup || '—', responsive: ['md' as const] },
+    { title: t('comm.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap', responsive: ['md' as const] },
+    { title: t('comm.rate'), key: 'rate', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.rate), responsive: ['md' as const] },
     { title: t('comm.amount'), key: 'amount', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.amount) },
     { title: t('comm.status'), key: 'status', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
       <Space size={4}>
@@ -171,7 +172,7 @@ function ItemsTab() {
         {r.reason === 'UNCONFIGURED' && <Tag color="orange">{t('comm.unconfigured')}</Tag>}
       </Space>
     ) },
-    { title: t('comm.serverDay'), dataIndex: 'serverDay', key: 'serverDay', className: 'dl-nowrap' },
+    { title: t('comm.serverDay'), dataIndex: 'serverDay', key: 'serverDay', className: 'dl-nowrap', responsive: ['md' as const] },
   ];
 
   return (
@@ -194,7 +195,7 @@ function ItemsTab() {
         <span>{t('comm.statDeals')}：<b>{stats ? stats.deals.toLocaleString('en-US') : '—'}</b></span>
         <span>{t('comm.statAmount')}：<b>{stats ? money(stats.amount) : '—'}</b></span>
       </Space>
-      <Table<Row> rowKey={(r) => `${r.deal}-${r.ibId}`} size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
+      <Table<Row> className="comm-table" rowKey={(r) => `${r.deal}-${r.ibId}`} size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
         scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={t('comm.empty')} desc="" onClear={clearFilters} timed /> }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>

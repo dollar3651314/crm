@@ -121,7 +121,7 @@ export function SimMailboxPage() {
           {view.mails.map((m) => {
             const ago = minutesAgo(m.receivedAt, now);
             return (
-              <Card key={m.id} size="small" style={{ marginBottom: 12 }} data-testid="sim-mail"
+              <Card key={m.id} size="small" className="sim-mail" style={{ marginBottom: 12 }} data-testid="sim-mail"
                 title={<Bidi text={m.subject || t('simMail.noSubject')} />}
                 extra={<span title={utc(m.receivedAt)}>{utc(m.receivedAt)}{ago !== null && `（${t('simMail.ago', { n: ago })}）`}</span>}>
                 <div style={{ marginBottom: 6 }}>

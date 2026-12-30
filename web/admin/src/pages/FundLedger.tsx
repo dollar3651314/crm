@@ -149,7 +149,7 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
   const cols = deposit
     ? [
         { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo', className: 'dl-nowrap' },
-        { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: LedgerRow) => cust(r) },
+        { title: t('funds.customer'), key: 'cust', width: 220, className: 'wrap-any', render: (_: unknown, r: LedgerRow) => cust(r) },
         { title: t('funds.chain'), key: 'chain', render: (_: unknown, r: LedgerRow) => r.chain ?? '—' },
         { title: t('funds.ledger.paid'), key: 'paid', align: 'right' as const, width: 96, className: 'dl-nowrap', render: (_: unknown, r: LedgerRow) => money(r.paidAmount) },
         { title: t('funds.ledger.credited'), key: 'credited', align: 'right' as const, width: 96, className: 'dl-nowrap', render: (_: unknown, r: LedgerRow) => money(r.creditedAmount) },
@@ -157,17 +157,17 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
         { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: LedgerRow) => statusTag(r) },
         { title: t('funds.ledger.topupNo'), key: 'topup', render: (_: unknown, r: LedgerRow) => r.topupNo ?? '—' },
         { title: t('funds.createdAt'), key: 'createdAt', className: 'dl-nowrap', render: (_: unknown, r: LedgerRow) => at(r.createdAt) },
-        { title: '', key: 'act', render: (_: unknown, r: LedgerRow) => detailBtn(r) },
+        { title: '', key: 'act', fixed: 'right' as const, render: (_: unknown, r: LedgerRow) => detailBtn(r) },
       ]
     : [
         { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo', className: 'dl-nowrap' },
         { title: t('funds.typeLabel'), key: 'type', width: 120, className: 'dl-nowrap', render: (_: unknown, r: LedgerRow) => typeLabel(r.type) },
-        { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: LedgerRow) => cust(r) },
+        { title: t('funds.customer'), key: 'cust', width: 220, className: 'wrap-any', render: (_: unknown, r: LedgerRow) => cust(r) },
         { title: t('funds.amount'), key: 'amount', align: 'right' as const, width: 96, className: 'dl-nowrap', render: (_: unknown, r: LedgerRow) => money(r.amount) },
         { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: LedgerRow) => statusTag(r) },
         { title: t('funds.createdAt'), key: 'createdAt', className: 'dl-nowrap', render: (_: unknown, r: LedgerRow) => at(r.createdAt) },
-        { title: t('funds.ledger.note'), key: 'note', render: (_: unknown, r: LedgerRow) => note(r) },
-        { title: '', key: 'act', render: (_: unknown, r: LedgerRow) => detailBtn(r) },
+        { title: t('funds.ledger.note'), key: 'note', width: 240, className: 'wrap-any', render: (_: unknown, r: LedgerRow) => note(r) },
+        { title: '', key: 'act', fixed: 'right' as const, render: (_: unknown, r: LedgerRow) => detailBtn(r) },
       ];
   const filtered = spanFiltered(span) || !!type || !!status || !!q;
   const clear = () => { setSpan({}); setType(undefined); setStatus(undefined); setQ(''); setQInput(''); };
