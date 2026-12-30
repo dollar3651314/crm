@@ -86,7 +86,7 @@ test('主流程：超管在后台模拟入金 → 门户钱包到账；模拟一
   expect(tr).toContain('这个客户有上级 IB');
   const deal = Number(tr.match(/已平仓：.*（成交号 (\d+)、(\d+)）/)?.[2]);
   expect(deal, tr).toBeGreaterThan(0);
-  const holdDeal = Number(JSON.parse(await page.getByTestId('sim-con-trade-raw').innerText()).answer.open.deal);
+  const holdDeal = Number(JSON.parse((await page.getByTestId('sim-con-trade-raw').textContent()) ?? '').answer.open.deal);
   expect(holdDeal).toBeGreaterThan(deal);
   await expect.poll(async () => (await accounts(portal)).find((a) => a.login === acc0.login)?.positions, { timeout: 30_000 }).toBe(positions0 + 1);
   await page.screenshot({ path: 'test-results/sim-console-trade.png', fullPage: true });

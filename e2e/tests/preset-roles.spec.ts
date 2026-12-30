@@ -35,7 +35,8 @@ for (const r of list.roles) {
       const nav = page.getByRole('navigation', { name: '主菜单' });
       // crm-sim-mailbox#1（#219）：e2e 整套是测试环境（staging profile），超管在说明书 31 的菜单之后多一项"模拟邮箱（仅测试环境）"
       // （单独一组放在最后，生产没有）；别的角色一律没有。只加不减：超管必须正好多这一项、在最后
-      const expected = r.code === 'sa' ? [...r.menu, 'sim-mailbox'] : r.menu;
+      // crm-sim-console#1（#260）：同一组再多一项"模拟入金 / 交易（仅测试环境）"，排在模拟邮箱后面
+      const expected = r.code === 'sa' ? [...r.menu, 'sim-mailbox', 'sim-console'] : r.menu;
       await expect(nav.getByRole('link')).toHaveCount(expected.length);
       const hrefs = await nav.getByRole('link').evaluateAll((as) => as.map((a) => (a.getAttribute('href') ?? '').replace(/^.*\//, '')));
       expect(hrefs).toEqual(expected);
