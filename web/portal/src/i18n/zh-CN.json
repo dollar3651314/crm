@@ -161,6 +161,7 @@
   "login": {
     "title": "登录",
     "expired": "登录已过期，请重新登录",
+    "loggedOut": "已退出登录",
     "email": "邮箱",
     "password": "密码",
     "submit": "登录",
