@@ -163,6 +163,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
   .rec-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
   .rec-filters{display:flex;width:100%}
   .rec-filters .ant-select{width:100% !important}
+  .rec-filters .ant-input-search{width:100% !important}
   .rec-filters .ant-space-item{flex:1 1 140px;min-width:0}
 }
 /* crm-funds-list#1 IB「推广链接」（原型 iblinks）：客户注册链接、邀请下级 IB 两张卡（宽屏两列，≤ 760 一列）；二维码在左、链接在右，窄了二维码换到上面 */
