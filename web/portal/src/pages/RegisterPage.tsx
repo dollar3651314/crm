@@ -179,7 +179,7 @@ export function RegisterPage() {
               }}
               aria-label={t('reg.email')}
             />
-            <Button onClick={sendCode} disabled={locked || left > 0} loading={sending}>
+            <Button onClick={sendCode} disabled={sending || (locked || left > 0)} loading={sending}>
               {left > 0 ? (waitMinutes(left) ? t('reg.resendInMin', { m: waitMinutes(left) }) : t('reg.resendIn', { s: left })) : sentTo ? t('reg.resend') : t('reg.sendCode')}
             </Button>
           </div>
@@ -245,7 +245,7 @@ export function RegisterPage() {
         {formError && <Alert type="error" showIcon message={formError} data-testid="form-error" />}
         <div className="sticky-actions">
           {n > 0 && <div className="fix-count">{t('reg.fixCount', { count: n })}</div>}
-          <Button type="primary" htmlType="submit" block loading={submitting} disabled={excluded || paused !== null}>
+          <Button type="primary" htmlType="submit" block loading={submitting} disabled={submitting || (excluded || paused !== null)}>
             {t('reg.submit')}
           </Button>
           <div className="auth-links">

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { DEFAULT_SPAN, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, useSpanState } from '../components/ListFilters';
+import { sysText } from '../lib/sysText';
 
 /**
  * 客户档案"划转 / 互转"块（B6-11c，KH-17；说明书 06-划转与互转-3 的 R-06-21～30，原型 内部后台.html 客户档案第 5 个标签 xferBlock）。
@@ -73,7 +74,7 @@ function StatusTag({ s }: { s: string }) {
 }
 
 function Detail({ customerId, id, canFunds, onClose }: { customerId: number; id: number; canFunds: boolean; onClose: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [d, setD] = useState<Row | null>(null);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
@@ -105,7 +106,7 @@ function Detail({ customerId, id, canFunds, onClose }: { customerId: number; id:
         <dt>{t('cust.xfer.comment')}</dt><dd className="mono">CRM#{d.txNo}</dd>
         {d.type !== 'TRANSFER_PARENT' && <><dt>MT5 deal</dt><dd className="mono">{d.mt5Deal ?? '—'}</dd></>}
         <dt>{t('cust.xfer.portal')}</dt><dd>{t(`cust.xfer.portalStatus.${portal}`)}</dd>
-        {d.reason && <><dt>{t('cust.xfer.note')}</dt><dd>{d.reason}</dd></>}
+        {d.reason && <><dt>{t('cust.xfer.note')}</dt><dd>{sysText(d.reason, i18n.language)}</dd></>}
       </dl>
       {d.children && (
         <>
@@ -203,7 +204,7 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
             { title: t('cust.xfer.at'), dataIndex: 'at' },
           ]} />
       ))}
-      {next && <Button size="small" loading={loading} onClick={() => void load(next)} style={{ marginTop: 8 }}>{t('cust.xfer.more')}</Button>}
+      {next && <Button size="small" loading={loading} disabled={loading} onClick={() => void load(next)} style={{ marginTop: 8 }}>{t('cust.xfer.more')}</Button>}
     </div>
   );
 }

@@ -161,3 +161,23 @@ test('AC-35-02 全部流水：默认近 30 天（显式发 span=30d）；自定�
   expect(screen.queryByTestId('kpi-count')).toBeNull();
   expect(screen.queryByTestId('range-hint')).toBeNull();
 });
+
+test('crm-regression-fix-b#1 第 3 项：英文界面全部流水的系统说明（日结佣金入账、出金驳回前缀）翻成英文，员工写的原因原样；详情同样', async () => {
+  const SET = { ...ADJ, id: 61, txNo: 'ADJ-261219-000061', reason: '日结 2026-12-29 佣金入账' };
+  const WDR = { ...ADJ, id: 62, txNo: 'ADJ-261219-000062', reason: '调账驳回：金额不对' };
+  loggedIn({
+    '/api/admin/funds/ledger?size=20&span=30d': () => page([SET, WDR, ADJ]),
+    '/api/admin/funds/ledger/61': () => json({ ...SET, walletKind: 'COMMISSION' }),
+  }, FIN);
+  await i18n.changeLanguage('en');
+  at('/funds');
+  expect(await screen.findByText('ADJ-261219-000061', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByText('Commission for daily settlement 2026-12-29')).toBeInTheDocument();
+  expect(screen.getByText('Adjustment rejected: 金额不对')).toBeInTheDocument();
+  expect(screen.getByText('扣回多付')).toBeInTheDocument();
+  expect(screen.queryByText('日结 2026-12-29 佣金入账')).toBeNull();
+  const user = userEvent.setup();
+  const row = screen.getByText('ADJ-261219-000061').closest('tr') as HTMLElement;
+  await user.click(within(row).getByRole('button', { name: 'Details' }));
+  expect(await screen.findByTestId('ledger-detail')).toHaveTextContent('Commission for daily settlement 2026-12-29');
+});

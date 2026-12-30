@@ -253,7 +253,7 @@ function PlanList() {
       />
       <div className="dl-foot">
         <span>{t('plans.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('plans.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('plans.more')}</Button>}
       </div>
     </>
   );
@@ -361,7 +361,7 @@ function PlanNew() {
         {o && <CapEditor rows={rows} onChange={setRows} o={o} />}
         <Space style={{ marginTop: 12 }}>
           <Link to="/plans"><Button>{t('plans.cancel')}</Button></Link>
-          <Button type="primary" loading={busy} onClick={() => void save()}>{t('plans.saveDraft')}</Button>
+          <Button type="primary" loading={busy} disabled={busy} onClick={() => void save()}>{t('plans.saveDraft')}</Button>
         </Space>
       </div>
     </>
@@ -502,15 +502,15 @@ function PlanSettings({ p, reload }: { p: PlanDetail; reload: () => void }) {
         <Space style={{ marginTop: 12 }} wrap>
           {!editing && <Button onClick={() => { setRows(toRows((draft ?? shown)?.cells ?? [])); setOver(null); setEditing(true); }}>{t('plans.editCaps')}</Button>}
           {editing && <Button onClick={stopEditing}>{t('plans.cancel')}</Button>}
-          {editing && <Button loading={busy} onClick={() => void run(async () => { await api(`/api/admin/rebate/plans/${p.id}/draft`, { cells: capsBody(rows) }, 'PUT'); return {}; })}>{t('plans.saveDraft')}</Button>}
+          {editing && <Button loading={busy} disabled={busy} onClick={() => void run(async () => { await api(`/api/admin/rebate/plans/${p.id}/draft`, { cells: capsBody(rows) }, 'PUT'); return {}; })}>{t('plans.saveDraft')}</Button>}
           {editing && (
-            <Button type="primary" loading={busy} disabled={!reason.trim() || overLeft > 0}
+            <Button type="primary" loading={busy} disabled={busy || (!reason.trim() || overLeft > 0)}
               onClick={() => void run(() => api(`/api/admin/rebate/plans/${p.id}/submit`, { cells: capsBody(rows), reason, chains: chainsBody() }), capsBody(rows))}>{t('plans.submit')}</Button>
           )}
           {!editing && draft && (
             <>
               <Input aria-label={t('plans.reason')} placeholder={t('plans.reason')} style={{ width: 220 }} value={reason} onChange={(e) => setReason(e.target.value)} />
-              <Button loading={busy} disabled={!reason.trim()} onClick={() => void run(() => api(`/api/admin/rebate/plans/${p.id}/submit`, { cells: null, reason, chains: [] }), capsBody(toRows(draft.cells)))}>{t('plans.submitOnly')}</Button>
+              <Button loading={busy} disabled={busy || !reason.trim()} onClick={() => void run(() => api(`/api/admin/rebate/plans/${p.id}/submit`, { cells: null, reason, chains: [] }), capsBody(toRows(draft.cells)))}>{t('plans.submitOnly')}</Button>
             </>
           )}
         </Space>
@@ -601,7 +601,7 @@ function PlanChains({ p }: { p: PlanDetail }) {
           <ChainTable chain={c} rates={ratesOf(c)} readOnly />
         </div>
       ))}
-      {next && <Button onClick={() => void load(next)} loading={loading}>{t('plans.more')}</Button>}
+      {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('plans.more')}</Button>}
     </div>
   );
 }
@@ -699,7 +699,7 @@ function ApplyPage() {
         <ReasonBox value={reason} onChange={setReason} />
         <Space style={{ marginTop: 12 }}>
           <Link to={`/plans/${id}`}><Button>{t('plans.cancel')}</Button></Link>
-          <Button type="primary" loading={busy} disabled={!!pre.blocked || bad > 0 || !reason.trim()} onClick={() => void submit()}>{t('plans.submit')}</Button>
+          <Button type="primary" loading={busy} disabled={busy || (!!pre.blocked || bad > 0 || !reason.trim())} onClick={() => void submit()}>{t('plans.submit')}</Button>
         </Space>
       </div>
     </>
@@ -753,7 +753,7 @@ function QuotaPage() {
           <ReasonBox value={reason} onChange={setReason} />
           <Space style={{ marginTop: 12 }}>
             <Link to={`/plans/${id}/chains`}><Button>{t('plans.cancel')}</Button></Link>
-            <Button type="primary" loading={busy} disabled={bad > 0 || !reason.trim()} onClick={() => void submit()}>{t('plans.submit')}</Button>
+            <Button type="primary" loading={busy} disabled={busy || (bad > 0 || !reason.trim())} onClick={() => void submit()}>{t('plans.submit')}</Button>
           </Space>
         </div>
       )}

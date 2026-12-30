@@ -17,6 +17,7 @@ import { IbApplyReviewBlock } from './IbApplyPage';
 import { IbMoveReviewBlock } from './IbTreePage';
 import { CommissionReviewBlock, type CwdReview } from './CommissionReview';
 import { PageHead, SubNav } from '../components/PageHead';
+import { summaryText } from '../lib/sysText';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
 export const APPROVAL_VIEW_PERM = 'SP-01';
@@ -179,7 +180,7 @@ function CreateTestModal({ open, claimMinutes, onClose, onCreated }: { open: boo
     }
   };
   return (
-    <Modal open={open} title={t('apr.createTest')} onCancel={onClose} onOk={() => void submit()} okText={t('apr.create')} okButtonProps={{ loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+    <Modal open={open} title={t('apr.createTest')} onCancel={onClose} onOk={() => void submit()} okText={t('apr.create')} okButtonProps={{ loading: busy, disabled: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <Alert type="info" showIcon message={t('apr.testOnlyHint')} style={{ marginBottom: 12 }} />
       <label className="field">
         <span className="field-label">{t('apr.summary')}</span>
@@ -274,9 +275,9 @@ export function ApprovalListPage() {
         (!fType || r.type === fType) &&
         (!fSrc || r.initiatorType === fSrc) &&
         (!fSt || r.status === fSt) &&
-        (!needle || `${r.no} ${r.summary} ${r.initiatorName}`.toLowerCase().includes(needle)),
+        (!needle || `${r.no} ${r.summary} ${summaryText(r.summary, i.language)} ${r.initiatorName}`.toLowerCase().includes(needle)),
     );
-  }, [data, fType, fSrc, fSt, q]);
+  }, [data, fType, fSrc, fSt, q, i.language]);
   if (!allowed) return <NoPermission />;
   const n = (f: (r: ApprovalRow) => boolean) => rows.filter(f).length;
   const claimBatch = async () => {
@@ -452,7 +453,7 @@ export function ApprovalListPage() {
             dataIndex: 'summary',
             render: (v: string, r) => (
               <>
-                <span className="apr-summary">{v}</span>
+                <span className="apr-summary">{summaryText(v, i.language)}</span>
                 {narrow && (
                   <div className="subtle">
                     <Link to={`/approvals/${r.id}`} className="mono">{r.no}</Link> · {typeName(r, i.language)}
@@ -546,7 +547,7 @@ function RejectModal({ open, onClose, onOk }: { open: boolean; onClose: () => vo
     }
   };
   return (
-    <Modal open={open} title={t('apr.reject')} onCancel={onClose} onOk={() => void submit()} okText={t('apr.reject')} okButtonProps={{ danger: true, loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+    <Modal open={open} title={t('apr.reject')} onCancel={onClose} onOk={() => void submit()} okText={t('apr.reject')} okButtonProps={{ danger: true, loading: busy, disabled: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <label className="field">
         <span className="field-label">{t('apr.rejectReason')}</span>
         <Input.TextArea rows={3} aria-label={t('apr.rejectReason')} count={REASON_COUNT} value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -598,7 +599,7 @@ function SuspendModal({ open, onClose, onOk }: { open: boolean; onClose: () => v
     }
   };
   return (
-    <Modal open={open} title={t('apr.suspendMock')} onCancel={onClose} onOk={() => void submit()} okText={t('apr.suspendMock')} okButtonProps={{ loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+    <Modal open={open} title={t('apr.suspendMock')} onCancel={onClose} onOk={() => void submit()} okText={t('apr.suspendMock')} okButtonProps={{ loading: busy, disabled: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <label className="field">
         <span className="field-label">{t('apr.suspendReason')}</span>
         <Input aria-label={t('apr.suspendReason')} count={{ show: true, max: 200, strategy: codePoints }} value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -749,7 +750,7 @@ export function ApprovalDetailPage() {
         <div className="card apr-card">
           <div className="apr-head">
             <div className="apr-what">
-              <b className="apr-summary">{d.summary}</b>
+              <b className="apr-summary">{summaryText(d.summary, i.language)}</b>
               <div className="subtle">
                 {t('apr.byLine', { by: d.initiatorName, src: t(`apr.src.${d.initiatorType}`), at: d.createdAt })}
               </div>

@@ -667,6 +667,32 @@ test('B6-11a 客户档案：有 KH-08 / KH-09 看到登录记录（失败带原�
   expect(f.mock.calls.some(([u]) => String(u).includes('/login-logs'))).toBe(true);
 });
 
+test('crm-regression-fix-b#1 第 17 项：英文界面客户档案操作记录的经办人——系统（含"系统·定时器"）写英文、资金流水写 System，员工照写名字', async () => {
+  await i18n.changeLanguage('en');
+  const CS = { ...ME, name: '客服C', perms: ['KH-01', 'KH-08', 'KH-09'], dataScope: 'ALL' };
+  loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/login-logs?size=20': () => json({ items: [], total: 0, next: null }),
+    '/api/admin/customers/7/activity?size=20': () => json({
+      items: [
+        { at: '2026-12-21 11:00:00', source: 'AUDIT', actorType: 'STAFF', actorName: 'Lin', category: '客户资料', action: '打标签', objectType: 'customer', objectId: '7' },
+        { at: '2026-12-21 10:00:00', source: 'AUDIT', actorType: 'SYSTEM', actorName: '系统·定时器', category: '客户资料', action: '打标签', objectType: 'customer', objectId: '7' },
+        { at: '2026-12-21 09:00:00', source: 'FUND', actorType: null, actorName: null, category: '资金', action: null, objectType: 'fund_tx', objectId: '55', txNo: 'WD-1', txType: 'WITHDRAW', amount: 12.34, status: 'DONE' },
+      ],
+      total: 3,
+      next: null,
+    }),
+  }, CS);
+  renderAt('/customers/7');
+  const ac = await screen.findByTestId('cust-activity', {}, LONG);
+  expect(await within(ac).findByText(/WD-1/, {}, LONG)).toBeInTheDocument();
+  const actors = within(ac).getAllByRole('row').slice(1).map((r) => r.querySelectorAll('td')[1]?.textContent);
+  expect(actors[0]).toBe('Lin');
+  expect(actors[1]).not.toMatch(/[\u4e00-\u9fff]/);
+  expect(actors[1]).toMatch(/^System/);
+  expect(actors[2]).toBe('System');
+});
+
 test('B6-11a 客户档案：没有 KH-08 / KH-09（销售）不显示登录记录、操作记录，也不发这两个请求', async () => {
   const f = loggedIn({ '/api/admin/customers/7': () => json(DETAIL) }, SL);
   renderAt('/customers/7');

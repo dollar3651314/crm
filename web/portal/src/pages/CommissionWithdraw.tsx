@@ -3,6 +3,7 @@ import { Alert, Button, Card, Input, Space, Table, Tag, Typography } from 'antd'
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, errorText } from '../api';
 import { money } from './CommissionPage';
+import { sysText } from '../lib/sysText';
 
 /**
  * 门户 › 佣金 › 提佣（第 5 批 B5-4；接口写死 GET / POST /api/portal/ib/withdrawals、POST /{requestId}/cancel）：
@@ -31,7 +32,7 @@ function newRequestId(): string {
 const COLOR: Record<WdRow['status'], string> = { PENDING: 'gold', DONE: 'green', REJECTED: 'red', WITHDRAWN: 'default' };
 
 export function CommissionWithdraw({ available, frozenByRisk, onChanged }: { available: string; frozenByRisk: boolean; onChanged: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [amount, setAmount] = useState('');
   const [requestId, setRequestId] = useState(newRequestId);
   const [busy, setBusy] = useState(false);
@@ -94,7 +95,7 @@ export function CommissionWithdraw({ available, frozenByRisk, onChanged }: { ava
     { title: t('commission.wd.colStatus'), key: 's', render: (_: unknown, r: WdRow) => (
       <>
         <Tag color={COLOR[r.status]}>{t(`commission.wd.st.${r.status}`)}</Tag>
-        {r.reason && <Typography.Text type="secondary">{r.reason}</Typography.Text>}
+        {r.reason && <Typography.Text type="secondary">{sysText(r.reason, i18n.language)}</Typography.Text>}
       </>
     ) },
     { title: '', key: 'op', render: (_: unknown, r: WdRow) => r.status === 'PENDING' && (
@@ -111,7 +112,7 @@ export function CommissionWithdraw({ available, frozenByRisk, onChanged }: { ava
         <Space wrap>
           <Input style={{ width: 180 }} inputMode="decimal" placeholder={t('commission.wd.placeholder', { available: money(available) })} value={amount}
             onChange={(e) => setAmount(e.target.value)} disabled={frozenByRisk} data-testid="wd-amount" />
-          <Button type="primary" onClick={() => void submit()} loading={busy} disabled={frozenByRisk || !valid} data-testid="wd-submit">
+          <Button type="primary" onClick={() => void submit()} loading={busy} disabled={busy || (frozenByRisk || !valid)} data-testid="wd-submit">
             {t('commission.wd.submit')}
           </Button>
         </Space>

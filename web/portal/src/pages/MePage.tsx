@@ -108,7 +108,7 @@ export function MePage() {
           </Radio.Group>
         </div>
       </div>
-      <Button danger onClick={logout} loading={leaving} data-testid="logout">
+      <Button danger onClick={logout} loading={leaving} disabled={leaving} data-testid="logout">
         {t('me.logout')}
       </Button>
     </div>
