@@ -934,3 +934,11 @@ test('crm-proto-gap-2 H6 客户列表：统计卡今日新增 / 已入金 / 钱�
   await screen.findByTestId('empty-filtered', {}, LONG);
   expect(calls(f)).toContain(`${LIST}&source=PROMO_CODE&country=TH&parentIb=C8M3QZ7KD2X6`);
 });
+
+test('crm-regression-fix-b 🟡16：客户没填姓名时列表不把客户号写两遍（名字位置写"（未填姓名）"，客户号只在下一行）', async () => {
+  loggedIn({ [LIST]: () => json(page([row(1, { name: null })])), [TAGS]: tags }, SL);
+  renderAt('/customers');
+  const link = await screen.findByRole('link', { name: '（未填姓名）' });
+  const cell = link.closest('td, .dl-card') as HTMLElement;
+  expect(cell.textContent?.split('KH-20261209-0001').length).toBe(2);
+});

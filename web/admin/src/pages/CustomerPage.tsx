@@ -389,7 +389,7 @@ function CustomerList({ me }: { me: Me | null }) {
           render: (r) => (
             <>
               <div>
-                <Link className="dl-card-title" to={`/customers/${r.id}`} onClick={(e) => e.stopPropagation()}>{r.name || r.customerNo}</Link>{' '}
+                <Link className="dl-card-title" to={`/customers/${r.id}`} onClick={(e) => e.stopPropagation()}>{r.name || <span className="subtle">{t('cust.noName')}</span>}</Link>{' '}
                 <span className="subtle mono">{r.customerNo}</span> <CustomerStatus v={r.status} />
               </div>
               <div><span className="subtle">{t('cust.col.kyc')}{t('audit.colon')}</span><Kyc v={r.kycVerifiedAt} /> <span className="subtle">{t('cust.col.sales')}{t('audit.colon')}</span><SalesCell r={r} /></div>
@@ -404,7 +404,7 @@ function CustomerList({ me }: { me: Me | null }) {
             key: 'customer',
             render: (_: unknown, r) => (
               <div>
-                <Link to={`/customers/${r.id}`} onClick={(e) => e.stopPropagation()}><b>{r.name || r.customerNo}</b></Link>
+                <Link to={`/customers/${r.id}`} onClick={(e) => e.stopPropagation()}>{r.name ? <b>{r.name}</b> : <span className="subtle">{t('cust.noName')}</span>}</Link>
                 <div className="subtle mono">{r.customerNo}</div>
               </div>
             ),

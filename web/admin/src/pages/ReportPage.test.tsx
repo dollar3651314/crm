@@ -44,7 +44,7 @@ test('AC-04-51 后台日报页：按服务器日显示，出金 / 手数 / 佣�
   expect(within(table).queryByText('手续费')).toBeNull();
   expect(within(table).getAllByText('100.12').length).toBeGreaterThan(0);
   expect(within(table).getAllByText('—').length).toBeGreaterThanOrEqual(3);
-  expect(screen.getByTestId('report-note')).toHaveTextContent('入金按客户实付金额；手续费线下算账，日报不显示（FL-Q21 Amos 12-08）。');
+  expect(screen.getByTestId('report-note')).toHaveTextContent('入金按客户实付金额；手续费线下算账，日报不显示。');
 });
 
 test('B4-1 后台日报页：出金 USDT 显示已完成出金，净入金 = 入金 − 出金；手数 / 佣金仍为—', async () => {
