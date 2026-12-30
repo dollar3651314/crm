@@ -411,6 +411,8 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
     assertThat(rows).hasSize(1);
     assertThat(rows.get(0)).containsEntry("status", "PENDING").containsOnlyKeys("invitee", "registeredAt", "status");
     assertThat((String) rows.get(0).get("invitee")).contains("*").doesNotContain("Dewi Test");
+    // 注册时间到秒，不带毫秒（crm-regression-fix-b 🟡16）
+    assertThat((String) rows.get(0).get("registeredAt")).matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
 
     // AC-07-12：没认证 → 审批页"客户还没认证"、通过不了
     AdminContext o1 = ctx(f.o1, "ALL");

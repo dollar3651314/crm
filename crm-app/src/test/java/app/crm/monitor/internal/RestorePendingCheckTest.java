@@ -83,7 +83,7 @@ class RestorePendingCheckTest {
     assertThat(open()).containsExactly("MON:MON_RESTORE:PENDING:2032-05-06T07:00");
     assertThat(jdbc.queryForObject("SELECT level FROM mt_alert WHERE category = ?", String.class, RestorePendingCheck.T_RESTORE)).isEqualTo("HIGH");
     assertThat(new TreeSet<>(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE, String.class))).isEqualTo(new TreeSet<>(SECURITY));
-    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE + " LIMIT 1", String.class)).contains("crm restore-confirm").contains("2032-05-06T03:00");
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE + " LIMIT 1", String.class)).contains("crm restore-confirm").contains("2032-05-06T03:00").doesNotContain("Amos");
     long m1 = mails();
     // 同一小时再判几次：不加行、不加信
     clock.set(T0.plus(Duration.ofMinutes(30)));

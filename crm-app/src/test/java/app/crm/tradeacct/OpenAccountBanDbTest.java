@@ -14,6 +14,7 @@ import app.crm.tradeacct.internal.MtOpenService;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -118,6 +119,14 @@ class OpenAccountBanDbTest {
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("ALREADY_RESTRICTED"));
     assertThat(audits()).isEqualTo(a1);
 
+    // #269 审查 🟡3：从冻结佣金的解除路径去解禁开 → 409，提示按实际种类说"禁开新账号"（以前说成"限制出金"），不改状态、不写审计
+    assertThatThrownBy(() -> risk.release(ctx("FK-01", "FK-02", "FY-06"), id, Restrictions.COMMISSION_FREEZE, "走错入口", true))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.code()).isEqualTo("RESTRICTION_TYPE_MISMATCH");
+          assertThat(e.getMessage()).isEqualTo("这条是禁开新账号，请在客户限制里解除（和限制出金同一个入口）");
+        });
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id=?", String.class, id)).isEqualTo("ACTIVE");
+    assertThat(audits()).isEqualTo(a1);
     // 解除走限制出金同一个路径（/api/admin/risk/restrictions/{id}/release）
     risk.release(ctx("FK-01", "FK-02"), id, Restrictions.WITHDRAWAL, "核查完毕", true);
     assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id=?", String.class, id)).isEqualTo("RELEASED");
@@ -183,5 +192,45 @@ class OpenAccountBanDbTest {
     } finally {
       ex.shutdownNow();
     }
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String, Object> cards(AdminContext c) {
+    return (Map<String, Object>) restrictionsList(c).get("cards");
+  }
+
+  private Map<String, Object> restrictionsList(AdminContext c) {
+    return risk.list(c, 20, null, "ACTIVE", "30d", null, null).stats();
+  }
+
+  private static long n(Map<String, Object> m, String k) {
+    return ((Number) m.get(k)).longValue();
+  }
+
+  @Test
+  @DisplayName("N1.8 / N3.9 风控页统计卡（#269 审查 🟡5）：生效中、限制出金、冻结佣金、禁开新账号；加禁开只有\"禁开\"和\"生效中\"各 +1，解除后回原数；只有 FY-06 的只算冻结佣金；看不到这个客户的不算")
+  void statCards() {
+    AdminContext all = ctx("FK-01", "FK-02");
+    Map<String, Object> before = cards(all);
+    assertThat(before).containsOnlyKeys("active", Restrictions.WITHDRAWAL, Restrictions.COMMISSION_FREEZE, Restrictions.OPEN_ACCOUNT_BAN);
+    assertThat(n(before, "active")).isEqualTo(n(before, Restrictions.WITHDRAWAL) + n(before, Restrictions.COMMISSION_FREEZE) + n(before, Restrictions.OPEN_ACCOUNT_BAN));
+    AdminContext own = new AdminContext(1L, "风控 R9", "risk-r9@example.test", "rk", Set.of("FK-01", "FK-02"), "127.0.0.1", "x", false, "OWN");
+    Map<String, Object> ownBefore = cards(own);
+    Map<String, Object> finBefore = cards(ctx("FY-06"));
+
+    long id = ((Number) risk.add(all, customerNo, Restrictions.OPEN_ACCOUNT_BAN, "可疑多开", true).get("id")).longValue();
+    Map<String, Object> after = cards(all);
+    assertThat(n(after, Restrictions.OPEN_ACCOUNT_BAN)).isEqualTo(n(before, Restrictions.OPEN_ACCOUNT_BAN) + 1);
+    assertThat(n(after, "active")).isEqualTo(n(before, "active") + 1);
+    assertThat(n(after, Restrictions.WITHDRAWAL)).isEqualTo(n(before, Restrictions.WITHDRAWAL));
+    assertThat(n(after, Restrictions.COMMISSION_FREEZE)).isEqualTo(n(before, Restrictions.COMMISSION_FREEZE));
+    assertThat(cards(own)).as("客户不归这位员工：不算").isEqualTo(ownBefore);
+    Map<String, Object> fin = cards(ctx("FY-06"));
+    assertThat(fin).as("只有 FY-06：只算冻结佣金").isEqualTo(finBefore);
+    assertThat(n(fin, Restrictions.OPEN_ACCOUNT_BAN)).isZero();
+    assertThat(n(fin, Restrictions.WITHDRAWAL)).isZero();
+
+    risk.release(all, id, Restrictions.WITHDRAWAL, "核查完毕", true);
+    assertThat(cards(all)).isEqualTo(before);
   }
 }

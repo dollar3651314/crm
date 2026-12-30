@@ -41,7 +41,7 @@ public class AdminAloneAlerts {
     alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, CATEGORY, openKey(e.no()),
         "管理员单人完成审批：" + e.typeNameZh() + " " + e.no(), "Approval completed by an admin alone: " + e.typeNameEn() + " " + e.no(),
         "审批单 " + e.no() + "（" + e.typeNameZh() + amountZh + "）由管理员（员工号 " + e.reviewerId() + "）自己发起、自己通过，已照常执行。"
-            + "按 Amos 12-23 的决定管理员可以一人完成；这条提醒供事后核对，审计日志里这张单的\"通过\"标了\"管理员单人完成\"。",
+            + "按负责人的决定，管理员可以一人完成；这条提醒供事后核对，审计日志里这张单的\"通过\"标了\"管理员单人完成\"。",
         "Approval " + e.no() + " (" + e.typeNameEn() + amountEn + ") was submitted and approved by the same admin (staff ID " + e.reviewerId()
             + ") and has been executed. Admins may complete approvals alone; this alert is for later review. The audit log marks it \"done by an admin alone\"."),
         Set.of(), true, null);

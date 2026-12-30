@@ -68,7 +68,7 @@ public class LargeAmountAlerts {
     if (a.compareTo(params.largeAmount()) < 0) return;
     String money = a.toPlainString();
     mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
-        .put("what", "TG-1 前人工核对后退回出金：" + txNo + " " + money + " USDT", "Withdrawal refunded after a manual check (before TG-1): " + txNo + " " + money + " USDT")
+        .put("what", "付款状态不明、人工核对 TopUP 后退回出金：" + txNo + " " + money + " USDT", "Withdrawal with unknown payout status refunded after a manual TopUP check: " + txNo + " " + money + " USDT")
         .put("detail", "出金单 " + txNo + "，金额 " + money + " USDT 已退回客户钱包，操作人 " + staffName + "（员工号 " + staffId + "）。",
             "Withdrawal " + txNo + ", " + money + " USDT returned to the customer's wallet by " + staffName + " (staff ID " + staffId + ")."));
   }

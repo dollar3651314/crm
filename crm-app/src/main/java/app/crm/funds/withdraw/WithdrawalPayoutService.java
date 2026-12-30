@@ -87,6 +87,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final Clock clock;
   private final Audit audit;
   private final TransactionTemplate tx;
+  /**
+   * 提交后回调用（crm-regression-fix-a#2，问题索引《资金》"提交后回调用默认传播"第 2 次全仓库扫出来的同一写法）：先把刚提交完的事务挂起（NOT_SUPPORTED），
+   * 回调里 savePayoutNo / markUnknown 这些 tx 才是各自的新事务、写完马上落库。以前加入那个已提交的事务，付款编号要等发 TopUP 这一整段跑完才落库，
+   * 这期间 TopUP 回调按付款编号找不到单
+   */
+  private final TransactionTemplate outside;
   private final PerfEvents perf;
   private final ReconDiffs reconDiffs;
   private final WithdrawAddressService addresses;
@@ -123,6 +129,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     this.clock = clock;
     this.audit = audit;
     this.tx = new TransactionTemplate(txm);
+    this.outside = new TransactionTemplate(txm);
+    this.outside.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
   }
 
   @Override
@@ -488,7 +496,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (topUp.tg1Online()) {
       TopUpPayout.PayoutResponse found = topUp.queryByMerchantRef(peek.txNo());
       if (found.ok() && found.withdrawalNo() != null) {
-        markUnknown(withdrawalId, attempts(peek), "TG-1 查到 TopUP 已有付款，客户撤回被拒，转财务待办");
+        markUnknown(withdrawalId, attempts(peek), "按单号在 TopUP 查到已有付款，客户撤回被拒，转财务待办");
         throw new BizException(409, STATE_CHANGED, "状态已变化，请刷新");
       }
     }
@@ -826,13 +834,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     funds.transition(id, FundTxStatus.WITHDRAWN, Audit.Actor.system(), "客户撤回出金");
   }
 
-  /** 事务提交后在同一线程发；没有事务时直接发（测试 / 手工调用）。 */
-  private static void afterCommit(Runnable r) {
+  /** 事务提交后在同一线程发：先挂起刚提交完的事务（见 {@link #outside}），里面的每个 tx 都是新事务 */
+  private void afterCommit(Runnable r) {
     if (TransactionSynchronizationManager.isSynchronizationActive()) {
       TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
         @Override
         public void afterCommit() {
-          r.run();
+          outside.executeWithoutResult(st -> r.run());
         }
       });
     } else {

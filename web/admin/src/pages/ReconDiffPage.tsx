@@ -310,7 +310,8 @@ export function ReconDiffPage() {
     { title: t('recon.partyAmount'), key: 'pty', width: 110, render: (_: unknown, r: DiffRow) => money(r.partyAmount) },
     { title: t('funds.statusLabel'), key: 'status', width: 160, render: (_: unknown, r: DiffRow) => statusTag(r) },
     { title: t('recon.claimedBy'), key: 'claimedBy', width: 100, render: (_: unknown, r: DiffRow) => (r.claimedBy ? (r.claimedByMe ? t('recon.me') : r.claimedBy) : '—') },
-    { title: '', key: 'act', width: 230, render: (_: unknown, r: DiffRow) => buttons(r) },
+    // 操作列钉在右边（crm-regression-fix-b 🟡16：1440 宽下表格比卡片宽，最后一列被截在外面、要横滑才看得到）
+    { title: '', key: 'act', width: 230, fixed: 'right' as const, render: (_: unknown, r: DiffRow) => buttons(r) },
   ];
 
   return (
