@@ -1,6 +1,8 @@
 package app.crm.funds.transfer;
 
+import app.crm.admin.api.AdminContext;
 import app.crm.common.audit.Audit;
+import app.crm.common.audit.AuditQuery;
 import app.crm.common.docno.DocNo;
 import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
@@ -15,6 +17,7 @@ import app.crm.funds.api.FundTxType;
 import app.crm.funds.api.NewFundTx;
 import app.crm.funds.api.WalletOps;
 import app.crm.mtsync.api.GatewayResult;
+import app.crm.mtsync.api.MtAlerts;
 import app.crm.mtsync.api.MtGatewayClient;
 import app.crm.mtsync.api.MtSync;
 import java.math.BigDecimal;
@@ -55,10 +58,12 @@ public class AccountTransferService implements AccountTransferOps {
   private final TransferService transfers;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final Audit audit;
+  private final MtAlerts alerts;
 
   public AccountTransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt,
       MtGatewayClient gateway, Customers customers, DocNoAllocator docNo, TransferService transfers, Clock clock,
-      PlatformTransactionManager txm) {
+      PlatformTransactionManager txm, Audit audit, MtAlerts alerts) {
     this.jdbc = jdbc;
     this.funds = funds;
     this.wallets = wallets;
@@ -69,6 +74,8 @@ public class AccountTransferService implements AccountTransferOps {
     this.transfers = transfers;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
+    this.audit = audit;
+    this.alerts = alerts;
   }
 
   private record Created(FundTx parent, long firstId) {}
@@ -144,24 +151,28 @@ public class AccountTransferService implements AccountTransferOps {
       } catch (RuntimeException e) {
         r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
       }
-      return applyFirst(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r));
+      return applyFirst(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r), null);
     }
     return get(customerId, parentId);
   }
 
-  /** 第一段结果；DONE 时在同一事务里 credit / freeze / 建第二段。 */
-  private View applyFirst(long parentId, long childId, long customerId, GatewayResult result, String ticket) {
+  /**
+   * 第一段结果；DONE 时在同一事务里 credit / freeze / 建第二段。manual 不为空 = 财务人工处理（标完成 = 按 DONE、标失败 = 按明确拒绝走同一段代码，
+   * crm-transfer-child-manual#1）：锁住后先核"父单处理中、子单待人工"，不是就 409 NOT_MANUAL（重复提交、两人同时处理的后一个都在这里被拒）。
+   */
+  private View applyFirst(long parentId, long childId, long customerId, GatewayResult result, String ticket, Manual manual) {
     String secondNo = result.done() ? docNo.next(DocNo.Type.TRF, ServerTime.serverDay(clock.instant())) : null;
     Long secondId = tx.execute(s -> {
       customers.lockForUpdate(customerId); // #177 方向 B：客户行 → 资金单 → 钱包（结果通知写站内信）
       FundTx parent = lock(parentId);
       FundTx child = lock(childId);
+      if (manual != null) requireManual(parent, child, manual);
       if (parent == null || child == null || parent.status() != FundTxStatus.PROCESSING) return null;
       if (child.status() == FundTxStatus.DONE) return null;
       if (child.status() != FundTxStatus.PROCESSING && child.status() != FundTxStatus.UNKNOWN
           && child.status() != FundTxStatus.MANUAL) return null;
       if (result.done()) {
-        markDone(child, ticket);
+        markDone(child, ticket, manual);
         WalletOps.State state = wallets.credit(customerId, "MAIN", child.amount(), child.id());
         // credit 之前有欠款（repaid > 0）就不再 freeze；否则可用够才冻结
         if (state.repaid().signum() == 0 && state.available().compareTo(child.amount()) >= 0) {
@@ -169,6 +180,7 @@ public class AccountTransferService implements AccountTransferOps {
           FundTx second = funds.createInTx(NewFundTx.of(FundTxType.TRANSFER_CHILD).customer(customerId)
               .login(parent.toLogin()).toLogin(parent.login()).leg(2).amount(child.amount()).walletKind("MAIN")
               .parent(parent.id()).actor(Audit.Actor.system()).txNo(secondNo));
+          manualAudit(manual, child, parent, FundTxStatus.PROCESSING, false);
           return second.id();
         }
         FundTx second = funds.createInTx(NewFundTx.of(FundTxType.TRANSFER_CHILD).customer(customerId)
@@ -178,12 +190,15 @@ public class AccountTransferService implements AccountTransferOps {
         funds.transitionLocked(second, FundTxStatus.FAILED, Audit.Actor.system(), "失败·未发：第一段完成时已归还欠款");
         funds.transitionLocked(parent, FundTxStatus.PARTIAL_DEBT_REPAID, Audit.Actor.system(), "第一段完成时已归还欠款");
         noticeDebtRepaid(customerId, parent, state.repaid());
+        manualAudit(manual, child, parent, FundTxStatus.PARTIAL_DEBT_REPAID, false);
         return null;
       }
       if (result.refused()) {
-        funds.transitionLocked(child, FundTxStatus.FAILED, Audit.Actor.system(), "MT5 明确拒绝" + retcode(result));
-        funds.transitionLocked(parent, FundTxStatus.FAILED, Audit.Actor.system(), "第一段明确拒绝");
+        // 财务标失败（MT5 里确认没有这笔）和明确拒绝同一个结果：第一段没从 A 扣钱、钱包没动 → 子单失败、父单失败（R-06-07"MT5 → 钱包：钱包本来没加，不动"、R-06-12）
+        funds.transitionLocked(child, FundTxStatus.FAILED, actor(manual), manual == null ? "MT5 明确拒绝" + retcode(result) : manual.why());
+        funds.transitionLocked(parent, FundTxStatus.FAILED, actor(manual), manual == null ? "第一段明确拒绝" : "第一段财务标失败");
         noticeE16(customerId, parent, FundTxStatus.FAILED);
+        manualAudit(manual, child, parent, FundTxStatus.FAILED, false);
         return null;
       }
       markUnknown(child);
@@ -202,33 +217,53 @@ public class AccountTransferService implements AccountTransferOps {
       } catch (RuntimeException e) {
         r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
       }
-      return applySecond(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r));
+      return applySecond(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r), null);
     }
     return get(customerId, parentId);
   }
 
-  private View applySecond(long parentId, long childId, long customerId, GatewayResult result, String ticket) {
+  /**
+   * 第二段结果。manual 不为空 = 财务人工处理（crm-transfer-child-manual#1）：标完成按 DONE 走同一段（结算冻结、父单完成）；
+   * 标失败<b>不走</b>明确拒绝那一支（那支当场解冻）：R-06-07 / N12 ⑤ 钱包 → MT5 标失败后钱仍冻结，子单失败、父单保持处理中，
+   * 等日对账（{@link #reconcileSecond}）在 MT5 查不到再解冻、父单部分完成，查到就改判完成。
+   */
+  private View applySecond(long parentId, long childId, long customerId, GatewayResult result, String ticket, Manual manual) {
     tx.executeWithoutResult(s -> {
       customers.lockForUpdate(customerId); // #177 方向 B：客户行 → 资金单 → 钱包（结果通知写站内信）
       FundTx parent = lock(parentId);
       FundTx child = lock(childId);
+      if (manual != null) requireManual(parent, child, manual);
       if (parent == null || child == null || parent.status() != FundTxStatus.PROCESSING) return;
       if (child.status() == FundTxStatus.DONE) return;
       if (child.status() != FundTxStatus.PROCESSING && child.status() != FundTxStatus.UNKNOWN
           && child.status() != FundTxStatus.MANUAL) return;
+      // 人工处理的审计和高级提醒放在所有分支之后（规则 15：高级提醒会普通读提醒邮箱，源码先后上不能排在任何一支的加锁读前面）
+      FundTxStatus parentAfter;
       if (result.done()) {
-        markDone(child, ticket);
+        markDone(child, ticket, manual);
         wallets.settleFrozen(customerId, "MAIN", child.amount(), child.id());
-        funds.transitionLocked(parent, FundTxStatus.DONE, Audit.Actor.system(), "两段都完成");
+        funds.transitionLocked(parent, FundTxStatus.DONE, actor(manual), "两段都完成");
         noticeE16(customerId, parent, FundTxStatus.DONE);
-      } else if (result.refused()) {
+        parentAfter = FundTxStatus.DONE;
+      } else if (manual == null && result.refused()) {
         wallets.unfreeze(customerId, "MAIN", child.amount(), child.id());
         funds.transitionLocked(child, FundTxStatus.FAILED, Audit.Actor.system(), "MT5 明确拒绝" + retcode(result));
         funds.transitionLocked(parent, FundTxStatus.PARTIAL, Audit.Actor.system(), "第二段明确拒绝");
         noticeE16(customerId, parent, FundTxStatus.PARTIAL);
+        parentAfter = FundTxStatus.PARTIAL;
+      } else if (manual != null) {
+        // 财务标失败：不解冻、父单保持处理中，等日对账（R-06-07 / N12 ⑤）
+        funds.transitionLocked(child, FundTxStatus.FAILED, actor(manual), manual.why());
+        customers.addNotice(customerId, "E-16", "账号互转", "Account transfer",
+            "账号 " + parent.login() + " 转出的 " + money(parent.amount()) + " 还在核对，没有转入账号 " + parent.toLogin() + "：金额仍冻结，财务会尽快处理。",
+            "The " + money(parent.amount()) + " transferred from account " + parent.login() + " is still being checked and has not reached account "
+                + parent.toLogin() + ": the amount is still frozen and our finance team will handle it.");
+        parentAfter = FundTxStatus.PROCESSING;
       } else {
         markUnknown(child);
+        parentAfter = FundTxStatus.PROCESSING;
       }
+      manualAudit(manual, child, parent, parentAfter, manual != null && !manual.done());
     });
     return get(customerId, parentId);
   }
@@ -237,8 +272,8 @@ public class AccountTransferService implements AccountTransferOps {
    * 调用方已锁这张子单（{@link #lock}）。规则 15 #3（crm-rule15-legacy#1 PR②）：用 transitionLocked 拿锁住的那一份改状态，
    * 不再走 transition（里面普通读回资金单，之后还要锁钱包 / 建第二段），也不再普通读回（返回值没人用）
    */
-  private void markDone(FundTx child, String ticket) {
-    funds.transitionLocked(child, FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
+  private void markDone(FundTx child, String ticket, Manual manual) {
+    funds.transitionLocked(child, FundTxStatus.DONE, actor(manual), manual == null ? "MT5 完成" : manual.why());
     if (ticket != null) {
       jdbc.update("UPDATE fund_tx SET mt5_deal=?, updated_at=? WHERE id=?", ticket, ClockConfig.utc(clock), child.id());
     }
@@ -268,26 +303,23 @@ public class AccountTransferService implements AccountTransferOps {
       try {
         Instant from = child.sentAtUtc().toInstant(ZoneOffset.UTC).minusSeconds(600);
         List<Map<String, Object>> deals = gateway.findBalanceDeals(child.login(), DocNo.mt5Comment(child.txNo()), from, clock.instant());
-        Map<String, Object> match = null;
-        boolean mismatch = false;
-        Object mt5Amount = null;
-        for (Map<String, Object> d : deals) {
-          Object action = value(d, "action");
-          if (action != null && !"2".equals(String.valueOf(action))) continue;
-          if (matches(child, d)) {
-            match = d;
-            break;
-          }
-          mismatch = true;
-          mt5Amount = value(d, "profit");
+        // crm-fund-dup-detect#1：数全部同单号的余额类成交；两笔及以上不推进父单，转人工 + 高级提醒
+        final FundTx c = child;
+        SameNoDeals scan = SameNoDeals.of(deals, d -> matches(c, d));
+        if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
+          if (transfers.duplicateToManual(id, scan)) n++;
+          continue;
         }
+        Map<String, Object> match = scan.match();
+        boolean mismatch = scan.kind() == SameNoDeals.Kind.MISMATCH;
+        Object mt5Amount = scan.onlyAmount();
         if (match != null) {
           Object ticket = value(match, "ticket");
           String t = ticket == null ? null : String.valueOf(ticket);
           if (child.leg() != null && child.leg() == 1) applyFirst(child.parentTxId(), child.id(), child.customerId(),
-              new GatewayResult("DONE", "0", null, false, false), t);
+              new GatewayResult("DONE", "0", null, false, false), t, null);
           else applySecond(child.parentTxId(), child.id(), child.customerId(),
-              new GatewayResult("DONE", "0", null, false, false), t);
+              new GatewayResult("DONE", "0", null, false, false), t, null);
           n++;
           continue;
         }
@@ -304,6 +336,131 @@ public class AccountTransferService implements AccountTransferOps {
       }
     }
     return n;
+  }
+
+  // ------------------------------------------------------------------ crm-transfer-child-manual#1：互转子单的人工处理
+
+  /** 财务人工处理一张互转子单：谁、原因、标完成还是标失败 */
+  record Manual(AdminContext ctx, String why, boolean done) {}
+
+  /** 审计 after 里的"管理员单人完成"标记（项目地图第 92 条，Amos 12-23"管理员一个人就可以做所有事情"） */
+  static final String ADMIN_ALONE = "管理员单人完成（超管自己人工处理互转子单）";
+  /** 高级提醒的种类（mt_alert.category，最多 16 个字符） */
+  static final String ALERT_CATEGORY = "ADMIN_ALONE";
+
+  /** 财务标完成（ZJ-04，★）：只能待人工；第一段按完成入账、冻结、建第二段并发出，第二段结算冻结、父单完成 */
+  public Map<String, Object> markDone(AdminContext ctx, long id, String reason) {
+    return manual(ctx, id, reason, true);
+  }
+
+  /** 财务标失败（ZJ-04，★）：只能待人工；第一段父单失败、钱没动；第二段钱仍冻结、父单处理中，等日对账（R-06-07 / N12 ⑤） */
+  public Map<String, Object> markFailed(AdminContext ctx, long id, String reason) {
+    return manual(ctx, id, reason, false);
+  }
+
+  private Map<String, Object> manual(AdminContext ctx, long id, String reason, boolean done) {
+    String why = TransferService.requireReason(reason);
+    transfers.checkVisible(ctx, id, "POST /api/admin/funds/transfers/{id}/" + (done ? "mark-done" : "mark-failed"));
+    // 事务外：类型、段号、父单、客户建单后都不变（规则 15：事务里先加锁）
+    FundTx c = funds.byId(id);
+    if (c == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+    if (c.type() != FundTxType.TRANSFER_CHILD || c.parentTxId() == null || c.leg() == null) {
+      throw new BizException(409, "NOT_TRANSFER_CHILD", "不是互转子单");
+    }
+    Manual m = new Manual(ctx, why, done);
+    GatewayResult r = new GatewayResult(done ? "DONE" : "REFUSED", "MANUAL", null, false, false);
+    if (c.leg() == 1) applyFirst(c.parentTxId(), id, c.customerId(), r, null, m);
+    else applySecond(c.parentTxId(), id, c.customerId(), r, null, m);
+    FundTx after = funds.byId(id);
+    return Map.of("id", id, "status", after.status().name());
+  }
+
+  /** 锁住之后核：父单处理中、子单待人工；不是就 409（重复提交、两人同时处理的后一个），什么都不动 */
+  private static void requireManual(FundTx parent, FundTx child, Manual manual) {
+    if (parent == null || child == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+    if (child.status() != FundTxStatus.MANUAL || parent.status() != FundTxStatus.PROCESSING) {
+      throw new BizException(409, "NOT_MANUAL", manual.done() ? "只有待人工的单能标完成" : "只有待人工的单能标失败");
+    }
+  }
+
+  private static Audit.Actor actor(Manual manual) {
+    return manual == null ? Audit.Actor.system() : Audit.Actor.staff(manual.ctx().staffId(), manual.ctx().name());
+  }
+
+  /**
+   * 人工处理的高危审计（和改状态、动钱同一事务）；超管做的加"管理员单人完成"并发一条高级提醒（同一事务，回滚一起回滚）。
+   * parentAfter = 这一步之后父单的状态；stillFrozen = 第二段标失败、钱还冻着等日对账。
+   */
+  private void manualAudit(Manual manual, FundTx child, FundTx parent, FundTxStatus parentAfter, boolean stillFrozen) {
+    if (manual == null) return;
+    AdminContext ctx = manual.ctx();
+    String action = manual.done() ? "资金单标完成" : "资金单标失败";
+    Map<String, Object> before = new LinkedHashMap<>();
+    before.put("status", child.status().name());
+    before.put("amount", child.amount());
+    before.put("parentStatus", parent.status().name());
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("status", (manual.done() ? FundTxStatus.DONE : FundTxStatus.FAILED).name());
+    after.put("amount", child.amount());
+    after.put("parentStatus", parentAfter.name());
+    if (ctx.superAdmin()) after.put("adminAlone", ADMIN_ALONE);
+    Map<String, Object> extra = new LinkedHashMap<>();
+    extra.put("reason", manual.why());
+    extra.put("leg", child.leg());
+    extra.put("parentTxNo", parent.txNo());
+    extra.put("stillFrozen", stillFrozen);
+    audit.write(new Audit.Entry(actor(manual), AuditQuery.FUNDS, "fund_tx", String.valueOf(child.id()), action, before, after, extra,
+        ctx.ip(), manual.why(), true));
+    if (!ctx.superAdmin()) return;
+    String what = manual.done() ? "标完成" : "标失败";
+    String whatEn = manual.done() ? "marked done" : "marked failed";
+    alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_CATEGORY, ALERT_CATEGORY + ":" + child.txNo(),
+        "管理员单人完成：互转子单" + what + " " + child.txNo(), "Done by an admin alone: account transfer leg " + whatEn + " " + child.txNo(),
+        "互转子单 " + child.txNo() + "（第 " + child.leg() + " 段，金额 " + money(child.amount()) + "，父单 " + parent.txNo() + "）由管理员（员工号 " + ctx.staffId()
+            + "）自己" + what + "，原因：" + manual.why() + "。按 Amos 12-23 的决定管理员可以一人完成；这条提醒供事后核对，审计日志里这一条标了\"管理员单人完成\"。",
+        "Account transfer leg " + child.txNo() + " (leg " + child.leg() + ", amount " + money(child.amount()) + ", parent " + parent.txNo() + ") was " + whatEn
+            + " by an admin alone (staff ID " + ctx.staffId() + "). Reason: " + manual.why()
+            + ". Admins may do this alone; this alert is for later review. The audit log marks it \"done by an admin alone\"."),
+        java.util.Set.of(), true, null);
+  }
+
+  /**
+   * 日对账判一张"第二段已标失败、钱还冻着"的子单（{@link app.crm.funds.api.FundsHealth#CHILD2_FAILED_FROZEN}，由 {@code TransferReconService} 调，
+   * 事务外已查过 MT5）：ticket 为空 = MT5 查不到 → 解冻（记解冻时刻）、父单部分完成、E-16；有 = 查到 → 结算冻结、子单改判完成、父单完成、E-16。
+   * 锁顺序同 {@link #applySecond}：客户行 → 父单 → 子单 → 钱包。别人已处理过（父单不在处理中、子单不是已失败或已解冻）返回 null。
+   *
+   * @return TRUE 改判完成；FALSE 已解冻；null 没动
+   */
+  Boolean reconcileSecond(long childId, long customerId, long parentId, String ticket) {
+    return tx.execute(s -> {
+      customers.lockForUpdate(customerId);
+      FundTx parent = lock(parentId);
+      FundTx child = lock(childId);
+      if (parent == null || child == null || parent.status() != FundTxStatus.PROCESSING || child.status() != FundTxStatus.FAILED) return null;
+      if (child.leg() == null || child.leg() != 2 || transfers.unfrozenAtLocked(childId) != null) return null;
+      LocalDateTime now = ClockConfig.utc(clock);
+      Audit.Actor system = Audit.Actor.system();
+      if (ticket == null) {
+        wallets.unfreeze(customerId, "MAIN", child.amount(), child.id());
+        jdbc.update("UPDATE fund_tx SET unfrozen_at_utc = ?, updated_at = ? WHERE id = ? AND unfrozen_at_utc IS NULL", now, now, childId);
+        funds.transitionLocked(parent, FundTxStatus.PARTIAL, system, "第二段财务标失败，日对账 MT5 查不到，解冻");
+        Map<String, Object> before = Map.of("status", child.status().name(), "frozen", money(child.amount()));
+        Map<String, Object> after = new LinkedHashMap<>();
+        after.put("status", child.status().name());
+        after.put("unfrozen", money(child.amount()));
+        after.put("parentStatus", FundTxStatus.PARTIAL.name());
+        audit.write(new Audit.Entry(system, AuditQuery.FUNDS, "fund_tx", String.valueOf(childId), "划转标失败日对账后解冻", before, after,
+            Map.of("txNo", child.txNo(), "parentTxNo", parent.txNo()), null, null, false));
+        noticeE16(customerId, parent, FundTxStatus.PARTIAL);
+        return Boolean.FALSE;
+      }
+      wallets.settleFrozen(customerId, "MAIN", child.amount(), child.id());
+      funds.rejudgeChildDone(childId, system, "日对账在 MT5 查到这笔（成交 " + ticket + "），改判完成");
+      jdbc.update("UPDATE fund_tx SET mt5_deal = ?, updated_at = ? WHERE id = ?", ticket, now, childId);
+      funds.transitionLocked(parent, FundTxStatus.DONE, system, "第二段日对账在 MT5 查到，两段都完成");
+      noticeE16(customerId, parent, FundTxStatus.DONE);
+      return Boolean.TRUE;
+    });
   }
 
   /** 处理中超 30 秒改状态不明；由 TransferJobs 的 markStale 一并调用。 */
@@ -342,7 +499,9 @@ public class AccountTransferService implements AccountTransferOps {
     return Boolean.TRUE.equals(changed);
   }
 
-  private static boolean matches(FundTx child, Map<String, Object> d) {
+  static boolean matches(FundTx child, Map<String, Object> d) {
+    Object action = value(d, "action"); // 只认余额操作（2）；resolveRound 先筛过，日对账（TransferReconService）直接调这里
+    if (action != null && !"2".equals(String.valueOf(action))) return false;
     Object profit = value(d, "profit");
     if (profit == null) return false;
     try {

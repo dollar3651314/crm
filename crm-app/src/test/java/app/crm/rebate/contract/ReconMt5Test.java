@@ -258,7 +258,9 @@ class ReconMt5Test extends CommissionCalcContractSupport {
         "VOLUME_MISMATCH " + shrunk.deal() + ":" + w.c + " " + cC + " 6.00 - 10000 5000 1");
     assertThat(jdbc.queryForObject("SELECT volume_raw FROM deal_copy WHERE deal = ?", Long.class, shrunk.deal())).as("副本不改").isEqualTo(10_000L);
     // #114 审查 🟡3：扣回对象显式写在 ib_id——按 IB 拆的是这个 IB，整笔一条为空（客户是交易员，不能扣回）
-    assertThat(jdbc.queryForList("SELECT CONCAT_WS(' ', ref_no, IFNULL(ib_id, '-')) FROM recon_diff WHERE server_day = ? AND party = 'MT5' AND diff_type = 'DEAL_MISSING' ORDER BY ref_no",
+    assertThat(jdbc.queryForList("SELECT CONCAT_WS(' ', ref_no, IFNULL(ib_id, '-')) FROM recon_diff WHERE server_day = ? AND party = 'MT5' AND diff_type = 'DEAL_MISSING'"
+        // 按数字排（同 diffs()；#228 复审 🟡4，按字符串排时 IB id 跨位数顺序会乱，scripts/check-test-refno-order.mjs 把关）
+        + " ORDER BY CAST(SUBSTRING_INDEX(ref_no, ':', 1) AS UNSIGNED), CAST(IF(LOCATE(':', ref_no) > 0, SUBSTRING_INDEX(ref_no, ':', -1), '0') AS UNSIGNED)",
         String.class, Date.valueOf(day))).containsExactly(gone.deal() + ":" + w.a + " " + w.a, gone.deal() + ":" + w.b + " " + w.b, gone.deal() + ":" + w.c + " " + w.c,
             goneNoItems.deal() + " -");
   }
@@ -309,6 +311,34 @@ class ReconMt5Test extends CommissionCalcContractSupport {
     assertThat(jdbc.queryForObject("SELECT detail FROM recon_diff WHERE server_day = ? AND ref_no = ?", String.class, Date.valueOf(day), twiceSameDay))
         .contains("这一天有 2 笔");
     assertThat(b.matched()).isZero();
+
+    // crm-fund-dup-detect#1：D+1 日对账（按单号跨日合计）——twiceCrossDay 这一天只有 1 笔（again），加上 D 日那笔共 2 笔 → 照样出差异，
+    // 说明里写这一天那笔和 D 日那笔的成交号、跨日合计 60.00；twiceSameDay 改成待人工、D+1 又来 1 笔 → "MT5 有、crm 没完成"，说明里写出 D 日两笔、跨日合计 60.00
+    CommissionCalcMt5Fake.Deal third = balance(w.budi, ServerTime.toUtc(day.plusDays(1).atTime(0, 30), ServerTime.Pass.FIRST), "CRM#" + twiceSameDay, 20.0);
+    List<String> dDeals = jdbc.queryForList("SELECT CAST(deal AS CHAR) FROM deal_copy WHERE login = ? AND server_day = ? AND JSON_UNQUOTE(raw_json->'$.Comment') = ? ORDER BY deal",
+        String.class, w.budi, Date.valueOf(day), "CRM#" + twiceSameDay);
+    String crossFirst = jdbc.queryForObject("SELECT CAST(deal AS CHAR) FROM deal_copy WHERE login = ? AND server_day = ? AND JSON_UNQUOTE(raw_json->'$.Comment') = ?",
+        String.class, w.budi, Date.valueOf(day), "CRM#" + twiceCrossDay);
+    jdbc.update("UPDATE fund_tx SET status = 'MANUAL' WHERE tx_no = ?", twiceSameDay);
+    try {
+      LocalDate d = day;
+      day = d.plusDays(1);
+      clock.set(ServerTime.toUtc(day.atTime(1, 0), ServerTime.Pass.FIRST));
+      pull();
+      refillDone();
+      recon.runMt5(day);
+      assertThat(diffs()).containsExactly(
+          "AMOUNT_MISMATCH " + twiceCrossDay + " " + budiCust + " 30.00 30.00 - - 1",
+          "CRM_NOT_DONE " + twiceSameDay + " " + budiCust + " 40.00 20.00 - - 1");
+      assertThat(jdbc.queryForObject("SELECT detail FROM recon_diff WHERE server_day = ? AND ref_no = ?", String.class, Date.valueOf(day), twiceCrossDay))
+          .contains("这一天 1 笔：" + again.deal()).contains(crossFirst + "@" + d).contains("跨日合计 60.00");
+      assertThat(dDeals).hasSize(2);
+      assertThat(jdbc.queryForObject("SELECT detail FROM recon_diff WHERE server_day = ? AND ref_no = ?", String.class, Date.valueOf(day), twiceSameDay))
+          .contains(dDeals.get(0) + "@" + d).contains(dDeals.get(1) + "@" + d).contains("跨日合计 60.00");
+      assertThat(third.deal()).isPositive();
+    } finally {
+      jdbc.update("UPDATE fund_tx SET status = 'DONE' WHERE tx_no = ?", twiceSameDay); // 不留进行中的资金单（LeftoverRowsGuard 硬规则）
+    }
   }
 
   @Test

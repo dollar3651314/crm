@@ -50,9 +50,12 @@ class TransferReconService implements TransferRecon {
   static final String KEPT = "KEPT";
   /** E-44（32 章）：标失败的钱包 → MT5 单日对账后解冻 */
   static final String E44 = "E-44";
+  /** 要判的单：钱包 → MT5 标失败还冻着的，加上互转第二段标失败还冻着的（crm-transfer-child-manual#1；两处定义都在 FundsHealth） */
+  static final String FAILED_FROZEN = "((" + FundsHealth.W2M_FAILED_FROZEN + ") OR (" + FundsHealth.CHILD2_FAILED_FROZEN + "))";
 
   private final JdbcTemplate jdbc;
   private final TransferService transfers;
+  private final AccountTransferService accountTransfers;
   private final FundTxService funds;
   private final WalletOps wallets;
   private final MtGatewayClient gateway;
@@ -62,10 +65,11 @@ class TransferReconService implements TransferRecon {
   private final Clock clock;
   private final TransactionTemplate tx;
 
-  TransferReconService(JdbcTemplate jdbc, TransferService transfers, FundTxService funds, WalletOps wallets, MtGatewayClient gateway, Customers customers,
+  TransferReconService(JdbcTemplate jdbc, TransferService transfers, AccountTransferService accountTransfers, FundTxService funds, WalletOps wallets, MtGatewayClient gateway, Customers customers,
       Templates templates, Audit audit, Clock clock, PlatformTransactionManager txm) {
     this.jdbc = jdbc;
     this.transfers = transfers;
+    this.accountTransfers = accountTransfers;
     this.funds = funds;
     this.wallets = wallets;
     this.gateway = gateway;
@@ -79,7 +83,7 @@ class TransferReconService implements TransferRecon {
   @Override
   public Day reconcile(LocalDate day) {
     LocalDateTime dayEnd = LocalDateTime.ofInstant(ServerTime.dayEndUtc(day), ZoneOffset.UTC);
-    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE " + FundsHealth.W2M_FAILED_FROZEN
+    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE " + FAILED_FROZEN
         + " AND created_at < ? ORDER BY id", Long.class, Timestamp.valueOf(dayEnd));
     int unfrozen = 0;
     int done = 0;
@@ -109,7 +113,7 @@ class TransferReconService implements TransferRecon {
   @Override
   public int waiting(LocalDate day) {
     LocalDateTime dayEnd = LocalDateTime.ofInstant(ServerTime.dayEndUtc(day), ZoneOffset.UTC);
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE " + FundsHealth.W2M_FAILED_FROZEN
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE " + FAILED_FROZEN
         + " AND created_at < ?", Integer.class, Timestamp.valueOf(dayEnd));
     return n == null ? 0 : n;
   }
@@ -146,18 +150,28 @@ class TransferReconService implements TransferRecon {
       log.warn("划转对账：{} 查 MT5 出错，继续冻结，下一天再判：{}", f.txNo(), e.toString());
       return new Judged(f.txNo(), f.customerId(), KEPT, "查 MT5 出错：" + e.getMessage());
     }
-    Map<String, Object> match = null;
-    for (Map<String, Object> d : deals) {
-      if (TransferService.matches(f, d)) {
-        match = d;
-        break;
-      }
+    boolean child = f.type() == app.crm.funds.api.FundTxType.TRANSFER_CHILD;
+    // crm-fund-dup-detect#1：数全部；同单号两笔及以上 → 不改判完成、不解冻，继续冻结（日对账差异照出，人工处理）。
+    // 互转第二段同样（crm-transfer-child-manual#2）：查到多笔直接回继续冻结，不调 reconcileSecond，免得改判完成、结算冻结后多出来的那笔看不见
+    SameNoDeals scan = SameNoDeals.of(deals, d -> child ? AccountTransferService.matches(f, d) : TransferService.matches(f, d));
+    if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
+      log.warn("划转对账：{} 在 MT5 查到同单号 {} 笔（{}），继续冻结", f.txNo(), scan.balance().size(), scan.describe());
+      transfers.alertDuplicateKept(f, scan);
+      return new Judged(f.txNo(), f.customerId(), KEPT, scan.reason());
     }
+    Map<String, Object> match = scan.match();
+    // 以前的口径照旧：查到同单号成交（包括不是余额类的）但没有对得上的 → 继续冻结
     if (match == null && !deals.isEmpty()) {
       log.warn("划转对账：{} 在 MT5 查到 {} 笔同单号成交但金额对不上，继续冻结", f.txNo(), deals.size());
       return new Judged(f.txNo(), f.customerId(), KEPT, "MT5 有同单号成交但金额对不上（" + deals.size() + " 笔）");
     }
     Object ticket = match == null ? null : match.get("ticket");
+    if (child) {
+      // 互转第二段：父单一起推进（查不到 → 解冻、部分完成；查到 → 改判完成、父单完成），在 AccountTransferService 里和 applySecond 同一锁顺序
+      Boolean found = accountTransfers.reconcileSecond(id, f.customerId(), f.parentTxId(), ticket == null ? null : String.valueOf(ticket));
+      if (found == null) return null;
+      return found ? new Judged(f.txNo(), f.customerId(), DONE, "MT5 成交 " + ticket) : new Judged(f.txNo(), f.customerId(), UNFROZEN, "MT5 查不到");
+    }
     // E-44 只发站内信（说明书 32-2），文字在模板表（V49 种子，后台可改）。规则 15（crm-rule15-legacy#1 PR②）：模板在事务外渲染——
     // 锁顺序检查把 if / else 两支按源码先后都算走到，事务里读模板会接到另一支的锁钱包前面；金额、账号建单后不变，用事务外读到的
     Templates.Notice returned = ticket == null ? templates.renderNotice(TemplateKey.CUST_TRANSFER_RETURNED,
