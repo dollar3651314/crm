@@ -31,9 +31,13 @@ public class CommissionQuery {
    * 筛选：成交时间段（第 6 批 B6-9c，LB-2 / AC-35-06 L5：span = all / today / 7d / 30d，或自定义服务器日 from / to，最长 12 个月；
    * 都不给就不按时间筛——"前端显式发"，页面总发、默认近 30 天）、交易账号、MT5 成交号、IB 客户号；都可空
    */
-  public record Filter(String span, String from, String to, Long login, Long deal, String ibNo) {
+  public record Filter(String span, String from, String to, Long login, Long deal, String ibNo, boolean unconfigured) {
     public Filter(String from, String to, Long login, Long deal, String ibNo) {
-      this(null, from, to, login, deal, ibNo);
+      this(null, from, to, login, deal, ibNo, false);
+    }
+
+    public Filter(String span, String from, String to, Long login, Long deal, String ibNo) {
+      this(span, from, to, login, deal, ibNo, false);
     }
   }
 
@@ -58,15 +62,20 @@ public class CommissionQuery {
       where.append(" AND i.deal = ?");
       args.add(f.deal());
     }
+    // crm-proto-gap-2 H10：「未配返佣」标签只列成交时用户组 / 产品还没配返佣的明细（reason = UNCONFIGURED，记 0、不补发）
+    if (f.unconfigured()) where.append(" AND i.reason = 'UNCONFIGURED'");
     if (f.ibNo() != null && !f.ibNo().isBlank()) {
       var no = app.crm.customer.api.CustomerNo.normalize(f.ibNo());
-      if (no.isEmpty()) return new Paging.Page<>(List.of(), 0, pg.size(), null, app.crm.common.web.DayRange.withRange(stats(0, 0, BigDecimal.ZERO), range));
+      if (no.isEmpty()) return new Paging.Page<>(List.of(), 0, pg.size(), null, app.crm.common.web.DayRange.withRange(stats(0, 0, BigDecimal.ZERO, 0, 0), range));
       where.append(" AND c.customer_no = ?");
       args.add(no.get());
     }
     String base = " FROM commission_item i JOIN ib_node n ON n.id = i.ib_id JOIN customer c ON c.id = n.customer_id" + where;
     List<Object> statArgs = new ArrayList<>(args);
-    Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS cnt, COUNT(DISTINCT i.deal) AS deals, COALESCE(SUM(i.amount), 0) AS amount" + base,
+    Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS cnt, COUNT(DISTINCT i.deal) AS deals, COALESCE(SUM(i.amount), 0) AS amount,"
+        + " COUNT(DISTINCT CASE WHEN i.reason = 'UNCONFIGURED' THEN i.deal END) AS unconfigured" + base, statArgs.toArray());
+    // 手数合计（H10，原型 commission）：按成交算，一笔成交不管分给几层 IB 只算一次（同一笔的每层明细手数一样，取最大的那条）
+    Long volRaw = jdbc.queryForObject("SELECT COALESCE(SUM(v), 0) FROM (SELECT MAX(i.volume_raw) AS v" + base + " GROUP BY i.deal) d", Long.class,
         statArgs.toArray());
     List<Object> pageArgs = new ArrayList<>(args);
     String keyset = pg.keyset(CURSOR, false, pageArgs);
@@ -109,14 +118,18 @@ public class CommissionQuery {
     }
     long total = ((Number) agg.get("cnt")).longValue();
     return new Paging.Page<>(items, total, pg.size(), next,
-        app.crm.common.web.DayRange.withRange(stats(total, ((Number) agg.get("deals")).longValue(), (BigDecimal) agg.get("amount")), range));
+        app.crm.common.web.DayRange.withRange(stats(total, ((Number) agg.get("deals")).longValue(), (BigDecimal) agg.get("amount"),
+            volRaw == null ? 0 : volRaw, ((Number) agg.get("unconfigured")).longValue()), range));
   }
 
-  private static Map<String, Object> stats(long items, long deals, BigDecimal amount) {
+  /** 统计卡：明细条数、成交笔数、佣金合计；H10 加手数合计（两位小数，按成交算一次）、未配返佣的成交笔数 */
+  private static Map<String, Object> stats(long items, long deals, BigDecimal amount, long volumeRaw, long unconfigured) {
     Map<String, Object> s = new LinkedHashMap<>();
     s.put("items", items);
     s.put("deals", deals);
     s.put("amount", amount.setScale(2).toPlainString());
+    s.put("lots", BigDecimal.valueOf(volumeRaw).divide(LOT, 2, java.math.RoundingMode.HALF_UP).toPlainString());
+    s.put("unconfigured", unconfigured);
     return s;
   }
 }

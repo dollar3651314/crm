@@ -1075,7 +1075,9 @@
       "parent": "Parent IB",
       "sales": "Sales",
       "lastLogin": "Last login",
-      "source": "Source"
+      "source": "Source",
+      "mtAccounts": "MT5 accounts",
+      "wallet": "Wallet balance"
     },
     "st": {
       "REGISTERED": "Registered",
@@ -1297,7 +1299,12 @@
       "category": "Category",
       "what": "What happened",
       "system": "System"
-    }
+    },
+    "kpiTodayNew": "New today",
+    "kpiFunded": "Funded",
+    "kpiWalletSum": "Wallet total USDT",
+    "fCountry": "Country code",
+    "fParentIb": "Parent IB customer no."
   },
   "asg": {
     "sub": "Customers with a parent go to the IB's salesperson; organic ones follow the country rules, the rest go to the pool. Changes take effect at the moment you confirm.",
@@ -1540,7 +1547,12 @@
       "desc": "Description",
       "digits": "Digits",
       "total": "Symbols",
-      "empty": "No symbols synced yet"
+      "empty": "No symbols synced yet",
+      "contract": "Contract size",
+      "kpiNew": "New",
+      "kpiChanged": "Changed",
+      "kpiRecent": "First synced in the last {{n}} days",
+      "kpiChangedD": "Description, path, digits or contract size changed in the last {{n}} days"
     },
     "orderSt": {
       "SENDING": "Sending",
@@ -2099,7 +2111,13 @@
     "statAmount": "Total USDT",
     "empty": "No commission items",
     "total": "{{n}} in total",
-    "more": "Load more"
+    "more": "Load more",
+    "tabNoRule": "No rebate set",
+    "noRuleTitle": "Deals with no rebate set",
+    "noRuleSub": "No rebate was set for this group / product when the deal happened: commission is recorded as 0.00 and is not paid later (new settings only apply to new deals). Set them up in Rebate plans.",
+    "noRuleEmpty": "No deals without a rebate",
+    "statLots": "Total lots",
+    "statNoRule": "No rebate set"
   },
   "skip": {
     "tab": "Skipped",
@@ -2211,7 +2229,10 @@
       "APPROVED": "Approved",
       "REJECTED": "Rejected",
       "WITHDRAWN": "Withdrawn"
-    }
+    },
+    "kpiTotal": "Applications",
+    "kpiPending": "Pending",
+    "kpiRejectedD": "Can be resubmitted after changes"
   },
   "ibtree": {
     "sub": "Every IB's level, upline, plan, direct customers and sub-IBs; open a row for details. Parent changes start from the detail page and take effect when approved in Approvals.",

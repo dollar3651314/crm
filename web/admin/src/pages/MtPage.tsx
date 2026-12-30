@@ -131,6 +131,19 @@ interface SymbolRow {
   description: string | null;
   path: string | null;
   digits: number | null;
+  /** crm-proto-gap-2 H16：合约大小（MT5 ContractSize）；升级后还没同步过为空 */
+  contractSize?: string | null;
+  /** 近 30 天第一次同步进来 / 近 30 天同步发现变过 */
+  isNew?: boolean;
+  changed?: boolean;
+}
+
+/** H16：产品列表的统计（全部产品，不只这一页） */
+interface SymbolStats {
+  total?: number;
+  fresh?: number;
+  changed?: number;
+  recentDays?: number;
 }
 
 interface OpenOrder {
@@ -931,7 +944,7 @@ function SymbolsTab({ version }: { version: number }) {
   return (
     <section className="card">
       <p className="hint">{t('mt.sym.hint')}</p>
-      <DataList<SymbolRow, object, ListState>
+      <DataList<SymbolRow, SymbolStats, ListState>
         key={version}
         id="mt-symbols"
         url={url}
@@ -940,17 +953,33 @@ function SymbolsTab({ version }: { version: number }) {
         filters={[]}
         rowKey={(r) => r.symbol}
         onData={onTotal}
-        kpis={() => [{ id: 'total', k: t('mt.sym.total'), v: total }]}
+        kpis={(s) => [
+          { id: 'total', k: t('mt.sym.total'), v: s.total ?? total },
+          { id: 'sym-new', k: t('mt.sym.kpiNew'), v: s.fresh ?? 0, d: t('mt.sym.kpiRecent', { n: s.recentDays ?? 30 }) },
+          { id: 'sym-changed', k: t('mt.sym.kpiChanged'), v: s.changed ?? 0, d: t('mt.sym.kpiChangedD', { n: s.recentDays ?? 30 }) },
+        ]}
         empty={{ title: t('mt.sym.empty'), desc: t('mt.grp.emptyD') }}
-        card={{ testId: 'sym-card', render: (r) => (<><div className="mono"><b>{r.symbol}</b></div><div className="subtle"><span className="mono">{r.path ?? '—'}</span> · {t('mt.sym.digits')} {r.digits ?? '—'}</div></>) }}
+        card={{ testId: 'sym-card', render: (r) => (<><div className="mono"><b>{r.symbol}</b> <SymbolFlags r={r} /></div><div className="subtle"><span className="mono">{r.path ?? '—'}</span> · {t('mt.sym.digits')} {r.digits ?? '—'} · {t('mt.sym.contract')} {r.contractSize ?? '—'}</div></>) }}
         columns={[
-          { title: t('mt.sym.symbol'), dataIndex: 'symbol', className: 'mono dl-nowrap' },
+          { title: t('mt.sym.symbol'), dataIndex: 'symbol', className: 'mono dl-nowrap', render: (v: string, r: SymbolRow) => <span>{v} <SymbolFlags r={r} /></span> },
           { title: t('mt.sym.path'), dataIndex: 'path', className: 'mono', render: (v: string | null) => v ?? '—' },
           { title: t('mt.sym.desc'), dataIndex: 'description', render: (v: string | null) => v ?? '—' },
           { title: t('mt.sym.digits'), dataIndex: 'digits', className: 'dl-nowrap', render: (v: number | null) => v ?? '—' },
+          { title: t('mt.sym.contract'), dataIndex: 'contractSize', className: 'num dl-nowrap', render: (v?: string | null) => <span data-testid="sym-contract">{v ?? '—'}</span> },
         ]}
       />
     </section>
+  );
+}
+
+/** H16：近 30 天新增 / 有变化的产品，代码旁标一下（和统计卡同一口径） */
+function SymbolFlags({ r }: { r: SymbolRow }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {r.isNew && <Tag color="green" data-testid="sym-new">{t('mt.sym.kpiNew')}</Tag>}
+      {r.changed && <Tag color="orange" data-testid="sym-changed">{t('mt.sym.kpiChanged')}</Tag>}
+    </>
   );
 }
 

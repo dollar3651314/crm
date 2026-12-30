@@ -44,8 +44,13 @@ class MtSyncDbTest {
       return List.of(new Group("real\\standard", "USD"), new Group("demo\\standard", "USD"));
     }
 
+    /** crm-proto-gap-2 H16：设了就按它给品种（用例里换品种、改合约大小再同步），没设照原来的两个 */
+    volatile List<Symbol> symbolsOverride;
+
     @Override
     public List<Symbol> symbols() {
+      List<Symbol> o = symbolsOverride;
+      if (o != null) return o;
       return List.of(new Symbol("EURUSD", "Euro vs US Dollar", "Forex\\Major", 5), new Symbol("XAUUSD", "Gold", "Metals", 2));
     }
 
@@ -124,6 +129,7 @@ class MtSyncDbTest {
     jdbc.update("DELETE FROM mt_sync_run");
     dir.accounts.clear();
     dir.fail.set(false);
+    dir.symbolsOverride = null;
     clock.pinned = null;
   }
 
@@ -631,5 +637,110 @@ class MtSyncDbTest {
       clock.pinned = null;
       assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
     }
+  }
+
+  // ------------------------------------------------------------ crm-proto-gap-2 H16：合约大小、新增、有变化
+
+  @Autowired
+  app.crm.mtsync.web.AdminMtController mtController;
+
+  static MtDirectory.Symbol sym(String name, String desc, String path, int digits, String contract) {
+    return new MtDirectory.Symbol(name, desc, path, digits, contract == null ? null : new BigDecimal(contract));
+  }
+
+  java.util.Map<String, Object> row(String symbol) {
+    return jdbc.queryForMap("SELECT contract_size, first_seen_at, changed_at FROM mt_symbol WHERE symbol = ?", symbol);
+  }
+
+  /** 后台产品列表全部（一页 50 条装得下） */
+  app.crm.common.web.Paging.Page<java.util.Map<String, Object>> list() {
+    return mtController.symbols(50, null);
+  }
+
+  /** 统计卡 = 列表里逐行数：新增 = 标了 isNew 的行，有变化 = 标了 changed 的行，产品 = 行数 */
+  static void statsMatchRows(app.crm.common.web.Paging.Page<java.util.Map<String, Object>> page, String label) {
+    assertThat(page.next()).as(label + "：一页装得下").isNull();
+    long fresh = page.items().stream().filter(r -> Boolean.TRUE.equals(r.get("isNew"))).count();
+    long changed = page.items().stream().filter(r -> Boolean.TRUE.equals(r.get("changed"))).count();
+    assertThat(((Number) page.stats().get("total")).longValue()).as(label + "：产品 = 行数").isEqualTo(page.items().size());
+    assertThat(((Number) page.stats().get("fresh")).longValue()).as(label + "：新增 = 标了新增的行").isEqualTo(fresh);
+    assertThat(((Number) page.stats().get("changed")).longValue()).as(label + "：有变化 = 标了有变化的行").isEqualTo(changed);
+  }
+
+  static java.util.Map<String, Object> item(app.crm.common.web.Paging.Page<java.util.Map<String, Object>> page, String symbol) {
+    return page.items().stream().filter(r -> symbol.equals(r.get("symbol"))).findFirst().orElseThrow();
+  }
+
+  @Test
+  @DisplayName("crm-proto-gap-2 H16：合约大小落库并在产品列表显示；第一次建档不算新增，之后新出现的算新增；说明 / 路径 / 小数位 / 合约大小变了算有变化；"
+      + "合约大小这一轮没读到不抹掉、不算变化；统计卡近 30 天 = 列表里标了的行；31 天前的不算")
+  void contractSizeNewAndChanged() {
+    jdbc.update("DELETE FROM mt_symbol");
+    try {
+      contractSizeNewAndChangedBody();
+    } finally {
+      // 别的用例按整表数 EURUSD / XAUUSD 两条：自己加的品种删掉（类结束时 RestoresSharedRows 再按开始时的快照改回）
+      jdbc.update("DELETE FROM mt_symbol WHERE symbol NOT IN ('EURUSD', 'XAUUSD')");
+    }
+  }
+
+  private void contractSizeNewAndChangedBody() {
+    java.time.Instant t0 = java.time.Instant.parse("2026-12-01T00:00:00Z");
+    clock.pinned = t0;
+    // ① 第一次建档（镜像是空的）：两个品种都不算新增
+    dir.symbolsOverride = List.of(sym("EURUSD", "Euro vs US Dollar", "Forex\\Major", 5, "100000"), sym("XAUUSD", "Gold", "Metals", 2, "100"));
+    assertThat(sync.sync("MANUAL").result()).isEqualTo("OK");
+    assertThat(row("EURUSD").get("contract_size")).isEqualTo(new BigDecimal("100000.0000"));
+    assertThat(row("EURUSD").get("first_seen_at")).as("第一次建档不记新增").isNull();
+    assertThat(row("XAUUSD").get("changed_at")).isNull();
+    app.crm.common.web.Paging.Page<java.util.Map<String, Object>> p1 = list();
+    statsMatchRows(p1, "建档后");
+    assertThat(p1.stats().get("fresh")).isEqualTo(0L);
+    assertThat(p1.stats().get("changed")).isEqualTo(0L);
+    assertThat(item(p1, "EURUSD").get("contractSize")).isEqualTo("100000");
+    assertThat(item(p1, "XAUUSD").get("contractSize")).isEqualTo("100");
+
+    // ② 一天后：新出现 GBPUSD（算新增）；XAUUSD 合约大小改了（算有变化）；EURUSD 这一轮没读到合约大小（不抹掉、不算变化）
+    java.time.Instant t1 = t0.plusSeconds(86_400);
+    clock.pinned = t1;
+    dir.symbolsOverride = List.of(sym("EURUSD", "Euro vs US Dollar", "Forex\\Major", 5, null), sym("XAUUSD", "Gold", "Metals", 2, "50"),
+        sym("GBPUSD", "Pound vs US Dollar", "Forex\\Major", 5, "100000"));
+    assertThat(sync.sync("MANUAL").result()).isEqualTo("OK");
+    LocalDateTime t1Utc = LocalDateTime.ofInstant(t1, java.time.ZoneOffset.UTC);
+    assertThat(row("GBPUSD").get("first_seen_at")).isEqualTo(t1Utc);
+    assertThat(row("GBPUSD").get("changed_at")).as("新出现的不算有变化").isNull();
+    assertThat(row("XAUUSD").get("changed_at")).isEqualTo(t1Utc);
+    assertThat(row("XAUUSD").get("contract_size")).isEqualTo(new BigDecimal("50.0000"));
+    assertThat(row("EURUSD").get("contract_size")).as("没读到合约大小不抹掉").isEqualTo(new BigDecimal("100000.0000"));
+    assertThat(row("EURUSD").get("changed_at")).as("没读到合约大小不算变化").isNull();
+    app.crm.common.web.Paging.Page<java.util.Map<String, Object>> p2 = list();
+    statsMatchRows(p2, "第二轮");
+    assertThat(p2.stats().get("fresh")).isEqualTo(1L);
+    assertThat(p2.stats().get("changed")).isEqualTo(1L);
+    assertThat(item(p2, "GBPUSD").get("isNew")).isEqualTo(true);
+    assertThat(item(p2, "XAUUSD").get("changed")).isEqualTo(true);
+    assertThat(item(p2, "EURUSD").get("changed")).isEqualTo(false);
+
+    // ③ 说明、路径、小数位各改一个：都算有变化；同样的值再同步一次：时刻不动
+    java.time.Instant t2 = t1.plusSeconds(3_600);
+    clock.pinned = t2;
+    dir.symbolsOverride = List.of(sym("EURUSD", "Euro / US Dollar", "Forex\\Major", 5, "100000"), sym("XAUUSD", "Gold", "Metals\\Spot", 2, "50"),
+        sym("GBPUSD", "Pound vs US Dollar", "Forex\\Major", 3, "100000"));
+    assertThat(sync.sync("MANUAL").result()).isEqualTo("OK");
+    LocalDateTime t2Utc = LocalDateTime.ofInstant(t2, java.time.ZoneOffset.UTC);
+    for (String s : List.of("EURUSD", "XAUUSD", "GBPUSD")) assertThat(row(s).get("changed_at")).as(s + " 变了").isEqualTo(t2Utc);
+    clock.pinned = t2.plusSeconds(60);
+    assertThat(sync.sync("MANUAL").result()).isEqualTo("OK");
+    for (String s : List.of("EURUSD", "XAUUSD", "GBPUSD")) assertThat(row(s).get("changed_at")).as(s + " 没变就不动").isEqualTo(t2Utc);
+    app.crm.common.web.Paging.Page<java.util.Map<String, Object>> p3 = list();
+    statsMatchRows(p3, "第三轮");
+    assertThat(p3.stats().get("changed")).isEqualTo(3L);
+
+    // ④ 31 天以后：新增、有变化都过了近 30 天，统计和行标都是 0
+    clock.pinned = t2.plusSeconds(31L * 86_400);
+    app.crm.common.web.Paging.Page<java.util.Map<String, Object>> p4 = list();
+    statsMatchRows(p4, "31 天后");
+    assertThat(p4.stats().get("fresh")).isEqualTo(0L);
+    assertThat(p4.stats().get("changed")).isEqualTo(0L);
   }
 }

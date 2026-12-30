@@ -1075,7 +1075,9 @@
       "parent": "上级 IB",
       "sales": "销售",
       "lastLogin": "最后登录",
-      "source": "来源"
+      "source": "来源",
+      "mtAccounts": "MT5 账号数",
+      "wallet": "钱包余额"
     },
     "st": {
       "REGISTERED": "已注册",
@@ -1297,7 +1299,12 @@
       "category": "类别",
       "what": "做了什么",
       "system": "系统"
-    }
+    },
+    "kpiTodayNew": "今日新增",
+    "kpiFunded": "已入金",
+    "kpiWalletSum": "钱包余额合计 USDT",
+    "fCountry": "国家代码",
+    "fParentIb": "上级 IB 客户号"
   },
   "asg": {
     "sub": "有上级的客户跟 IB 的销售；自然流量按国家规则分，都不中的进待分配池。以确认那一刻为界：之前的业绩留原销售，之后算新销售。",
@@ -1540,7 +1547,12 @@
       "desc": "说明",
       "digits": "小数位",
       "total": "产品",
-      "empty": "还没有同步到产品"
+      "empty": "还没有同步到产品",
+      "contract": "合约大小",
+      "kpiNew": "新增",
+      "kpiChanged": "有变化",
+      "kpiRecent": "近 {{n}} 天第一次同步进来",
+      "kpiChangedD": "近 {{n}} 天说明、路径、小数位或合约大小变过"
     },
     "orderSt": {
       "SENDING": "发送中",
@@ -2099,7 +2111,13 @@
     "statAmount": "佣金合计 USDT",
     "empty": "没有佣金明细",
     "total": "共 {{n}} 条",
-    "more": "加载更多"
+    "more": "加载更多",
+    "tabNoRule": "未配返佣",
+    "noRuleTitle": "未配返佣的成交",
+    "noRuleSub": "成交时这个用户组 / 产品还没配返佣：佣金记 0.00、之后配好也不补发（只对新成交生效）。去「返佣方案」给这些用户组配上。",
+    "noRuleEmpty": "没有未配返佣的成交",
+    "statLots": "手数合计",
+    "statNoRule": "未配返佣"
   },
   "skip": {
     "tab": "跳过",
@@ -2211,7 +2229,10 @@
       "APPROVED": "已通过",
       "REJECTED": "已驳回",
       "WITHDRAWN": "已撤回"
-    }
+    },
+    "kpiTotal": "申请",
+    "kpiPending": "待审",
+    "kpiRejectedD": "改了可以再发起"
   },
   "ibtree": {
     "sub": "所有 IB 的层级、上级、方案、直属客户和下级；点一行进详情。换上级在详情里发起，在审批中心批准那一刻生效。",

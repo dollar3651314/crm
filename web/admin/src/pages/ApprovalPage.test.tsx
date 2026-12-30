@@ -177,7 +177,7 @@ test('AC-16-56 驳回原因必填：空的、只有空格和看不见的字都�
   expect(bodyOf(f, '/api/admin/approvals/1/reject')).toEqual([{ reason: '资料不全\n请补交护照' }, { reason: '资料不全\n请补交护照' }]);
 });
 
-test('我的待办：标签上是"能领的 + 我领取的"（不是角标的只数能领的）；不显示已挂起、已结束两张统计卡；只有能领的单能勾选，批量领取提交勾选的单号，显示领到几张、跳过几张', async () => {
+test('我的待办：标签上是"能领的 + 我领取的"（不是角标的只数能领的）；统计卡也是 5 张（已挂起、已结束在这里是 0，crm-proto-gap-2 H8）；只有能领的单能勾选，批量领取提交勾选的单号，显示领到几张、跳过几张', async () => {
   const f = loggedIn(
     routes({
       '/api/admin/approvals?tab=mine&span=30d': () =>
@@ -200,8 +200,11 @@ test('我的待办：标签上是"能领的 + 我领取的"（不是角标的只
   expect(await within(table).findByText('A4', {}, LONG)).toBeInTheDocument();
   expect(await screen.findByTestId('tab-n-mine')).toHaveTextContent('3');
   expect(screen.getByTestId('kpi-pending')).toBeInTheDocument();
-  expect(screen.queryByTestId('kpi-suspended')).toBeNull();
-  expect(screen.queryByTestId('kpi-finished')).toBeNull();
+  // crm-proto-gap-2 H8（Amos 2026-12-30 定）：我的待办也是 5 张卡；这里没有已挂起、已结束的单，两张都是 0
+  expect(screen.getByTestId('kpi-suspended')).toHaveTextContent('0');
+  expect(screen.getByTestId('kpi-finished')).toHaveTextContent('0');
+  expect(screen.getByTestId('kpi-pending')).toHaveTextContent('3');
+  expect(screen.getByTestId('kpi-claimed')).toHaveTextContent('1');
   expect(within(table).getByText('我领取的')).toBeInTheDocument();
   // 按行找勾选框（*ByRole 在大表格里很慢，见 testsupport/user.ts）
   const cb = (no: string) => within(table).getByText(no).closest('tr')!.querySelector<HTMLInputElement>('input[type=checkbox]')!;
