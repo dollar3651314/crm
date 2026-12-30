@@ -44,6 +44,8 @@ class WithdrawalSuspendTg1AcDbTest extends WithdrawalSuspendContractSupport {
     assertThat(ops.get(v.id()).status()).as("查到已有付款，转付款不明").isEqualTo("PAYOUT_UNKNOWN");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=? AND status='PAYOUT_UNKNOWN'", Long.class, v.id())).isEqualTo(1);
     assertWallet(c, "1000.00", "100.00", "0.00");
+    // 财务在后台看得到这句说明：不露内部编号（crm-regression-fix-b 🟡15，原来写"TG-1 查到…"）
+    assertThat(jdbc.queryForObject("SELECT reason FROM fund_tx WHERE id=?", String.class, v.id())).contains("TopUP 查到已有付款").doesNotContain("TG-1");
     assertThat(counting.unfreezesOf(c)).isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=? AND unknown_at_utc IS NOT NULL", Long.class, v.id())).isEqualTo(1);
   }

@@ -36,3 +36,15 @@ test('弹窗 okButtonProps：loading: busy 要配 disabled: busy（含简写 { l
   assert.equal(n('const a = <Modal okButtonProps={{ danger: true, loading: busy }} />;'), 1);
   assert.equal(n('const a = <Modal okButtonProps={{ loading: saving, disabled: busy }} />;'), 1);
 });
+
+test('绕过（#266 审查 🟡2）：disabled 文字里包含 loading 但不是同一个表达式、整包 import * as antd、没 import antd Button 的文件里的 okButtonProps，都报', () => {
+  assert.equal(n('const a = <Button loading={busy} disabled={!busy} />;'), 1);
+  assert.equal(n('const a = <Button loading={busy} disabled={busyOther} />;'), 1);
+  assert.equal(n('const a = <Button loading={busy} disabled={busy && false} />;'), 1);
+  assert.equal(n('const a = <Button loading={busy} disabled={notbusy || x} />;'), 1);
+  assert.equal(n('const a = <Button loading={busy} disabled={(x || (busy))} />;'), 0);
+  assert.equal(fileProblems("import * as antd from 'antd';\nconst a = <antd.Button loading={busy} />;").length, 1);
+  assert.equal(fileProblems("import * as antd from 'antd';\nconst a = <antd.Button loading={busy} disabled={busy} />;").length, 0);
+  assert.equal(fileProblems("import { Modal } from 'antd';\nconst a = <Modal okButtonProps={{ loading: busy }} />;").length, 1);
+  assert.equal(fileProblems('const a = <Modal okButtonProps={{ loading: busy, disabled: !busy }} />;').length, 1);
+});

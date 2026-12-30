@@ -48,7 +48,7 @@ export function AddressCard({ customerId, canBlock }: { customerId: number; canB
         <p className="hint">{t('cust.b.addrEmpty')}</p>
       ) : (
         !error && (
-          <Table<AddressRow> size="small" rowKey={(r) => `${r.chain}|${r.address}`} loading={loading} dataSource={rows} pagination={false}
+          <Table<AddressRow> size="small" rowKey={(r) => `${r.chain}|${r.address}`} loading={loading} dataSource={rows} pagination={false} scroll={{ x: 'max-content' }}
             columns={[
               { title: t('cust.b.chain'), dataIndex: 'chain' },
               { title: t('cust.b.address'), dataIndex: 'address', render: (v: string) => <span className="mono">{v}</span> },

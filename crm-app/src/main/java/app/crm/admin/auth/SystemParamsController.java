@@ -38,8 +38,8 @@ class SystemParamsController {
 
   /** 改了要发安全提醒的几项（钱和风控相关） */
   static final Map<String, String[]> ALERT_KEYS = Map.of(
-      SystemParams.LARGE_AMOUNT, new String[] {"N13 单笔大额门槛", "N13 single large-amount threshold"},
-      SystemParams.LARGE_TIER, new String[] {"N13 当天累计每档", "N13 daily cumulative tier"},
+      SystemParams.LARGE_AMOUNT, new String[] {"单笔大额门槛", "Single large-amount threshold"},
+      SystemParams.LARGE_TIER, new String[] {"审批人当天累计每档", "Approver daily cumulative tier"},
       SystemParams.EXCLUDED_COUNTRIES, new String[] {"不接受的国家 / 地区", "Excluded countries / regions"});
 
   private final SystemParams params;

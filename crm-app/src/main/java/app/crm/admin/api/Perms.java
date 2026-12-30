@@ -36,17 +36,17 @@ public final class Perms {
       new Perm("KH-15", "看客户的交易账号", false),
       new Perm("KH-16", "看客户的入金记录", false),
       new Perm("KH-17", "看客户的划转、互转记录", false),
-      new Perm("KH-18", "清理证件资料（S-Q48）", true),
+      new Perm("KH-18", "清理证件资料", true),
       new Perm("SP-01", "审批中心查看（只看自己能审的类型）", false),
       new Perm("SP-02", "KYC 审核", false),
       new Perm("SP-03", "改杠杆审核（超档位）", false),
       new Perm("SP-04", "开户单人工核对（标已开户 / 作废）", true),
       new Perm("SP-05", "出金审批（单人）", false),
-      new Perm("SP-06", "~~出金二审~~ **作废**（PR-5 单人审批，进需求池 XQ-5；编号不复用）", false),
+      new Perm("SP-06", "出金二审（已作废，编号不复用）", false),
       new Perm("SP-07", "提佣审核（每笔都审）", true),
       new Perm("SP-08", "IB 申请审核", true),
       new Perm("SP-09", "改杠杆状态不明人工核对（标完成 / 失败）", true),
-      new Perm("ZJ-01", "看资金流水（后台·资金管理 L2）", false),
+      new Perm("ZJ-01", "看资金流水（后台·资金管理）", false),
       new Perm("ZJ-02", "日报查看", false),
       new Perm("ZJ-03", "入金异常处理（待财务、补单）", true),
       new Perm("ZJ-04", "资金单人工标完成 / 标失败", true),
@@ -61,7 +61,7 @@ public final class Perms {
       new Perm("FY-04", "返佣复核", true),
       new Perm("FY-05", "佣金明细、日结单查看", false),
       new Perm("FY-06", "冻结 / 解冻佣金", true),
-      new Perm("FY-07", "重新计算\"跳过·数据不完整\"的成交（P20）", true),
+      new Perm("FY-07", "重新计算\"跳过·数据不完整\"的成交", true),
       new Perm("IB-01", "IB 列表和详情查看", false),
       new Perm("IB-02", "换上级 / 改上级发起（含单个交易账号）", true),
       new Perm("IB-03", "换上级 / 改上级审批", true),
@@ -85,7 +85,7 @@ public final class Perms {
       new Perm("XT-06", "通知模板", true), // ★：第 1 批 D3b V8（PR #19 运维安全审查 🟡1，Amos 2026-12-11 同意）
       new Perm("XT-07", "标签字典", false),
       new Perm("XT-08", "审计日志查看", false),
-      new Perm("XT-09", "重置员工 2FA（P26；不能重置自己的）", true));
+      new Perm("XT-09", "重置员工 2FA（不能重置自己的）", true));
 
   public static final Map<String, Perm> BY_CODE;
   static {

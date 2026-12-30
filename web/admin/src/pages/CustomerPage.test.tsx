@@ -961,3 +961,11 @@ test('crm-proto-gap-2 新 13：按"无效推广码"筛按 badPromo=true 发；�
   await screen.findByTestId('cust-overview', {}, LONG);
   expect(screen.queryByTestId('cust-bad-promo')).toBeNull();
 });
+
+test('crm-regression-fix-b 🟡16：客户没填姓名时列表不把客户号写两遍（名字位置写"（未填姓名）"，客户号只在下一行）', async () => {
+  loggedIn({ [LIST]: () => json(page([row(1, { name: null })])), [TAGS]: tags }, SL);
+  renderAt('/customers');
+  const link = await screen.findByRole('link', { name: '（未填姓名）' });
+  const cell = link.closest('td, .dl-card') as HTMLElement;
+  expect(cell.textContent?.split('KH-20261209-0001').length).toBe(2);
+});
