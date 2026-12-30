@@ -97,8 +97,10 @@ class LeverageSingleOrderDbTest {
     try {
       Future<Map<String, Object>> first = ex.submit(() -> service.apply(customerId, LOGIN, 200, null, null));
       assertThat(GW.updateEntered.tryAcquire(20, TimeUnit.SECONDS)).as("第一张已经发到 MT5、正在等回应").isTrue();
-      // 别的连接看到的是 APPROVED：认领成 SENDING 的那句在提交后回调里，跟着原事务的连接、等回调做完才落库（见遗留）；两种都算"没结束"
-      assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE login=?", String.class, LOGIN)).isIn("APPROVED", "SENDING");
+      // crm-regression-fix-a#2（#269 审查 🟡1）：认领和"本方修改"登记另开事务、发 MT5 之前已经落库——别的连接（同步、后台）这时就看得到
+      // SENDING 和这条本方修改，同步不会把 MT5 上的新杠杆当成外部改动（以前提交后回调加入原事务，要等回调做完才落库，这里看到的是 APPROVED、没有本方修改）
+      assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE login=?", String.class, LOGIN)).isEqualTo("SENDING");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=?", Integer.class, LOGIN)).as("本方修改已登记、别的连接看得到").isEqualTo(1);
       assertThat(code(() -> service.apply(customerId, LOGIN, 500, null, null))).isEqualTo("LEVERAGE_PENDING");
       assertThat(orders()).isEqualTo(1);
       hold.countDown();

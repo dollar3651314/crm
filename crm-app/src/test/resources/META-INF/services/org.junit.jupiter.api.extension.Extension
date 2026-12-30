@@ -1,2 +1,3 @@
 app.crm.arch.SharedRowsGuard
 app.crm.arch.LeftoverRowsGuard
+app.crm.arch.AfterCommitTxGuard

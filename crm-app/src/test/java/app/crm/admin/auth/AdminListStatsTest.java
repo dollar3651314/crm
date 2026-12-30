@@ -176,7 +176,7 @@ class AdminListStatsTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("crm-proto-gap-2 H13 风控限制：统计卡 生效中 / 限制出金 / 冻结佣金 / 禁开新账号 = 列表里生效中的逐行数；解除的不算；按状态筛跟着变")
+  @DisplayName("crm-proto-gap-2 H13 风控限制：统计卡（staging 的 stats.cards）生效中 / 限制出金 / 冻结佣金 / 禁开新账号 = 库里生效中的逐行数；解除的不算；不跟状态筛选走")
   void restrictions() throws Exception {
     Cookie c = login(staff("sa", "统计超管丙"), IP);
     LocalDateTime at = LocalDateTime.of(2026, 2, 17, 9, 0);
@@ -186,29 +186,29 @@ class AdminListStatsTest extends AdminTestSupport {
       jdbc.update("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_name, added_at_utc, created_at, updated_at)"
           + " VALUES (?, ?, ?, '统计用', 'STAFF', '统计', ?, ?, ?)", customer("限制"), rows[k][0], rows[k][1], at.plusMinutes(k), at, at);
     }
+    // 统计卡用 staging #273 的口径（风控统计卡 stats.cards，crm-regression-fix-a#2）：现在生效中的条数，按数据范围算、不跟筛选走；
+    // 本 PR 原来按筛选算的一套（stats.active / withdrawal …）合 staging 时撤掉了，这里核对 cards = 库里生效中的明细逐条数
     String url = "/api/admin/risk/restrictions?size=50&from=" + DAY + "&to=" + DAY;
     JsonNode all = get(c, url);
-    restrictionsMatch(all, "全部");
-    assertThat(all.get("stats").get("withdrawal").asLong()).isGreaterThanOrEqualTo(2);
+    cardsMatch(all, "全部");
+    assertThat(all.get("stats").get("cards").get("WITHDRAWAL").asLong()).isGreaterThanOrEqualTo(2);
     JsonNode released = get(c, url + "&status=RELEASED");
-    restrictionsMatch(released, "已解除");
-    assertThat(released.get("stats").get("active").asLong()).as("只看已解除时生效中是 0").isZero();
-    assertThat(released.get("stats").get("withdrawal").asLong()).isZero();
+    cardsMatch(released, "已解除");
+    assertThat(released.get("stats").get("cards")).as("统计卡不跟状态筛选走").isEqualTo(all.get("stats").get("cards"));
   }
 
-  static void restrictionsMatch(JsonNode page, String label) {
-    assertThat(page.get("next").isNull()).as(label + "：一页装得下").isTrue();
-    JsonNode s = page.get("stats");
-    long active = 0;
+  /** 超管看全部：cards = 库里 status=ACTIVE 的限制逐条按种类数 */
+  void cardsMatch(JsonNode page, String label) {
+    JsonNode cards = page.get("stats").get("cards");
     java.util.Map<String, Long> byType = new java.util.HashMap<>();
-    for (JsonNode r : page.get("items")) {
-      if (!"ACTIVE".equals(r.get("status").asString())) continue;
-      active++;
-      byType.merge(r.get("type").asString(), 1L, Long::sum);
-    }
-    assertThat(s.get("active").asLong()).as(label + "：生效中 = 生效中的行").isEqualTo(active);
-    assertThat(s.get("withdrawal").asLong()).as(label + "：限制出金").isEqualTo(byType.getOrDefault("WITHDRAWAL", 0L));
-    assertThat(s.get("commissionFreeze").asLong()).as(label + "：冻结佣金").isEqualTo(byType.getOrDefault("COMMISSION_FREEZE", 0L));
-    assertThat(s.get("openAccountBan").asLong()).as(label + "：禁开新账号").isEqualTo(byType.getOrDefault("OPEN_ACCOUNT_BAN", 0L));
+    jdbc.query("SELECT type, COUNT(*) FROM restriction WHERE status = 'ACTIVE' GROUP BY type", rs -> {
+      byType.put(rs.getString(1), rs.getLong(2));
+    });
+    long active = byType.values().stream().mapToLong(Long::longValue).sum();
+    assertThat(cards.get("active").asLong()).as(label + "：生效中 = 生效中的行").isEqualTo(active);
+    assertThat(cards.get("WITHDRAWAL").asLong()).as(label + "：限制出金").isEqualTo(byType.getOrDefault("WITHDRAWAL", 0L));
+    assertThat(cards.get("COMMISSION_FREEZE").asLong()).as(label + "：冻结佣金").isEqualTo(byType.getOrDefault("COMMISSION_FREEZE", 0L));
+    assertThat(cards.get("OPEN_ACCOUNT_BAN").asLong()).as(label + "：禁开新账号").isEqualTo(byType.getOrDefault("OPEN_ACCOUNT_BAN", 0L));
   }
+
 }
