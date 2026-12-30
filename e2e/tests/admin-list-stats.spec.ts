@@ -129,6 +129,8 @@ test('crm-proto-gap-2 PR-B：客户列表、佣金与日结、IB 申请、风控
   expect([...lotsByDeal.values()].reduce((s, v) => s + v, 0), '接口：手数合计 = 每笔成交一次').toBeCloseTo(Number(api.stats.lots), 2);
   expect(api.stats.deals).toBe(lotsByDeal.size);
   expect(api.stats.unconfigured).toBe(new Set(api.rows.filter((r) => r.reason === 'UNCONFIGURED').map((r) => String(r.deal))).size);
+  // 量之前把鼠标移开：刚点完"查询"鼠标还停在按钮上，量到的是悬停色（#328b7e 白字 4.09:1，全站主按钮的悬停色，不是本 PR 改的，记遗留）
+  await page.mouse.move(0, 0);
   await page.screenshot({ path: test.info().outputPath('commission-1440.png'), fullPage: true });
   await expectNoLayoutProblems(page, '/commission 1440');
   await page.goto('/admin/commission?tab=norule');
@@ -140,6 +142,7 @@ test('crm-proto-gap-2 PR-B：客户列表、佣金与日结、IB 申请、风控
   // 两行都在；整页都是未配返佣，状态列不再重复打"未配返佣"标签（省列宽，1440 宽下层、手数不被挤窄）
   await expect(page.locator('.ant-table-tbody tr.ant-table-row')).toHaveCount(2);
   await expect(page.getByRole('table').getByText('未配返佣', { exact: true })).toHaveCount(0);
+  await page.mouse.move(0, 0);
   await page.screenshot({ path: test.info().outputPath('commission-norule-1440.png'), fullPage: true });
   await expectNoLayoutProblems(page, '/commission?tab=norule 1440');
 
