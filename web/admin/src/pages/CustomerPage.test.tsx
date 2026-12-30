@@ -878,8 +878,8 @@ test('B6-11c #148 审查：有更早的处理中单时上方提示"另有 N 条"
 
 test('crm-proto-gap-2 H6 客户列表：统计卡今日新增 / 已入金 / 钱包余额合计是后端按当前筛选算的（不是本页数）；每行 MT5 账号数、钱包余额；按来源、国家、上级 IB 筛按名字发', async () => {
   const f = loggedIn({
-    [LIST]: () => json(page([row(1, { mtAccounts: 2, walletBalance: '1,250.00' }), row(2, { mtAccounts: 0, walletBalance: '0.00' })],
-      { total: 40, stats: { verified: 1, todayNew: 7, funded: 23, walletSum: '98,765.43' } })),
+    [LIST]: () => json(page([row(1, { mtAccounts: 2, walletBalance: '1250.00' }), row(2, { mtAccounts: 0, walletBalance: '0.00' })],
+      { total: 40, stats: { verified: 1, todayNew: 7, funded: 23, walletSum: '98765.43' } })),
     [`${LIST}&source=PROMO_CODE`]: () => json(page([row(3)], { stats: { verified: 0, todayNew: 1, funded: 0, walletSum: '0.00' } })),
     [`${LIST}&source=PROMO_CODE&country=TH`]: () => json(page([row(4)], { stats: { verified: 0, todayNew: 0, funded: 0, walletSum: '0.00' } })),
     [`${LIST}&source=PROMO_CODE&country=TH&parentIb=C8M3QZ7KD2X6`]: () => json(page([], { stats: { verified: 0, todayNew: 0, funded: 0, walletSum: '0.00' } })),

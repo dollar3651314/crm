@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Segmented, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
@@ -102,8 +102,12 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
   const canView = can(me, 'FY-05');
 
   const clearRows = () => { setRows([]); setTotal(0); setStats(null); setNext(null); };
+  // 只认最后一次请求的回应：一进页面的那次（不带筛选）比按成交号查的那次回来得晚时，不能把筛选结果盖掉
+  // （#270 CI commission.spec：按成交号查到 3 条，又被晚到的第一页 8 条盖掉）
+  const seq = useRef(0);
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const mine = ++seq.current;
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
     if (tooLong) {
       clearRows();
@@ -125,16 +129,18 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
       if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
       if (noRule) qs.set('unconfigured', 'true');
       const p = await api<Page>(`/api/admin/commission/items?${qs.toString()}`);
+      if (mine !== seq.current) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setTotal(p.total);
       setStats(p.stats);
       setNext(p.next);
     } catch (e) {
+      if (mine !== seq.current) return;
       // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
       if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (mine === seq.current) setLoading(false);
     }
     // span 是对象，按里面的值比
     // eslint-disable-next-line react-hooks/exhaustive-deps

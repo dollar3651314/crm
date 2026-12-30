@@ -13,6 +13,7 @@ import { AddressCard, NoteCard, UnbanModal } from './CustomerActions';
 import { ActivityCard, LoginLogCard } from './CustomerBlocks';
 import { TransferCard } from './CustomerTransfers';
 import { PageHead } from '../components/PageHead';
+import { money } from './CommissionPage';
 
 /**
  * 后台第 2 批：客户列表（L1）+ 客户档案（原型 v6 的 customers / customer 页；说明书 12、30、35）。
@@ -378,7 +379,7 @@ function CustomerList({ me }: { me: Me | null }) {
           { k: t('cust.kpiVerified'), v: s.verified ?? 0, id: 'verified' },
           { k: t('cust.kpiTodayNew'), v: s.todayNew ?? 0, id: 'today-new' },
           { k: t('cust.kpiFunded'), v: s.funded ?? 0, id: 'funded' },
-          { k: t('cust.kpiWalletSum'), v: s.walletSum ?? '0.00', id: 'wallet-sum' },
+          { k: t('cust.kpiWalletSum'), v: money(s.walletSum ?? '0.00'), id: 'wallet-sum' },
         ]}
         empty={{ title: t('cust.empty'), desc: t('cust.emptyD') }}
         batch={batch.length ? batch : undefined}
@@ -420,7 +421,7 @@ function CustomerList({ me }: { me: Me | null }) {
           { title: t('cust.col.lastLogin'), dataIndex: 'lastLoginAt', className: 'dl-nowrap', render: (v: string | null) => at(v) },
           { title: t('cust.col.source'), dataIndex: 'refSource', className: 'dl-nowrap', render: (v: string | null) => sourceText(t, v) },
           { title: t('cust.col.mtAccounts'), dataIndex: 'mtAccounts', className: 'num dl-nowrap', render: (v?: number) => <span data-testid="cust-mt-accounts">{v ?? 0}</span> },
-          { title: t('cust.col.wallet'), dataIndex: 'walletBalance', className: 'num dl-nowrap', render: (v?: string) => <span data-testid="cust-wallet">{v ?? '0.00'}</span> },
+          { title: t('cust.col.wallet'), dataIndex: 'walletBalance', className: 'num dl-nowrap', render: (v?: string) => <span data-testid="cust-wallet">{money(v ?? '0.00')}</span> },
         ]}
       />
     </>
