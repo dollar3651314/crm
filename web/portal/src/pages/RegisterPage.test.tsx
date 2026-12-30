@@ -188,7 +188,7 @@ test('发码 429 → 按 retryAfter 取分钟、按钮倒计时置灰；发码 5
   await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
   await waitFor(() => expect(screen.getByTestId('form-error')).toHaveTextContent('操作太频繁，请 3 分钟后再试'));
   // 冷却期按 retryAfter 倒计时、按钮置灰（crm-regression-fix-a#1）
-  expect(screen.getByRole('button', { name: /12[45] 秒后可重发/ })).toBeDisabled();
+  expect(screen.getByRole('button', { name: "约 3 分钟后可重发" })).toBeDisabled();
   await userEvent.type(screen.getByLabelText('验证码'), '123456');
   await userEvent.type(screen.getByLabelText('密码'), 'Passw0rd!x');
   await userEvent.click(screen.getByRole('button', { name: /^注\s?册$/ }));

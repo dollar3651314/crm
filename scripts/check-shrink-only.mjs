@@ -10,6 +10,7 @@
 //   rows       LeftoverRowsBaseline.ROWS 的写法 e("类", "表", 行数, …)：类、表只许删，行数只许变小；
 //   frozenTxt  arch/leftover-rows-frozen.txt（每行"类名 表=行数 …"，# 开头是注释）：同 rows；
 //   catalogGap web/admin/src/config/listCatalog.json 里 timeDefault 为 gap 的列表编号：只许删（补上时间筛选改成 30d）。
+//   jsKeys     脚本里 `const 名字 = { 键: 值, … };` 的对象字面量（如 check-usdt.mjs 的 ALLOW）：键只许删，值随便改（#265 审查 🟡4）。
 // base 上还没有这个文件 = 第一次引入（只打印，不报）；head 上找不到登记的文件或字段直接报（改名、删名单要同步改这里，审查看得见）。
 // 登记全不全：crm-app/src、web/*/src、deploy 下的文件只要写了"只减不增 / 只许删 / 只许减 / 只许变小 / 只许变少 / 只许变短"，
 //   就必须在 LISTS 里（或在 MENTIONS_ONLY 写明为什么只是提到、名单在别处）。
@@ -59,6 +60,8 @@ export const LISTS = [
   { file: ARCH + 'SharedRowsGuardTest.java', kind: 'set', field: 'RESTORES', what: '标了 @RestoresSharedRows 的类' },
   { file: ARCH + 'DataScopeEndpointsTest.java', kind: 'set', field: 'WHITELIST', what: '整个控制器不查数据范围的白名单' },
   { file: ARCH + 'CurrencyUnitTest.java', kind: 'set', field: 'LEGACY_SEEDS', what: '种子还写 USD、上线清单 G1 后台手改的通知模板键' },
+  { file: ARCH + 'CurrencyUnitTest.java', kind: 'int', field: 'LAST_LEGACY_VERSION', what: '模板种子允许写 USD 的最后一个迁移版本（调大等于放过新种子）' },
+  { file: 'scripts/check-usdt.mjs', kind: 'jsKeys', field: 'ALLOW', what: '前端可以单独写 USD 的文件豁免' },
   { file: 'crm-app/src/test/java/app/crm/admin/auth/AuditCategoriesTest.java', kind: 'set', field: 'KNOWN_EXTRA_HIGH', what: '权限点不是 ★、审计却标高危的已知名单' },
   { file: 'web/admin/src/config/listCatalog.json', kind: 'catalogGap', what: '列表时间筛选缺口（timeDefault 为 gap 的列表）' },
   { file: 'crm-app/src/test/java/app/crm/portal/ExternalIdLeakContractTest.java', coveredBy: 'check-leak-baseline.mjs', what: '编号泄露已知问题（PENDING / BASELINE）' },
@@ -180,6 +183,55 @@ export function fieldInit(toks, name) {
     found = body;
   }
   return found;
+}
+
+/** 脚本里 const name = { … }; 的初始化记号（export const 也认），找不到返回 null；声明两次报错 */
+export function jsConstInit(toks, name) {
+  let found = null;
+  for (let i = 1; i + 1 < toks.length; i++) {
+    if (toks[i].t !== 'id' || toks[i].v !== name || toks[i - 1].t !== 'id' || toks[i - 1].v !== 'const' || toks[i + 1].v !== '=') continue;
+    if (found) throw new Error(`常量 ${name} 声明了两次`);
+    let depth = 0;
+    let k = i + 2;
+    const body = [];
+    for (; k < toks.length; k++) {
+      const x = toks[k];
+      if (x.t === 'op' && (x.v === '(' || x.v === '{' || x.v === '[')) depth++;
+      if (x.t === 'op' && (x.v === ')' || x.v === '}' || x.v === ']')) depth--;
+      if (x.t === 'op' && x.v === ';' && depth === 0) break;
+      body.push(x);
+    }
+    if (k >= toks.length) throw new Error(`常量 ${name} 没有以 ; 结束`);
+    found = body;
+  }
+  return found;
+}
+
+/** { 'a': '理由', b: '理由' } → ['a', 'b']；只认对象字面量，键要是字符串或标识符（展开、计算键认不出直接报） */
+export function parseJsKeys(body) {
+  if (body[0]?.t !== 'op' || body[0].v !== '{' || body[body.length - 1]?.v !== '}') throw new Error('要是对象字面量 { … }');
+  const keys = [];
+  let depth = 0;
+  let expectKey = true;
+  for (let k = 0; k < body.length; k++) {
+    const x = body[k];
+    if (x.t === 'op' && (x.v === '(' || x.v === '{' || x.v === '[')) {
+      if (depth === 1 && expectKey) throw new Error('对象的键要是字符串或标识符（不认展开 … 和计算键）');
+      depth++;
+      continue;
+    }
+    if (x.t === 'op' && (x.v === ')' || x.v === '}' || x.v === ']')) { depth--; continue; }
+    if (depth !== 1) continue;
+    if (x.t === 'op' && x.v === ',') { expectKey = true; continue; }
+    if (!expectKey) continue;
+    if ((x.t === 'str' || x.t === 'chr' || x.t === 'id') && body[k + 1]?.t === 'op' && body[k + 1].v === ':') {
+      keys.push(x.v);
+      expectKey = false;
+      continue;
+    }
+    throw new Error('对象的键要是字符串或标识符（不认展开 … 和计算键）');
+  }
+  return keys;
 }
 
 /** 把 "a" + "b" 这样的字面量相加合成一个字符串记号 */
@@ -308,6 +360,11 @@ export function parseCatalogGap(text) {
 export function read(list, text) {
   if (list.kind === 'frozenTxt') return parseFrozenTxt(text);
   if (list.kind === 'catalogGap') return parseCatalogGap(text);
+  if (list.kind === 'jsKeys') {
+    const js = jsConstInit(lex(text), list.field);
+    if (!js) throw new Error(`找不到常量 ${list.field}`);
+    return parseJsKeys(js);
+  }
   const body = fieldInit(lex(text), list.field);
   if (!body) throw new Error(`找不到字段 ${list.field}`);
   if (list.kind === 'set') return parseSet(body);
@@ -323,7 +380,7 @@ export function read(list, text) {
  */
 export function grownItems(kind, head, base) {
   const out = [];
-  if (kind === 'set' || kind === 'mapKeys' || kind === 'catalogGap') {
+  if (kind === 'set' || kind === 'mapKeys' || kind === 'catalogGap' || kind === 'jsKeys') {
     const b = new Set(base);
     for (const k of head) if (!b.has(k)) out.push({ entry: k, from: '无', to: '有', msg: `多了一条：${k}` });
   } else if (kind === 'int') {
@@ -453,7 +510,7 @@ export function registryProblems(root = ROOT, lists = LISTS) {
     if (l.coveredBy) {
       if (!existsSync(join(root, 'scripts', l.coveredBy))) bad.push(`${l.file} 登记由 ${l.coveredBy} 比，但脚本不在`);
       if (!ci.includes(`node scripts/${l.coveredBy} --base-ref`)) bad.push(`${l.file} 登记由 ${l.coveredBy} 和目标分支比，但 ci.yml 里没有这样跑它`);
-    } else if (!['set', 'mapKeys', 'int', 'rows', 'frozenTxt', 'catalogGap'].includes(l.kind)) bad.push(`${l.file} 名单类型 ${l.kind} 不认识`);
+    } else if (!['set', 'mapKeys', 'int', 'rows', 'frozenTxt', 'catalogGap', 'jsKeys'].includes(l.kind)) bad.push(`${l.file} 名单类型 ${l.kind} 不认识`);
   }
   for (const [f, why] of Object.entries(MENTIONS_ONLY)) {
     if (root === ROOT && !existsSync(join(root, f))) bad.push(`MENTIONS_ONLY 的文件不在了：${f}`);
