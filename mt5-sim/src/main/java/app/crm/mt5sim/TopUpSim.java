@@ -402,9 +402,6 @@ public class TopUpSim {
       m.put("mismatched", mismatched);
       return m;
     }
-    for (Map<String, String> a : missing) {
-      customers.computeIfAbsent(a.get("customerId"), x -> new ConcurrentHashMap<>()).put(providerChain(a.get("chain")), a.get("address"));
-    }
     if (!missing.isEmpty()) {
       mod.incrementAndGet();
       log.info("TopUP 模拟器按 crm 库补登记了 {} 条客户入金地址", missing.size());
