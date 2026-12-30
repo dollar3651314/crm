@@ -1306,8 +1306,8 @@
     "fCountry": "Country code",
     "fParentIb": "Parent IB customer no.",
     "fBadPromo": "Invalid promo code",
-    "badPromoOnly": "Only those who entered an invalid code",
-    "badPromo": "Invalid promo code entered",
+    "badPromoOnly": "Only those who registered with an invalid code",
+    "badPromo": "Registered with an invalid promo code",
     "badPromoWhy": {
       "BAD_FORMAT": "Wrong format (full-width, spaces, etc.)",
       "NOT_FOUND": "No such code",

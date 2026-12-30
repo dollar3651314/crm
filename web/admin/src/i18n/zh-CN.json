@@ -1306,8 +1306,8 @@
     "fCountry": "国家代码",
     "fParentIb": "上级 IB 客户号",
     "fBadPromo": "无效推广码",
-    "badPromoOnly": "只看填了无效推广码的",
-    "badPromo": "填了无效推广码",
+    "badPromoOnly": "只看注册时带了无效推广码的",
+    "badPromo": "注册时带的推广码无效",
     "badPromoWhy": {
       "BAD_FORMAT": "格式不对（全角、中间有空格等）",
       "NOT_FOUND": "没有这个码",

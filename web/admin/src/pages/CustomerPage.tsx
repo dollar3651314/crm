@@ -264,7 +264,7 @@ interface Filters extends ListState {
   source?: string;
   country?: string;
   parentIb?: string;
-  /** crm-proto-gap-2 新 13：只看注册时填了无效推广码的（'true'） */
+  /** crm-proto-gap-2 新 13：只看注册时带了无效推广码的（手填或推广链接带来的都算，#270 审查 🟡1）（'true'） */
   badPromo?: string;
 }
 const DEFAULTS: Filters = { q: '', sort: 'desc', size: 10 };
@@ -835,7 +835,7 @@ function CustomerDetailView({ me }: { me: Me | null }) {
               <Descriptions.Item label={t('cust.col.created')}>{at(d.createdAt)}</Descriptions.Item>
               <Descriptions.Item label={t('cust.col.source')}>{sourceText(t, d.refSource)}{d.promoCode ? <span className="subtle mono"> · {d.promoCode}</span> : null}</Descriptions.Item>
               {d.badPromoReason && (
-                // crm-proto-gap-2 新 13：注册时填了无效推广码（客户那边没提示）；要改归属用"换上级"
+                // crm-proto-gap-2 新 13：注册时带的推广码无效（手填或链接带来，后台不区分；客户那边没提示）；要改归属用"换上级"
                 <Descriptions.Item label={t('cust.badPromo')}>
                   <span data-testid="cust-bad-promo"><span className="mono">{d.badPromoCode || '—'}</span> · {t(`cust.badPromoWhy.${d.badPromoReason}`, { defaultValue: d.badPromoReason })}</span>
                 </Descriptions.Item>
