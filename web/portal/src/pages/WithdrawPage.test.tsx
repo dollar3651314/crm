@@ -5,6 +5,7 @@ import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
 import i18n from '../i18n';
 import { ME, mockApi, type Call } from '../test/mockApi';
+import { twoDecimals } from './WithdrawPage';
 
 // B4-1 门户出金页：验证码、金额、地址、请求编号、付款处理中提示、记录和撤回入口；钱和状态机由 crm-app 的契约 C / 出金测试管。
 vi.setConfig({ testTimeout: 30_000 });
@@ -188,6 +189,46 @@ test('冷却期：发码回 429 时按 retryAfter 倒计时、按钮置灰', asy
   expect(await screen.findByTestId('wd-notice')).toHaveTextContent('操作太频繁');
   expect(screen.getByTestId('wd-send-code')).toHaveTextContent(/4[12] 秒后重发/);
   expect(screen.getByTestId('wd-send-code')).toBeDisabled();
+});
+
+test('#263 审查遗留（Amos 12-30 定）：冷却超过 120 秒按"约 N 分钟"显示（向上取整），120 秒以内按秒', async () => {
+  backend({ 'POST /api/portal/auth/code': { status: 429, body: { code: 'TOO_FREQUENT', retryAfter: 125 } } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.click(screen.getByTestId('wd-send-code'));
+  expect(await screen.findByTestId('wd-send-code')).toHaveTextContent('约 3 分钟后重发');
+  expect(screen.getByTestId('wd-send-code')).toBeDisabled();
+});
+
+test('#263 审查 🟡2：出金提交限次 429 提示讲清每分钟几次、被拒的也算', async () => {
+  backend({ 'POST /api/portal/withdrawals': { status: 429, body: { code: 'WITHDRAW_RATE_LIMITED', limit: 3, retryAfter: 40 } } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '100');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('每分钟最多提交 3 次出金，填错被拒的也算一次。请 1 分钟后再试');
+});
+
+test('#263 审查 🟡4：金额按校验过的原文规范成两位小数发出，不经 Number 转换', async () => {
+  const calls = backend({ 'POST /api/portal/withdrawals': { body: ROW } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '0012.5');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toBe(true));
+  expect(calls.find((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')?.body).toMatchObject({ amount: '12.50' });
+});
+
+test('#263 审查 🟡4：twoDecimals 不丢精度', () => {
+  expect(twoDecimals('9999999999.99')).toBe('9999999999.99');
+  expect(twoDecimals('12345678901234567')).toBe('12345678901234567.00');
+  expect(twoDecimals('0.5')).toBe('0.50');
+  expect(twoDecimals('007')).toBe('7.00');
+  expect(twoDecimals('10.1')).toBe('10.10');
 });
 
 test('冷却期：不是 429 的发码失败不进入倒计时', async () => {

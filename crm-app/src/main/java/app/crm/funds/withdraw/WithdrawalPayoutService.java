@@ -151,7 +151,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     try {
       FixedWindowLimiter.Result hit = limiter.hit("wdr:submit:" + customerId, s.ratePerMinute(), Duration.ofMinutes(1));
       if (!hit.allowed()) {
-        throw new BizException(429, "WITHDRAW_RATE_LIMITED", "操作太频繁，请 1 分钟后再试");
+        // #263 审查 🟡2（Amos 12-30 定：被业务规则拒的照旧算次数，但提示要讲清楚）
+        throw new BizException(429, "WITHDRAW_RATE_LIMITED", "提交太频繁：每分钟最多提交 " + s.ratePerMinute() + " 次出金（被拒的提交也算），请 1 分钟后再试",
+            Map.of("limit", s.ratePerMinute(), "retryAfter", Math.max(1, hit.retryAfterSeconds())));
       }
     } catch (FixedWindowLimiter.Unavailable e) {
       try {
