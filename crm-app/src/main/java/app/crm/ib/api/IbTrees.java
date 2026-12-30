@@ -16,7 +16,7 @@ import java.util.Map;
  * </ul>
  */
 public interface IbTrees {
-  /** 一个 IB：编号、上级（空 = 顶级）、本人客户号、名字（客户姓名）、当前方案（冗余列，可空） */
+  /** 一个 IB：编号、上级（空 = 顶级）、本人客户号、名字（客户姓名；姓名空时是客户号，不会是 null）、当前方案（冗余列，可空） */
   record Node(long id, Long parentId, long customerId, String name, Long planId) {}
 
   /** 一个 IB；没有返回 null（普通读） */

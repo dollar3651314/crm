@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Skeleton, Tag } from 'antd';
+import { Alert, Button, Checkbox, Input, InputNumber, Skeleton, Tag } from 'antd';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
@@ -13,6 +13,8 @@ import { SettingsTabs, canParams } from './TemplatePage';
  * 审批领取自动放回分钟数。每行写现在的值、来源（后台 / .env / 默认）、作用范围、说明；点"改"弹原因框（ReasonModal，要原因 + 勾确认），
  * 后端校验范围（账号 1～20、金额大于 0、每档整数、国家 ISO 两位）并记高危审计。后台的值为准，.env 只在第一次启动时导入一次。
  * 出金的几项（A6）已经在"应急开关"改，这里只展示，有 XT-05 的给链接过去。
+ * crm-sysparam-fix#1：保存带上读到的版本号 version，后端发现已被别人改过回 409 PARAM_STALE，弹窗红框里给"刷新"（不悄悄覆盖）；
+ * 不接受的国家可以清空 = 不排除任何国家（只在非生产，limits.allowEmptyCountries），清空时弹窗里另外要勾"我确认不排除任何国家"。
  */
 
 export interface ParamItem {
@@ -20,12 +22,14 @@ export interface ParamItem {
   value: string;
   source: 'ADMIN' | 'ENV' | 'DEFAULT';
   updatedAt: string | null;
+  /** 版本号（0 = 还没有这一行）；保存时带回，防两个人互相覆盖 */
+  version: number;
   codes?: string[];
 }
 
 interface ParamList {
   items: ParamItem[];
-  limits: { accountMin: number; accountMax: number; claimMin: number; claimMax: number };
+  limits: { accountMin: number; accountMax: number; claimMin: number; claimMax: number; allowEmptyCountries?: boolean };
 }
 
 interface Withdraw {
@@ -75,6 +79,7 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
   const [done, setDone] = useState('');
   const [editing, setEditing] = useState<ParamItem | null>(null);
   const [draft, setDraft] = useState('');
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
 
   const load = useCallback(async () => {
     setError('');
@@ -104,7 +109,7 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
             ))}
           </span>
         ) : (
-          <span className="subtle">{t('param.countriesEmpty')}</span>
+          <span className="subtle">{t(i.source === 'ADMIN' ? 'param.countriesNone' : 'param.countriesEmpty')}</span>
         );
       case ACCOUNT_LIMIT:
         return t('param.accountsValue', { n: i.value });
@@ -120,7 +125,11 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
   const check = (): string => {
     if (!editing || !v) return '';
     const s = draft.trim();
-    if (editing.key === COUNTRIES) return splitCodes(s).length ? '' : t('param.countriesRequired');
+    if (editing.key === COUNTRIES) {
+      if (splitCodes(s).length) return '';
+      if (!v.limits.allowEmptyCountries) return t('param.countriesRequired');
+      return confirmEmpty ? '' : t('param.countriesEmptyConfirmRequired');
+    }
     const n = Number(s);
     if (editing.key === ACCOUNT_LIMIT && !(Number.isInteger(n) && n >= v.limits.accountMin && n <= v.limits.accountMax)) {
       return t('param.accountsRange', { min: v.limits.accountMin, max: v.limits.accountMax });
@@ -142,6 +151,14 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
           {label}
           <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} value={draft} onChange={(e) => setDraft(e.target.value)} data-testid="param-input" />
           <span className="subtle">{t('param.countriesHint', { n: splitCodes(draft).length })}</span>
+          {splitCodes(draft).length === 0 && v.limits.allowEmptyCountries && (
+            <>
+              <Alert type="warning" showIcon message={t('param.countriesEmptyWarn')} data-testid="param-empty-warn" />
+              <Checkbox checked={confirmEmpty} onChange={(e) => setConfirmEmpty(e.target.checked)} data-testid="param-empty-confirm">
+                {t('param.countriesEmptyConfirm')}
+              </Checkbox>
+            </>
+          )}
         </label>
       );
     }
@@ -191,6 +208,7 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
                 size="small"
                 onClick={() => {
                   setDraft(i.key === COUNTRIES ? (i.codes ?? []).join(', ') : i.value);
+                  setConfirmEmpty(false);
                   setEditing(i);
                 }}
                 data-testid="param-edit"
@@ -237,11 +255,18 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
         warn={t('param.warn')}
         okText={t('param.save')}
         check={check}
+        staleCodes={['PARAM_STALE']}
+        onRefresh={() => {
+          setEditing(null);
+          void load();
+        }}
         onCancel={() => setEditing(null)}
         onOk={async (reason) => {
           if (!editing) return;
           const value = editing.key === COUNTRIES ? splitCodes(draft).join(',') : draft.trim();
-          await api(`/api/admin/settings/params/${encodeURIComponent(editing.key)}`, { value, reason }, 'PUT');
+          const body: Record<string, unknown> = { value, reason, version: editing.version };
+          if (editing.key === COUNTRIES && value === '') body.confirmEmpty = confirmEmpty;
+          await api(`/api/admin/settings/params/${encodeURIComponent(editing.key)}`, body, 'PUT');
           setDone(t('param.done', { what: t(`param.${SHORT[editing.key]}`) }));
           setEditing(null);
           await load();
