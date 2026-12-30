@@ -1,6 +1,6 @@
 import { expect, test } from '../support/fixtures';
 import { sql, wipeSimState } from '../support/backend';
-import { crm, crmStatus, crmStatusCi, customer } from './demo-support';
+import { crm, crmStatus, crmStatusCi, customer, q } from './demo-support';
 
 // mt5-sim 数据卷丢了以后补回来（crm-demo-env-review#4 🔴1，也补上 🟡2 说的"sim-restore 真机路径没有 e2e"）：
 // 测试服 2026-12-29 08:46 丢过一次数据，模拟器从成交号 1 重新数；只补账号不接成交号的话，新成交会重用 crm deal_copy 里已有的号，
@@ -36,6 +36,19 @@ test('卷丢了 → crm sim-restore 补账号、接上成交号 → demo-trade �
   const next = Number(done.match(/✓ 成交号接上了：模拟器下一笔成交号从 (\d+) 起（crm 见过的最大是 (\d+)）/)?.[1]);
   expect(next).toBeGreaterThan(floor);
   expect(crm('sim-restore')).toContain(`✓ 模拟器里账号是齐的（crm 有 ${accountsInCrm} 个 MT5 账号，模拟器里都有），成交号也接得上`);
+  // crm-sim-restore-escape#1：补回去的组名和 crm 库里的一字不差。演示组名带反斜杠（real\standard，mt5-sim application.yml），
+  // 工具以前用 mysql -B 读、没带 -r，发过去的是 real\\standard，模拟器把它当新组建了、照样补上，上面按登录号核"齐的"抓不到
+  const rows = sql('SELECT login FROM mt_account ORDER BY login;').split('\n').filter(Boolean);
+  expect(rows.length).toBe(accountsInCrm);
+  let withBackslash = 0;
+  for (const login of rows) {
+    const res = await fetch(`http://127.0.0.1:8095/api/user/get?login=${login}`);
+    expect(res.status, `模拟器查 ${login}`).toBe(200);
+    const group = String(((await res.json()) as { answer?: { Group?: string } }).answer?.Group ?? '');
+    expect(sql(`SELECT COUNT(*) FROM mt_account WHERE login = ${login} AND group_name = ${q(group)};`), `${login} 补回去的组 ${group} 和 crm 库里的一样`).toBe('1');
+    if (group.includes('\\')) withBackslash++;
+  }
+  expect(withBackslash, '演示账号的组名带反斜杠（这条核对才有意义）').toBeGreaterThan(0);
 
   // ③ 造成交：开仓、平仓、持仓的号都在 crm 见过的号之上；上级 IB 出佣金（0.10 手 × 5.00）
   const out = crm('demo-trade', anan.customerNo, '--lots', '0.10', '--profit', '3.00', '--hold-lots', '0');

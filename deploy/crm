@@ -1454,8 +1454,26 @@ demo_refuse_production() { # $1 命令名，$2 经办人
   fi
 }
 # crm 库里的 MT5 账号镜像（只读，迁移账号 SELECT）：每行 登录号 \t 组 \t 杠杆 \t 余额 \t 信用（组、杠杆不明的写 -，免得 read 把空字段吞掉）
+# 组名原样读（-r / --raw，crm-sim-restore-escape#1）：mysql 的批处理模式（-B）默认把值里的反斜杠写成 \\、制表符写成 \t、换行写成 \n，
+# MT5 的组名就带反斜杠（real\standard），不加 -r 读出来是 real\\standard，原样发给模拟器，补回去的组就错了（测试服 888c102c 实际发生）。
+# -r 以后值里的制表符、换行不再转义，会把一行拆乱：逐行核对"正好 5 列、登录号是数字、杠杆是数字或 -、余额信用是数"，有一行不对就整个不读（返回 3），
+# 宁可不补也不按错的组补
 sim_crm_accounts() {
-  printf '%s\n' "SELECT login, IFNULL(NULLIF(group_name, ''), '-'), IFNULL(leverage, '-'), balance, credit FROM mt_account ORDER BY login;" | crm_mysql -N -B
+  local rows
+  rows="$(printf '%s\n' "SELECT login, IFNULL(NULLIF(group_name, ''), '-'), IFNULL(leverage, '-'), balance, credit FROM mt_account ORDER BY login;" | crm_mysql -N -B -r)" || return 4
+  python3 -c '
+import re, sys
+bad = 0
+for l in sys.argv[1].splitlines():
+    f = l.split("\t")
+    if not (len(f) == 5 and re.fullmatch(r"[1-9][0-9]{0,18}", f[0]) and re.fullmatch(r"-|[0-9]{1,9}", f[2])
+            and all(re.fullmatch(r"-?[0-9]{1,20}(\.[0-9]{1,10})?", x) for x in f[3:])):
+        bad += 1
+if bad:
+    print("crm 库里的 MT5 账号镜像有 %d 行读不懂（组名里带制表符或换行？）：一个都不补，找研发" % bad, file=sys.stderr)
+    sys.exit(3)
+' "$rows" || return 3
+  printf '%s' "$rows${rows:+$'\n'}"
 }
 # crm 见过的最大成交号 / 持仓号 / 资金单 deal 号（只读；crm-demo-env-review#4 🔴1：模拟器丢了数据从 1 重新数，新成交会和这些号撞上，
 # crm 按"已入过"静默跳过、不算佣）；一个数，没有就是 0
@@ -1489,7 +1507,7 @@ cmd_sim_restore() {
   esac
   identify
   demo_refuse_production sim-restore ""
-  rows="$(sim_crm_accounts)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+  rows="$(sim_crm_accounts)" || { [ "$?" = 3 ] && exit 1; say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
   [ -n "$rows" ] || { say "crm 里还没有 MT5 账号，不用补"; exit 0; }
   floor="$(sim_deal_floor)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
   [[ "$floor" =~ ^[0-9]{1,19}$ ]] || floor=0
@@ -1600,7 +1618,7 @@ cmd_demo_seed() {
   again="sudo crm demo-seed --operator $op --resume --confirm"
   # ⓪ 灌数前先看模拟器里的账号齐不齐（crm-demo-env#5：mt5-sim 换版本丢过数据时，接着灌会在空模拟器里开新号、旧账号对不上）
   local rows missing floor
-  rows="$(sim_crm_accounts)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+  rows="$(sim_crm_accounts)" || { [ "$?" = 3 ] && exit 1; say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
   floor=0
   if [ -n "$rows" ]; then
     floor="$(sim_deal_floor)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
