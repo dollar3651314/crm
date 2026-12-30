@@ -28,7 +28,11 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 class DeployOpsController {
-  record AlertItem(String kind, String detail, String atUtc) {}
+  /**
+   * cause 可选（crm-prod-first-start#2）：health 类写明卡在哪、怎么失败的，标题按它写；旧版工具不发、不认识的值都按旧标题（不 400，
+   * 否则宿主机的告警队列会卡在这一行）。卡在数据库 / Redis 的另记一类（health-db），和换应用的不在同一小时合并成一条
+   */
+  record AlertItem(String kind, String detail, String atUtc, String cause) {}
 
   record AlertsReq(List<AlertItem> alerts) {}
 
@@ -68,7 +72,8 @@ class DeployOpsController {
     for (AlertItem a : items) {
       // 同一类每 UTC 小时一条（宿主机每分钟一次 crm update，告警一直在就一直报）
       String from = "backup".equals(a.kind()) ? "crm backup" : "crm update";
-      if (monitor.serverAlert(a.kind(), a.atUtc().substring(0, 13), "服务器告警（" + from + "）：" + kindZh(a.kind()), text(a.detail()))) raised++;
+      boolean db = "health".equals(a.kind()) && a.cause() != null && a.cause().startsWith("db-") && HEALTH_CAUSES.containsKey(a.cause());
+      if (monitor.serverAlert(db ? "health-db" : a.kind(), a.atUtc().substring(0, 13), "服务器告警（" + from + "）：" + titleZh(a.kind(), a.cause()), text(a.detail()))) raised++;
     }
     return Map.of("ok", true, "raised", raised);
   }
@@ -93,6 +98,18 @@ class DeployOpsController {
 
   private static String text(String s) {
     return s == null ? "" : Reset2faService.clip(Reset2faService.visible(s.strip()), DETAIL_MAX);
+  }
+
+  /** health 类按 cause 写的标题（crm-prod-first-start#2，#246 审查 🟡2：以前数据库等不到也写成"换镜像后健康检查没通过"，和正文对不上） */
+  static final Map<String, String> HEALTH_CAUSES = Map.of(
+      "db-timeout", "数据库 / Redis 等满上限仍不健康，没有换应用",
+      "db-exited", "数据库 / Redis 中途变 unhealthy 或退出，没有换应用",
+      "app-timeout", "换镜像后应用容器等满上限仍不健康",
+      "app-exited", "换镜像后应用容器中途变 unhealthy 或退出");
+
+  static String titleZh(String kind, String cause) {
+    if ("health".equals(kind) && cause != null && HEALTH_CAUSES.containsKey(cause)) return HEALTH_CAUSES.get(cause);
+    return kindZh(kind);
   }
 
   static String kindZh(String kind) {
