@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkOrder, checkReservedAdds, compareVersion, main, MAX_DIGITS, MIGRATION_DIR, RESERVED_FILE, versionOf } from './check-migration-order.mjs';
+import { checkOrder, checkReservedAdds, stripHtmlComments, compareVersion, main, MAX_DIGITS, MIGRATION_DIR, RESERVED_FILE, versionOf } from './check-migration-order.mjs';
 
 const BASE = ['V1__init.sql', 'V2__a.sql', 'V3__b.sql'];
 /** 本 PR 在 BASE 上新加 files → 问题列表 */
@@ -191,6 +191,25 @@ test('绕过：预留号原因空着、号写错、不在行首、写成小写 v
   for (const body of ['预留迁移号 V90：', '预留迁移号 V90：   ', '预留迁移号 V9：原因', '说明：预留迁移号 V90：原因', '预留迁移号 v90：原因', '预留迁移号 V90 原因']) {
     assert.equal(checkReservedAdds({ baseRes, nowRes, body }).length, 1, body);
   }
+});
+
+test('绕过：写在 HTML 注释里的"预留迁移号"行不算（页面上看不到，#248 审查 🟡4）；注释外的照常算', () => {
+  const nowRes = { 90: 'x' };
+  for (const body of [
+    '<!-- 预留迁移号 V90：外包 B9-1 -->',
+    '<!--\n预留迁移号 V90：外包 B9-1\n-->',
+    '说明 <!-- 没收尾\n预留迁移号 V90：外包 B9-1',
+    '<!-- a --> 正文 <!--\n- 预留迁移号 V90：外包 B9-1\n-->',
+  ]) assert.equal(checkReservedAdds({ baseRes: {}, nowRes, body }).length, 1, body);
+  assert.deepEqual(checkReservedAdds({ baseRes: {}, nowRes, body: '<!-- 模板说明 -->\n预留迁移号 V90：外包 B9-1' }), []);
+  assert.deepEqual(checkReservedAdds({ baseRes: {}, nowRes, body: '<!--\nx\n-->\n- 预留迁移号 V90：外包 B9-1' }), []);
+  assert.equal(stripHtmlComments('a<!--b-->c<!--d-->e'), 'ace');
+  assert.equal(stripHtmlComments('a<!--b'), 'a');
+  assert.equal(stripHtmlComments('a-->b'), 'a-->b');
+  // <!--> 、<!---> 本身就是完整的空注释（HTML 规定），后面的字页面上看得到
+  assert.equal(stripHtmlComments('a<!-->b'), 'ab');
+  assert.equal(stripHtmlComments('a<!--->b'), 'ab');
+  assert.equal(stripHtmlComments('a<!---->b'), 'ab');
 });
 
 test('命令行：预留表加号读工作区那份和目标分支比，正文从参数（CI 里是环境变量 PR_BODY）来', () => {

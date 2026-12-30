@@ -17,7 +17,8 @@
 //        缺号报出来——空出来的号以后谁也插不进去（会 ≤ 最大号），而且多半是改名时漏改了一个。
 //   预留号本身（我方不许用预留号、不许大于还没合进来的预留号）由 check-migrations.mjs 的 checkReserved 管，这里不重复。
 //   ⑤ 新加的号超过 6 位（V99999999999）直接报号不对（#236 审查 🟡1）；
-//   ⑥ 预留表（db/migration-reserved.json）比目标分支多出来的号，PR 正文要逐个写"预留迁移号 V<号>：<原因>"（#236 审查 🟡3，正文经环境变量 PR_BODY 传）。
+//   ⑥ 预留表（db/migration-reserved.json）比目标分支多出来的号，PR 正文要逐个写"预留迁移号 V<号>：<原因>"（#236 审查 🟡3，正文经环境变量 PR_BODY 传）；
+//      写在 HTML 注释 <!-- --> 里的不算（页面上看不到，#248 审查 🟡4）。
 //
 // 要不要再查"别的打开的 PR 是不是占了同一个号"：不做，原因：
 //   - 结果取决于跑检查那一刻别的 PR 的样子（别人后开、改名、关掉都会让已经绿了的变红或反过来），同一个提交跑两次结论可能不同，
@@ -206,6 +207,24 @@ function nowReserved(root) {
 }
 
 /**
+ * 去掉 HTML 注释 <!-- … -->（#248 审查 🟡4：注释里的行在 PR 页面上看不到，审查的人没法把关，不能算写明原因）。
+ * 没有收尾的 <!-- 按 GitHub 的显示，后面整段都看不到，一起去掉。
+ */
+export function stripHtmlComments(text) {
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const a = text.indexOf('<!--', i);
+    if (a < 0) return out + text.slice(i);
+    out += text.slice(i, a);
+    // 从 <!-- 的第 3 个字符起找：HTML 规定 <!--> 和 <!---> 本身就是完整的空注释，后面的字照常显示
+    const b = text.indexOf('-->', a + 2);
+    if (b < 0) return out;
+    i = b + 3;
+  }
+}
+
+/**
  * 预留表加号要在 PR 正文写原因（#236 审查 🟡3）：本次的预留表比目标分支上多出来的每个号，正文里要有一行
  * "预留迁移号 V<号>：<原因>"（行首可带"- "，冒号中英文都行，原因不能空）。返回问题列表。
  * 正文谁都能改，脚本只保证"加的号和写明的一一对应"，原因站不站得住由审查看（同 check-shrink-only 的"名单调高"一节）。
@@ -215,7 +234,7 @@ export function checkReservedAdds({ baseRes, nowRes, body }) {
   const added = Object.keys(nowRes).filter((k) => baseRes[k] === undefined).sort((a, b) => Number(a) - Number(b));
   if (!added.length) return [];
   const why = new Map();
-  for (const raw of String(body ?? '').split('\n')) {
+  for (const raw of stripHtmlComments(String(body ?? '')).split('\n')) {
     let line = raw.trim();
     if (line.startsWith('- ')) line = line.slice(2).trim();
     const head = '预留迁移号 V';

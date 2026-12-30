@@ -59,7 +59,9 @@ releases() { sudo cat "$HOME_DIR/.releases" 2>/dev/null | wc -l; }
 releases_at_least() { [ "$(releases)" -ge "$1" ]; }
 rev_is() { [ "$(running_rev)" = "$1" ]; }
 
-step "准备：拆掉前面 e2e 起的整套（只按 compose 项目名 crm 认；不用 docker compose：它要先解析 e2e 的必填变量）"
+# #248 起主流程在单独的 prod-mainflow job 里跑，前面没有 e2e 的整套，这三行正常什么都不删；留着兜底（这台机器上万一有 compose 项目名 crm 的残留，
+# 生产编排起不来）。只按项目名 crm 认；不用 docker compose：它要先解析必填变量（#248 审查 🟡5：原来写的"拆掉前面 e2e 起的整套"已过时）
+step "准备：清掉 compose 项目名 crm 的残留（单独的 job 里正常没有）"
 docker ps -aq --filter label=com.docker.compose.project=crm | xargs -r docker rm -f -v >/dev/null
 docker volume ls -q --filter label=com.docker.compose.project=crm | xargs -r docker volume rm >/dev/null
 docker network ls -q --filter label=com.docker.compose.project=crm | xargs -r docker network rm >/dev/null
