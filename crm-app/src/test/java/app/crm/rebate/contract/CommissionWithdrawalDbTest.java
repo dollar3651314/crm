@@ -226,7 +226,7 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     tx(() -> center.reject(f1, approvalOf(r), "核对中"));
     assertThat(status(r)).isEqualTo("REJECTED");
     assertThat(commission()).containsExactly(new BigDecimal("12.00"), new BigDecimal("0.00"), new BigDecimal("0.00"));
-    assertThat(notices("E-29")).last().asString().contains("核对中");
+    assertThat(notices("E-29")).last().asString().contains("核对中").contains("已驳回").doesNotContain("未通过");
     String email = jdbc.queryForObject("SELECT email FROM customer WHERE id = ?", String.class, w.cCust);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND body LIKE '%核对中%'", email)).isEqualTo(1);
   }

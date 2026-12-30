@@ -151,7 +151,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     try {
       FixedWindowLimiter.Result hit = limiter.hit("wdr:submit:" + customerId, s.ratePerMinute(), Duration.ofMinutes(1));
       if (!hit.allowed()) {
-        throw new BizException(429, "WITHDRAW_RATE_LIMITED", "操作太频繁，请 1 分钟后再试");
+        // #263 审查 🟡2（Amos 12-30 定：被业务规则拒的照旧算次数，但提示要讲清楚）
+        throw new BizException(429, "WITHDRAW_RATE_LIMITED", "提交太频繁：每分钟最多提交 " + s.ratePerMinute() + " 次出金（被拒的提交也算），请 1 分钟后再试",
+            Map.of("limit", s.ratePerMinute(), "retryAfter", Math.max(1, hit.retryAfterSeconds())));
       }
     } catch (FixedWindowLimiter.Unavailable e) {
       try {
@@ -1117,8 +1119,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private void notifyRejected(long customerId, BigDecimal amount, String reason) {
     try {
       String why = reason == null ? "请联系客服" : reason;
-      customers.addNotice(customerId, "E-14", "出金未通过", "Withdrawal rejected",
-          "你的出金申请未通过：" + why + "。冻结金额已退回钱包。",
+      // #265 审查 🟡5（主会话定）：驳回统一说"已驳回"，和门户出金记录、资金记录同一套
+      customers.addNotice(customerId, "E-14", "出金已驳回", "Withdrawal rejected",
+          "你的出金申请已驳回：" + why + "。冻结金额已退回钱包。",
           "Your withdrawal was rejected: " + (reason == null ? "please contact support" : reason) + ". The frozen amount has been returned to your wallet.");
       Customers.Customer c = customers.get(customerId);
       mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()

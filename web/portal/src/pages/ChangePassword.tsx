@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { ApiError, api, cooldownSeconds, errorText } from '../api';
+import { ApiError, api, cooldownSeconds, errorText, waitMinutes } from '../api';
 import { CODE_EXPIRE_MINUTES, CODE_INPUT_MAX, PASSWORD_MAX, PASSWORD_MIN, RESEND_SECONDS } from '../config/limits';
 import { passwordOk } from '../lib/validate';
 import { Wrap } from './common';
@@ -86,7 +86,7 @@ export function ChangePassword({ email, onDone }: { email: string; onDone: () =>
             <div className="code-row">
               <Input inputMode="numeric" value={code} maxLength={CODE_INPUT_MAX} onChange={(e) => setCode(e.target.value)} aria-label={t('reg.code')} disabled={!sent} />
               <Button onClick={send} disabled={left > 0} loading={busy && !sent} data-testid="pwd-send">
-                {left > 0 ? t('reg.resendIn', { s: left }) : sent ? t('reg.resend') : t('reg.sendCode')}
+                {left > 0 ? (waitMinutes(left) ? t('reg.resendInMin', { m: waitMinutes(left) }) : t('reg.resendIn', { s: left })) : sent ? t('reg.resend') : t('reg.sendCode')}
               </Button>
             </div>
           </Form.Item>
