@@ -181,6 +181,10 @@ jobs:
         run: node scripts/check-mainflow-locks.mjs
       - name: 页头、二级菜单只能经公共组件（h1 在 PageHead 里、antd Tabs 带 subNavTabBar、Segmented / tablist 包 SubNav；滚动时贴顶，同类第 2 次，C165 ③）
         run: node scripts/check-page-head.mjs
+      - name: 提交中的按钮要置灰（antd Button 写了 loading={X}，disabled 里要有同一个 X；门户划转慢网不置灰，#247 同类第 2 次，C165 ③）
+        run: node scripts/check-button-busy.mjs
+      - name: 资金单系统说明都有英文（crm-app 写进 fund_tx.reason 的中文说明要在 web/sysText.json 有规则；英文模式残留中文同类第 2 次，C165 ③）
+        run: node scripts/check-sys-text.mjs
       - name: 金额单位全站只写 USDT（前端字面量、JSX 文字、i18n 不许单独写 USD；后端由 arch/CurrencyUnitTest 管；USD / USDT 混用第 2 次，C165 ③）
         run: node scripts/check-usdt.mjs
       - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和所在分支比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
@@ -1033,6 +1037,7 @@ jobs:
             # app.crm.deploy-tool.sha256：同一个提交里 deploy/crm 的校验值，服务器上 crm update 拿它比对本机工具，旧了就提示更新（B8-2 追加）
             docker build \
               --label org.opencontainers.image.revision="$SHA" \
+              --build-arg REVISION="$SHA" \
               --label app.crm.deploy-tool.sha256="$(sha256sum deploy/crm | cut -d' ' -f1)" \
               --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               -t "$reg/${pair#*:}:$SHA" "${pair%%:*}"
@@ -1120,6 +1125,7 @@ jobs:
           for pair in mt-gateway:crm-mt-gateway crm-app:crm-app web:crm-web; do
             docker build \
               --label org.opencontainers.image.revision="$SHA" \
+              --build-arg REVISION="$SHA" \
               --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               -t "$reg/${pair#*:}:prod-$SHA" "${pair%%:*}"
           done

@@ -211,14 +211,14 @@ export function WithdrawPage() {
               <Space.Compact style={{ width: '100%' }}>
                 <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder={t('wd.codePlaceholder')}
                   data-testid="wd-code" autoComplete="one-time-code" inputMode="numeric" />
-                <Button onClick={() => void sendCode()} loading={sending} disabled={seconds > 0} data-testid="wd-send-code">
+                <Button onClick={() => void sendCode()} loading={sending} disabled={sending || seconds > 0} data-testid="wd-send-code">
                   {seconds > 0 ? (waitMinutes(seconds) ? t('wd.resendInMin', { m: waitMinutes(seconds) }) : t('wd.resendIn', { seconds })) : t('wd.sendCode')}
                 </Button>
               </Space.Compact>
             </Form.Item>
           </Form>
           <Space>
-            <Button type="primary" loading={busy} onClick={() => void submit()} data-testid="wd-submit">{t('wd.submit')}</Button>
+            <Button type="primary" loading={busy} disabled={busy} onClick={() => void submit()} data-testid="wd-submit">{t('wd.submit')}</Button>
             <Typography.Text type="secondary">{t('wd.requestHint')}</Typography.Text>
           </Space>
           {notice && <Alert type={notice.kind === 'ok' ? 'success' : notice.kind === 'warn' ? 'warning' : 'error'}

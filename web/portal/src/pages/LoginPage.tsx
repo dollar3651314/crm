@@ -58,7 +58,7 @@ export function LoginPage() {
         </Form.Item>
         {error && <Alert type="error" showIcon message={error} data-testid="login-error" />}
         <div className="sticky-actions">
-          <Button type="primary" htmlType="submit" block loading={busy} disabled={!email.trim() || !password}>
+          <Button type="primary" htmlType="submit" block loading={busy} disabled={busy || (!email.trim() || !password)}>
             {t('login.submit')}
           </Button>
           <div className="auth-links">

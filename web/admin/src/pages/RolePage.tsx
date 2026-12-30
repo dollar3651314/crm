@@ -9,6 +9,7 @@ import { useNarrow } from '../hooks';
 import { Kpis, StaffTabs } from '../components/ListBits';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { PageHead } from '../components/PageHead';
+import { roleLabel } from '../config/roleName';
 
 /** 角色列表的一行（GET /api/admin/roles） */
 export interface RoleRow {
@@ -102,7 +103,7 @@ export function RoleListPage() {
             render: (v: string, r) => (
               <>
                 <Link to={`/staff/roles/${r.id}`}>
-                  <b>{v}</b>
+                  <b>{roleLabel(r.code, v)}</b>
                 </Link>
                 {r.builtin && <span className="hint-inline"> {t('role.preset')}</span>}
               </>
@@ -348,7 +349,7 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
                 )}
                 <Space>
                   <Link to="/staff/roles">{t('staff.cancel')}</Link>
-                  <Button type="primary" loading={busy} onClick={() => void save()}>
+                  <Button type="primary" loading={busy} disabled={busy} onClick={() => void save()}>
                     {t('staff.save')}
                   </Button>
                 </Space>

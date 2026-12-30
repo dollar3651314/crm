@@ -167,23 +167,32 @@ export function KycRejectModal({
   const { t, i18n } = useTranslation();
   const items = kycItemsFor(docType);
   const [picks, setPicks] = useState<Record<string, Pick>>({});
-  const [errors, setErrors] = useState<string[]>([]);
+  // 校验错误按当前勾选实时算（crm-regression-fix-b#1 第 9 项：以前点"驳回"时算一次存起来，勾上以后"至少勾一项"还挂着）；
+  // tried = 点过一次"驳回"才显示（打开弹窗时不先报错）；服务器回的错误单独存，改了勾选就清掉
+  const [tried, setTried] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (open) {
       setPicks({});
-      setErrors([]);
+      setTried(false);
+      setServerError(null);
     }
   }, [open]);
-  const set = (code: string, p: Partial<Pick>) => setPicks((x) => ({ ...x, [code]: { ...{ checked: false, text: '' }, ...x[code], ...p } }));
+  const chosen = items.filter((i) => picks[i.code]?.checked);
+  const invalid: string[] = [];
+  if (chosen.length === 0) invalid.push(t('kyc.rej.pickOne'));
+  if (chosen.some((i) => !picks[i.code].reason)) invalid.push(t('kyc.rej.pickReason'));
+  if (chosen.some((i) => picks[i.code].reason === KYC_REASON_OTHER && !picks[i.code].text.trim())) invalid.push(t('kyc.rej.otherText'));
+  const errors = [...(tried ? invalid : []), ...(serverError ? [serverError] : [])];
+  const set = (code: string, p: Partial<Pick>) => {
+    setServerError(null);
+    setPicks((x) => ({ ...x, [code]: { ...{ checked: false, text: '' }, ...x[code], ...p } }));
+  };
   const submit = async () => {
-    const chosen = items.filter((i) => picks[i.code]?.checked);
-    const errs: string[] = [];
-    if (chosen.length === 0) errs.push(t('kyc.rej.pickOne'));
-    if (chosen.some((i) => !picks[i.code].reason)) errs.push(t('kyc.rej.pickReason'));
-    if (chosen.some((i) => picks[i.code].reason === KYC_REASON_OTHER && !picks[i.code].text.trim())) errs.push(t('kyc.rej.otherText'));
-    setErrors(errs);
-    if (errs.length > 0) return;
+    setTried(true);
+    setServerError(null);
+    if (invalid.length > 0) return;
     setBusy(true);
     try {
       await api(`/api/admin/kyc/approvals/${approvalId}/reject`, {
@@ -191,7 +200,7 @@ export function KycRejectModal({
       });
       onDone();
     } catch (e) {
-      setErrors([kycError(t, e)]);
+      setServerError(kycError(t, e));
       // 领取过期、别人改过：页面同时刷新成最新状态（写了一半的不保留）
       if (e instanceof ApiError && e.status === 409) onStale();
     } finally {
@@ -205,7 +214,7 @@ export function KycRejectModal({
       onCancel={onClose}
       onOk={() => void submit()}
       okText={t('kyc.rej.ok')}
-      okButtonProps={{ danger: true, loading: busy }}
+      okButtonProps={{ danger: true, loading: busy, disabled: busy }}
       cancelText={t('staff.cancel')}
       width={640}
       destroyOnHidden

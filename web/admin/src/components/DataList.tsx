@@ -474,7 +474,7 @@ function BatchBar<T>({ actions, rows, onDone }: { actions: BatchAction<T>[]; row
           ))}
         </div>
       )}
-      <Modal open={!!act} title={act?.label} okText={t('dl.batchOk')} cancelText={t('notices.cancel')} okButtonProps={{ danger: act?.danger, loading: busy }}
+      <Modal open={!!act} title={act?.label} okText={t('dl.batchOk')} cancelText={t('notices.cancel')} okButtonProps={{ danger: act?.danger, loading: busy, disabled: busy }}
         onCancel={() => setAct(null)} onOk={() => void run()} destroyOnHidden>
         {cur?.form}
         <p data-testid="batch-confirm">{t('dl.batchConfirm', { n: rows.length, action: act?.label ?? '' })}</p>

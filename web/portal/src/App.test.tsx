@@ -47,9 +47,27 @@ test('中英切换：点按钮切英文、再切回中文，选择记在浏览�
   await userEvent.click(screen.getByRole('button', { name: '切换到英文' }));
   expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   expect(localStorage.getItem('crm-portal-lang')).toBe('en');
+  // crm-regression-fix-b#1：英文模式顶栏、浏览器标签、<html lang> 都换成英文，顶栏不留中文
+  expect(screen.getByRole('banner')).toHaveTextContent(names.portalBrandEn);
+  expect(screen.getByRole('banner').querySelector('.brand')?.textContent).not.toMatch(/[\u4e00-\u9fff]/); // 右边"中文"按钮是给切回去用的
+  expect(document.title).toBe(names.portalBrandEn);
+  expect(document.documentElement.lang).toBe('en');
   await userEvent.click(screen.getByRole('button', { name: 'Switch to Chinese' }));
   expect(await screen.findByRole('heading', { name: '登录' })).toBeInTheDocument();
   expect(localStorage.getItem('crm-portal-lang')).toBe('zh-CN');
+  expect(document.title).toBe(names.portalBrand);
+  expect(document.documentElement.lang).toBe('zh-CN');
+});
+
+test('crm-regression-fix-b#1：英文翻译的值里没有中文（只许"切换到中文"按钮上的"中文"二字）', async () => {
+  const en = (await import('./i18n/en.json')).default;
+  const flat = (o: object, p = ''): Array<[string, string]> =>
+    Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? flat(v as object, `${p}${k}.`) : [[`${p}${k}`, String(v)] as [string, string]]));
+  const ALLOW: Record<string, string> = { 'shell.switchTo': '切到中文时按钮上要用中文写"中文"，给看不懂英文的人找回去' };
+  expect(Object.values(ALLOW).every((why) => why.length >= 10)).toBe(true);
+  const bad = flat(en).filter(([k, v]) => /[\u4e00-\u9fff]/.test(v) && !(k in ALLOW));
+  expect(bad).toEqual([]);
+  for (const k of Object.keys(ALLOW)) expect(/[\u4e00-\u9fff]/.test(flat(en).find(([x]) => x === k)?.[1] ?? '')).toBe(true);
 });
 
 test('中英两份翻译的键一样（漏翻会拦）', async () => {

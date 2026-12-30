@@ -175,7 +175,7 @@ export function RiskPage() {
           onClear={() => { setSpan({}); setStatus('ACTIVE'); }} timed /> }} />
       <div className="dl-foot">
         <span>{t('risk.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('risk.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('risk.more')}</Button>}
       </div>
 
       <ReasonModal

@@ -231,7 +231,7 @@ function AlertRecipients() {
                         <Bidi text={m.email} />
                         <StatusTag s={m.testStatus} />
                         {m.testStatus === 'FAILED' && (
-                          <Button size="small" loading={busy === `retry-${m.id}`} onClick={() => void retry(c, m)}>
+                          <Button size="small" loading={busy === `retry-${m.id}`} disabled={busy === `retry-${m.id}`} onClick={() => void retry(c, m)}>
                             {t('alert.retry')}
                           </Button>
                         )}
@@ -258,7 +258,7 @@ function AlertRecipients() {
                     }}
                     onPressEnter={() => void add(c)}
                   />
-                  <Button loading={busy === `add-${c.key}`} onClick={() => void add(c)}>
+                  <Button loading={busy === `add-${c.key}`} disabled={busy === `add-${c.key}`} onClick={() => void add(c)}>
                     {t('alert.add')}
                   </Button>
                 </div>

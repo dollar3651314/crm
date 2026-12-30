@@ -253,6 +253,17 @@ class MtTradeGapsDbTest {
     GW.positions.set(3);
     assertThat(live.of(8_100_001L).positions()).as("10 秒内用缓存").isEqualTo(1);
     assertThat(GW.params("position/get_total")).hasSize(1);
+    // crm-regression-fix-b#1 第 6 项：余额同一次取；划转后 forget(登录号) 下次马上重取
+    assertThat(l.balance()).as("MT5 没回 Balance").isNull();
+    GW.balance.set("601");
+    live.forget(8_100_001L);
+    MtLiveService.Live again = live.of(8_100_001L);
+    assertThat(again.balance()).isEqualByComparingTo("601.00");
+    assertThat(again.positions()).as("forget 后重取").isEqualTo(3);
+    assertThat(GW.params("position/get_total")).hasSize(2);
+    live.forget(8_100_002L); // 没缓存的登录号：什么都不做
+    assertThat(live.of(8_100_001L).positions()).as("别的登录号的 forget 不影响").isEqualTo(3);
+    assertThat(GW.params("position/get_total")).hasSize(2);
     live.forget();
     GW.connected.set(false);
     gateway.forgetStatus();

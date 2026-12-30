@@ -183,6 +183,28 @@ test('AC-02-55 驳回框：只列这种证件有的项；一次列全"至少勾�
   expect(await screen.findByTestId('done')).toHaveTextContent('已驳回');
 });
 
+test('crm-regression-fix-b#1 第 9 项：驳回框的校验提示跟着勾选实时变——勾上一项"至少勾一项"马上消失，填齐了整条提示消失；打开时不先报错；重开清空', async () => {
+  loggedIn(routes({ '/api/admin/kyc/approvals/9/reject': () => json({ ok: true }) }), K1);
+  renderAt('/approvals/9');
+  const user = setupUser();
+  await screen.findByTestId('kyc-block', {}, LONG);
+  await user.click(screen.getByRole('button', { name: /驳\s?回/ }));
+  const items = await screen.findByTestId('reject-items');
+  expect(screen.queryByTestId('reject-error')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '确认驳回' }));
+  expect(await screen.findByTestId('reject-error')).toHaveTextContent('至少勾一项');
+  await user.click(within(items).getByRole('checkbox', { name: '自拍' }));
+  // 不再点"确认驳回"：至少勾一项已经满足，提示换成还差的那条
+  expect(screen.getByTestId('reject-error')).not.toHaveTextContent('至少勾一项');
+  expect(screen.getByTestId('reject-error')).toHaveTextContent('每项都要选原因');
+  await user.click(screen.getByRole('combobox', { name: '自拍的原因' }));
+  await user.click(await screen.findByTitle('看不清'));
+  await waitFor(() => expect(screen.queryByTestId('reject-error')).toBeNull());
+  // 取消勾选：又回到"至少勾一项"
+  await user.click(within(items).getByRole('checkbox', { name: '自拍' }));
+  expect(screen.getByTestId('reject-error')).toHaveTextContent('至少勾一项');
+});
+
 test('驳回 409 CLAIM_EXPIRED：提示已被释放、页面刷新；再驳回就锁时提示', async () => {
   let n = 0;
   loggedIn(

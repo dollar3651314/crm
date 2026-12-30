@@ -152,7 +152,8 @@ public class CustomerProfileService {
       // 🟢4：客户号精确；姓名只做前缀（邮箱只在有 KH-02 时另走专用查询，不在列表模糊搜）
       String key = q.strip();
       where.append(" AND (c.customer_no = ? OR c.name LIKE ?)");
-      args.add(key);
+      // 客户号先规范化（小写、全角、分段空格、O/I/L 都认，crm-regression-fix-b#1 第 5 项）；认不出就按原样比（旧号、半截号查不到也不报错）
+      args.add(app.crm.customer.api.CustomerNo.normalize(key).orElse(key));
       args.add(key + "%");
     }
     if (status != null && !status.isBlank()) {

@@ -119,10 +119,14 @@ export function chartMax(days: DashDay[]): number {
 /**
  * 近 7 天入金 / 出金折线图（原型 homeDash 的 chart-card，手写 SVG）：图形随卡片拉伸，刻度、日期、圆点用 HTML 叠在上面不变形；
  * 每天一个透明的悬停区，title 写当天入金、出金、净入金。手机宽度日期隔一个显示一个（.alt 藏起来，7 天时留 4 个，不挤在一起）。
+ * 手机上没有悬停、SVG 的 title 也不弹（crm-regression-fix-b#1 第 7 项）：点按某天选中它，图下方的提示条（aria-live）写当天的数字，再点一次取消。
  */
 function DashChart({ days }: { days: DashDay[] }) {
   const { t } = useTranslation();
+  const [pick, setPick] = useState<string | null>(null);
   if (days.length < 2) return null;
+  const tip = (d: DashDay) => t('home.chartTip', { day: d.serverDay, d: money(d.deposit), w: money(d.withdrawal), n: money(d.netDeposit) });
+  const picked = days.find((d) => d.serverDay === pick);
   const mx = chartMax(days);
   const n1 = days.length - 1;
   const X = (i: number) => (100 * i) / n1;
@@ -160,8 +164,9 @@ function DashChart({ days }: { days: DashDay[] }) {
               const x0 = Math.max(0, X(i) - 50 / n1);
               const x1 = Math.min(100, X(i) + 50 / n1);
               return (
-                <rect className="hit" key={`h${d.serverDay}`} x={x0.toFixed(2)} y="0" width={(x1 - x0).toFixed(2)} height="100" data-testid="dash-day">
-                  <title>{t('home.chartTip', { day: d.serverDay, d: money(d.deposit), w: money(d.withdrawal), n: money(d.netDeposit) })}</title>
+                <rect className={`hit${pick === d.serverDay ? ' on' : ''}`} key={`h${d.serverDay}`} x={x0.toFixed(2)} y="0" width={(x1 - x0).toFixed(2)} height="100"
+                  data-testid="dash-day" onClick={() => setPick((p) => (p === d.serverDay ? null : d.serverDay))}>
+                  <title>{tip(d)}</title>
                 </rect>
               );
             })}
@@ -175,6 +180,7 @@ function DashChart({ days }: { days: DashDay[] }) {
           ))}
         </div>
       </div>
+      <div className="chart-tip subtle" aria-live="polite" data-testid="dash-tip">{picked ? tip(picked) : t('home.chartTapHint')}</div>
     </div>
   );
 }
