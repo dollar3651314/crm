@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { App as AntApp, Button, Descriptions, Radio, Typography } from 'antd';
 import { CopyOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { api } from '../api';
+import { api, beginSignOut } from '../api';
 import { setLanguage } from '../i18n';
 import { displayCustomerNo } from '../lib/customerNo';
 import { countryName } from '../lib/countries';
@@ -45,6 +45,8 @@ export function MePage() {
   }
   async function logout() {
     setLeaving(true);
+    // 先于退出请求：之前发出、退出后才回 401 的请求（换页时的未读数、KYC 状态）不再把"已退出"盖成"登录已过期"（crm-portal-logout-race#1）
+    beginSignOut();
     // 退出失败也清本地状态、回登录页（方案 3.6）
     await api('/api/portal/auth/logout', {}).catch(() => {});
     signedOut('logout');

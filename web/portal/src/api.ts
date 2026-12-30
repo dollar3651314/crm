@@ -12,6 +12,21 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+  /** 这个请求发出之后客户点了退出（见 beginSignOut）：它回的 401 是退出造成的，不是会话过期 */
+  afterSignOut = false;
+}
+
+/**
+ * 会话代数（crm-portal-logout-race#1）：点退出时先 +1。退出前发出、退出后才回来的请求（换页时的未读数、KYC 状态……）
+ * 会因为会话已删回 401——这不是"会话过期"，不发 UNAUTHORIZED_EVENT，免得把"已退出"盖成"登录已过期"。
+ */
+let sessionGen = 0;
+export function beginSignOut(): void {
+  sessionGen += 1;
+}
+/** 当前会话代数：不经 api() 发的请求（证件上传用 XHR）发出时记下，回 401 时比一比 */
+export function sessionGeneration(): number {
+  return sessionGen;
 }
 
 /** 已登录页面里接口回 401（会话过期、被踢）时发这个事件；外壳据此带着原页去登录页（方案 3 通用规则） */
@@ -19,6 +34,7 @@ export const UNAUTHORIZED_EVENT = 'crm-portal:unauthorized';
 
 /** 调门户接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌 */
 export async function api<T>(path: string, body?: unknown, init?: RequestInit): Promise<T> {
+  const gen = sessionGen;
   const res = await fetch(path, {
     ...init,
     method: body === undefined ? 'GET' : 'POST',
@@ -42,7 +58,8 @@ export async function api<T>(path: string, body?: unknown, init?: RequestInit): 
       typeof traceId === 'string' ? traceId : null,
     );
     // 登录、注册、找回这些接口本身回 401 是"密码不对"，不是会话过期；/me 由守卫自己判断
-    if (res.status === 401 && !path.startsWith('/api/portal/auth/')) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+    err.afterSignOut = gen !== sessionGen;
+    if (res.status === 401 && !err.afterSignOut && !path.startsWith('/api/portal/auth/')) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
     throw err;
   }
   return data as T;

@@ -161,6 +161,7 @@
   "login": {
     "title": "Sign in",
     "expired": "Your session has expired. Please sign in again.",
+    "loggedOut": "You have signed out.",
     "email": "Email",
     "password": "Password",
     "submit": "Sign in",
@@ -497,6 +498,7 @@
     "done": "The transfer is complete.",
     "processing": "The transfer is being processed. Check the record below later.",
     "failed": "The transfer did not go through. See the record below.",
+    "checking": "Being checked: the amount is still frozen and our finance team will handle it.",
     "history": "Recent transfers",
     "empty": "No transfers yet.",
     "login": "Account {{login}}",

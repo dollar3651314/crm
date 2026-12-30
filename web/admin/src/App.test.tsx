@@ -1,12 +1,12 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from './Providers';
 import { App } from './App';
 import i18n from './i18n';
 import names from '../../names.json';
 import { ICON_OF, MENU, MENU_ITEMS } from './config/menu';
-import { FULL, ME, json, loggedIn, stubApi } from './testsupport/api';
+import { FULL, ME, apiError, json, loggedIn, stubApi } from './testsupport/api';
 
 function renderAt(path: string) {
   return render(
@@ -174,4 +174,55 @@ test('顶栏右边显示登录的员工名和"退出"；测试管理员带标记
   loggedIn({ '/api/admin/me': () => json({ staffId: 0, name: '测试管理员', superAdmin: false, testAdmin: true }) });
   renderAt('/home');
   expect(await screen.findAllByText('测试管理员')).toHaveLength(2);
+});
+
+function Where() {
+  const loc = useLocation();
+  return <output data-testid="where">{loc.pathname + loc.search}</output>;
+}
+
+/**
+ * crm-portal-logout-race#1（后台同样的写法一起查）：退出前换页发出的 /api/admin/me 在服务器删掉会话之后才处理、回 401。
+ * 401 比退出的回应先到，也不能被当成"会话过期"带着原页和原因去登录页：退出就是回 /login。
+ */
+test('退出竞态：退出前发出的 /me 之后回 401（比退出的回应先到），仍回 /login，不带原页和原因', async () => {
+  let releaseMe!: () => void;
+  let releaseLogout!: () => void;
+  const meHeld = new Promise<void>((r) => (releaseMe = r));
+  const logoutHeld = new Promise<void>((r) => (releaseLogout = r));
+  let holdMe = false;
+  let signedIn = true;
+  stubApi({
+    '/api/admin/me': async () => {
+      if (holdMe) {
+        holdMe = false;
+        await meHeld; // 退出前发出、服务器删会话之后才处理
+      }
+      return signedIn ? json(FULL) : apiError(401, 'SESSION_REVOKED');
+    },
+    '/api/ping': () => json({ status: 'ok', serverOffsetHours: 2 }),
+    '/api/admin/auth/logout': async () => {
+      signedIn = false; // 服务器先删会话……
+      await logoutHeld; // ……回应晚点到
+      return json({});
+    },
+  });
+  render(
+    <MemoryRouter initialEntries={['/home']}>
+      <Providers>
+        <App />
+        <Where />
+      </Providers>
+    </MemoryRouter>,
+  );
+  const banner = await screen.findByRole('banner');
+  holdMe = true;
+  await userEvent.click(within(screen.getByRole('navigation', { name: '主菜单' })).getByRole('link', { name: '资金管理' }));
+  await userEvent.click(within(banner).getByRole('button', { name: /退出/ }));
+  await act(async () => releaseMe());
+  await act(async () => releaseLogout());
+  await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/login'));
+  // 登录页不能留着"登录已失效"的提示（中途去过 /login?back=…&reason=… 时登录页按那次的原因显示，换网址也不会清）
+  expect(await screen.findByLabelText('密码')).toBeInTheDocument();
+  expect(screen.queryByText(/登录已失效/)).toBeNull();
 });

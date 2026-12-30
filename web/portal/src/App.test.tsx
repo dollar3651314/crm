@@ -187,6 +187,61 @@ test('我的：切深色主题写进浏览器并设 data-theme；退出接口失
   await waitFor(() => expect(where()).toBe('/login'));
 });
 
+/**
+ * crm-portal-logout-race#1：退出前发出的请求（换页时的未读数）在服务器删掉会话之后才处理、回 401。
+ * 401 比退出的回应先到（CI e2e portal-auth 红的那种顺序）或后到，都不能把"已退出"盖成"登录已过期"。
+ */
+for (const order of ['401 先到', '退出先到'] as const) {
+  test(`退出竞态（${order}）：退出前发出的请求之后回 401，仍回 /login 并提示"已退出"，不提示"登录已过期"`, async () => {
+    let releaseUnread!: () => void;
+    let releaseLogout!: () => void;
+    const unreadHeld = new Promise<void>((r) => (releaseUnread = r));
+    const logoutHeld = new Promise<void>((r) => (releaseLogout = r));
+    let holdUnread = false;
+    let signedIn = true;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input).split('?')[0];
+        const method = init?.method ?? 'GET';
+        if (method === 'POST' && path === '/api/portal/auth/logout') {
+          signedIn = false; // 服务器先删会话……
+          await logoutHeld; // ……回应晚点到
+          return json(200, {});
+        }
+        if (path === '/api/portal/notices/unread' && holdUnread) {
+          await unreadHeld; // 退出前发出、服务器删会话之后才处理
+          return signedIn ? json(200, { unread: 0 }) : json(401, { code: 'NOT_SIGNED_IN' });
+        }
+        if (!signedIn) return json(401, { code: 'NOT_SIGNED_IN' });
+        if (path === '/api/portal/auth/me') return json(200, ME);
+        if (path === '/api/portal/kyc') return json(200, { status: 'NONE', canEdit: true });
+        if (path === '/api/portal/notices/unread') return json(200, { unread: 0 });
+        return json(404, { code: 'NOT_MOCKED' });
+      }),
+    );
+    renderAt('/');
+    await screen.findByTestId('kyc-state');
+    holdUnread = true;
+    await userEvent.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('link', { name: '我的' }));
+    await waitFor(() => expect(where()).toBe('/me'));
+    await userEvent.click(await screen.findByTestId('logout'));
+    if (order === '401 先到') {
+      await act(async () => releaseUnread());
+      await act(async () => releaseLogout());
+    } else {
+      await act(async () => releaseLogout());
+      await waitFor(() => expect(where()).toBe('/login'));
+      await act(async () => releaseUnread());
+    }
+    await waitFor(() => expect(where()).toBe('/login'));
+    expect(await screen.findByTestId('logged-out')).toHaveTextContent('已退出登录');
+    expect(screen.queryByTestId('expired')).toBeNull();
+    expect(where()).toBe('/login');
+  });
+}
+
 test('会话过期：已登录页面里接口回 401，带着原页去登录页并提示"登录已过期"', async () => {
   let expired = false;
   mockApi({

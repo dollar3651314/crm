@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 后台：划转记录、详情、财务标完成 / 标失败（ZJ-01 / ZJ-04，★ 人工处理）。
+ * 后台：划转记录、详情、财务标完成 / 标失败（ZJ-01 / ZJ-04，★ 人工处理；互转子单分到 {@link AccountTransferService}，crm-transfer-child-manual#1）。
  * <p>B6-12：列表、详情是资金管理页（L2）的全局流水，守 ZJ-01"看资金流水"；原来守 KH-17"看客户的划转、互转记录"（客户详情里的一块），
  * 客服、销售有 KH-17 没有 ZJ-01，直接输网址就能看全部（客服范围全部）或名下客户的流水（#124 审查实测）。数据范围照旧。
  */
@@ -23,9 +23,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/admin/funds/transfers")
 public class AdminFundTransfersController {
   private final TransferService service;
+  private final AccountTransferService accountTransfers;
 
-  public AdminFundTransfersController(TransferService service) {
+  public AdminFundTransfersController(TransferService service, AccountTransferService accountTransfers) {
     this.service = service;
+    this.accountTransfers = accountTransfers;
   }
 
   public record ReasonReq(String reason, Boolean confirm) {}
@@ -48,14 +50,19 @@ public class AdminFundTransfersController {
   @RequiresPermission("ZJ-04")
   public Map<String, Object> markDone(@PathVariable long id, @RequestBody(required = false) ReasonReq body,
       HttpServletRequest req) {
-    return service.markDone(AdminContext.of(req), id, reason(body));
+    String why = reason(body);
+    // crm-transfer-child-manual#1：互转子单走互转的人工处理（父单按两段结果推进），钱包 ↔ MT5 单照旧
+    if (service.isTransferChild(id)) return accountTransfers.markDone(AdminContext.of(req), id, why);
+    return service.markDone(AdminContext.of(req), id, why);
   }
 
   @PostMapping("/{id}/mark-failed")
   @RequiresPermission("ZJ-04")
   public Map<String, Object> markFailed(@PathVariable long id, @RequestBody(required = false) ReasonReq body,
       HttpServletRequest req) {
-    return service.markFailed(AdminContext.of(req), id, reason(body));
+    String why = reason(body);
+    if (service.isTransferChild(id)) return accountTransfers.markFailed(AdminContext.of(req), id, why);
+    return service.markFailed(AdminContext.of(req), id, why);
   }
 
   private static String reason(ReasonReq body) {
