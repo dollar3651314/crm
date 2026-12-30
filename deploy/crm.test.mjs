@@ -59,7 +59,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
       // 第 8 批 B8-2：进 mysql 容器 cat binlog 回 binlogdata；SHOW BINARY LOGS 回 binlogs、@@server_uuid 回 uuid；opts.binlogFail 让回放 binlog 那次失败
       `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
-      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM mt_account ORDER BY login'*) case " $* " in *' -r '*) cat "${bin}/simaccounts" ;; *) "${bin}/mysqlesc" "${bin}/simaccounts" ;; esac ;; *'FROM deal_copy'*) cat "${bin}/dealfloor" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
+      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM deposit_address d JOIN customer c'*) cat "${bin}/topupaddrs" ;; *'FROM mt_account ORDER BY login'*) case " $* " in *' -r '*) cat "${bin}/simaccounts" ;; *) "${bin}/mysqlesc" "${bin}/simaccounts" ;; esac ;; *'FROM deal_copy'*) cat "${bin}/dealfloor" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
       `case "$in" in *'restore.sql'*) [ -f "${bin}/mysqlfail" ] && exit 1 ;; esac; exit 0 ;; esac\n` +
       // 第 8 批 B8-2：证件卷（compose run crm-app）：打包回 kyc，解包把标准输入记到 kycin
       `case "$*" in compose*' run '*'-cf - .'*) cat "${bin}/kyc"; exit 0 ;; compose*' run '*'tar -xf'*) cat > "${bin}/kycin"; exit 0 ;; esac\n` +
@@ -97,6 +97,8 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   chmodSync(join(bin, 'mysqlesc'), 0o755);
   // crm-demo-env-review#4 🔴1：crm 见过的最大成交号 / 持仓号（sim-restore、demo-seed 前置检查只读查）；默认 0
   writeFileSync(join(bin, 'dealfloor'), opts.dealFloor ?? '0\n');
+  // crm-sim-restore-topup#1：crm sim-restore 读的 crm 入金地址（客户号 \t 链 \t 地址）；默认没有
+  writeFileSync(join(bin, 'topupaddrs'), opts.topupAddrs ?? '');
   if (opts.appProfiles !== null) writeFileSync(join(bin, 'appenv'), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${opts.appProfiles ?? 'staging,test'}\nTZ=UTC\n`);
   if (opts.noApp) writeFileSync(join(bin, 'noapp'), '');
   if (opts.logs !== undefined) writeFileSync(join(bin, 'logs'), opts.logs);
@@ -4149,6 +4151,8 @@ function demoFake(opts = {}) {
   } }));
   writeFileSync(join(dir, 'missing'), opts.missing ?? http(200, { retcode: '0 Done', answer: { missing: [] } }));
   writeFileSync(join(dir, 'restore'), opts.restore ?? http(200, { retcode: '0 Done', answer: { added: [], skipped: [] } }));
+  writeFileSync(join(dir, 'topupmissing'), opts.topupMissing ?? http(200, { retcode: '0 Done', answer: { missing: [], mismatched: [], total: 0 } }));
+  writeFileSync(join(dir, 'topuprestore'), opts.topupRestore ?? http(200, { retcode: '0 Done', answer: { added: [], skipped: 0, mismatched: [] } }));
   const fake = join(dir, 'fake.sh');
   writeFileSync(fake, [
     `ops_call() { printf '%s\\t%s\\n' "$1" "$2" >> '${dir}/ops'; case "$1" in /internal/ops/demo-admin) cat '${dir}/demo-admin' ;; *) printf 'HTTP/1.1 200 \\r\\n\\r\\n{"ok":true}' ;; esac; }`,
@@ -4158,6 +4162,8 @@ function demoFake(opts = {}) {
     `  'POST /sim/demo/result') cat '${dir}/result' ;;`,
     `  'POST /sim/demo/missing') cat '${dir}/missing' ;;`,
     `  'POST /sim/demo/restore-accounts') cat '${dir}/restore' ;;`,
+    `  'POST /sim/topup/missing-customers') cat '${dir}/topupmissing' ;;`,
+    `  'POST /sim/topup/restore-customers') cat '${dir}/topuprestore' ;;`,
     `esac; }`,
     '',
   ].join('\n'));
@@ -4596,7 +4602,7 @@ test('crm-demo-env#5 crm sim-restore：只读查 crm 镜像 → 问模拟器缺�
   assert.match(r.stdout, /✗ 没有补（模拟器回 400）：账号 8000007 的组/);
   assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing', 'POST /sim/demo/restore-accounts'], '模拟器拒了不重试');
   // crm-demo-env-review#4 🔴1 起多查一次 crm 见过的最大成交号：两次都只是一句 SELECT（只读）
-  assert.equal(d.calls().match(/exec -T mysql/g)?.length, 2, '查了两次库：账号镜像 + 最大成交号');
+  assert.equal(d.calls().match(/exec -T mysql/g)?.length, 3, '查了三次库：账号镜像 + 入金地址（crm-sim-restore-topup#1）+ 最大成交号');
   assert.ok(d.mysqlIn().every((q) => /^SELECT [^;]*;\n?$/.test(q)), '都是只读的一句 SELECT：' + d.mysqlIn().join(' | '));
 });
 
@@ -4686,6 +4692,141 @@ test('crm-demo-env-review#4 🔴1 crm sim-restore：模拟器的成交号从头�
   assert.match(r.stdout, /先接上再灌：sudo crm sim-restore/);
   assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/missing'], '不开始灌');
   assert.equal(df.ops.calls().length, 0, '不要演示管理员令牌');
+});
+
+// ---- crm-sim-restore-topup#1：crm sim-restore 也补 TopUP 模拟器的客户登记（crm 有入金地址、模拟器从空开始没登记）----
+const TA = 'T' + 'A'.repeat(33);
+const TB = 'T' + 'B'.repeat(33);
+const EA = '0x' + 'a'.repeat(40);
+const ADDRS = `C11AAA\tERC20\t${EA}\nC11AAA\tTRC20\t${TA}\nC22DIS\tTRC20\t${TB}\n`;
+const ADDR_BODY = { customers: [
+  { customerId: 'C11AAA', chain: 'ERC20', address: EA }, { customerId: 'C11AAA', chain: 'TRC20', address: TA }, { customerId: 'C22DIS', chain: 'TRC20', address: TB },
+] };
+const topupMissing = (missing, mismatched = []) => http(200, { retcode: '0 Done', answer: { missing, mismatched, total: 3 } });
+const simPaths = (calls) => calls.map((l) => l.split('\t')[0]);
+
+test('crm-sim-restore-topup#1 crm sim-restore：按 crm 库的入金地址问 TopUP 模拟器缺哪些登记 → 不带 --confirm 只列出、退出 2；--confirm 补上（禁用客户也在内）；齐了 → ✓；没有地址不问', () => {
+  // MT5 账号是齐的，只缺 TopUP 登记（测试服 compose.yml 没有 crm-mt5-sim 卷、换版本后模拟器从空开始）
+  let d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: ADDRS });
+  let df = demoFake({ topupMissing: topupMissing(ADDR_BODY.customers) });
+  let r = demoRun(['sim-restore'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /✓ 模拟器里账号是齐的/);
+  assert.match(r.stdout, /TopUP 模拟器里少了 3 条客户登记（crm 库里有入金地址的一共 3 条/);
+  assert.match(r.stdout, new RegExp(`^ {2}C22DIS {2}TRC20 {2}${TB}$`, 'm'), '禁用客户也列出来');
+  assert.match(r.stdout, /确认就加 --confirm/);
+  assert.doesNotMatch(r.stdout, /MT5 密码是随机的/, '只补 TopUP 时不说 MT5 的事');
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers'], '不带 --confirm 不补');
+  assert.deepEqual(JSON.parse(df.sim.calls()[1].split('\t')[1]), ADDR_BODY, '按 crm 库原样发');
+  assert.ok(d.mysqlIn().some((q) => /^SELECT c\.customer_no, d\.chain, d\.address FROM deposit_address d JOIN customer c ON c\.id = d\.customer_id ORDER BY .*;$/.test(q)), '只读 SELECT、不按状态筛（禁用客户也在）');
+
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: ADDRS });
+  df = demoFake({ topupMissing: topupMissing(ADDR_BODY.customers), topupRestore: http(200, { retcode: '0 Done', answer: { added: ADDR_BODY.customers, skipped: 0, mismatched: [] } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /✓ 已补登记 3 条 TopUP 客户入金地址（已经有的 0 条没动）/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers', 'POST /sim/topup/restore-customers'], 'MT5 齐的不补账号');
+  assert.deepEqual(JSON.parse(df.sim.calls()[2].split('\t')[1]), ADDR_BODY);
+  assert.ok(d.mysqlIn().every((q) => /^SELECT [^;]*;\n?$/.test(q)), '库只读：' + d.mysqlIn().join(' | '));
+
+  // MT5 也缺：两块都补，先账号后登记
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR.split('\n').slice(0, 2).join('\n') + '\n', topupAddrs: ADDRS });
+  df = demoFake({ missing: missingOf(8000007, 8000008), restore: http(200, { retcode: '0 Done', answer: { added: [8000007, 8000008], skipped: [] } }),
+    topupMissing: topupMissing(ADDR_BODY.customers.slice(2)), topupRestore: http(200, { retcode: '0 Done', answer: { added: ADDR_BODY.customers.slice(2), skipped: 2, mismatched: [] } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /✓ 已补回 2 个账号/);
+  assert.match(r.stdout, /✓ 已补登记 1 条 TopUP 客户入金地址（已经有的 2 条没动）/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers', 'POST /sim/demo/restore-accounts', 'POST /sim/topup/restore-customers']);
+
+  // 都齐 → ✓、退出 0、不补
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: ADDRS });
+  df = demoFake({ topupMissing: topupMissing([]) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✓ TopUP 模拟器里客户登记是齐的（crm 有 3 条入金地址，模拟器里都有）/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers']);
+
+  // MT5 要补、TopUP 是齐的：只补账号，不发补登记
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR.split('\n').slice(0, 1).join('\n') + '\n', topupAddrs: ADDRS });
+  df = demoFake({ missing: missingOf(8000007), restore: http(200, { retcode: '0 Done', answer: { added: [8000007], skipped: [] } }), topupMissing: topupMissing([]) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✓ TopUP 模拟器里客户登记是齐的/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers', 'POST /sim/demo/restore-accounts']);
+
+  // crm 没有 MT5 账号、只有入金地址（客户取过地址还没开户）：照样补登记
+  d = fakeDocker('', resolved(), { simAccounts: '', topupAddrs: ADDRS });
+  df = demoFake({ topupMissing: topupMissing(ADDR_BODY.customers), topupRestore: http(200, { retcode: '0 Done', answer: { added: ADDR_BODY.customers, skipped: 0, mismatched: [] } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /crm 里还没有 MT5 账号，不用补/);
+  assert.match(r.stdout, /✓ 已补登记 3 条/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/topup/missing-customers', 'POST /sim/topup/restore-customers']);
+
+  // 没有入金地址 → 不问 TopUP 模拟器
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: '' });
+  df = demoFake();
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing']);
+  assert.doesNotMatch(r.stdout, /TopUP/);
+});
+
+test('crm-sim-restore-topup#1 crm sim-restore 拒绝：模拟器算出的地址和 crm 库里的对不上 → 整块不补、列出来、退出 1；补的时候模拟器再核对拒了（409）→ 不补、列出来；库里的行读不懂 → 一个都不补、不问模拟器', () => {
+  const bad = [{ customerId: 'C22DIS', chain: 'TRC20', address: TB, expected: TA, reason: '按模拟器的算法算出的地址和 crm 库里的不一样' }];
+  for (const args of [['sim-restore'], ['sim-restore', '--confirm']]) {
+    const d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: ADDRS });
+    const df = demoFake({ topupMissing: topupMissing(ADDR_BODY.customers.slice(0, 2), bad) });
+    const r = demoRun(args, d, df, { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, 1, args.join(' ') + '：' + r.stdout + r.stderr);
+    assert.match(r.stdout, /✗ TopUP 模拟器按自己的算法算出的入金地址和 crm 库里的对不上（下面这些），TopUP 客户登记一条都不补/);
+    assert.match(r.stdout, new RegExp(`^ {2}C22DIS {2}TRC20 {2}crm 库里 ${TB}，模拟器 ${TA}（按模拟器的算法算出的地址和 crm 库里的不一样）$`, 'm'));
+    assert.doesNotMatch(r.stdout, /已补登记|确认就加 --confirm/);
+    assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers'], `${args.join(' ')}：对得上的两条也不补`);
+    assert.ok(d.mysqlIn().every((q) => /^SELECT [^;]*;\n?$/.test(q)), '库只读');
+  }
+  // MT5 要补、TopUP 有缺的也有对不上的：账号照补，登记一条都不补（对得上的两条也不补），退出 1
+  let d = fakeDocker('', resolved(), { simAccounts: MIRROR.split('\n').slice(0, 1).join('\n') + '\n', topupAddrs: ADDRS });
+  let df = demoFake({ missing: missingOf(8000007), restore: http(200, { retcode: '0 Done', answer: { added: [8000007], skipped: [] } }),
+    topupMissing: topupMissing(ADDR_BODY.customers.slice(0, 2), bad) });
+  let r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✓ 已补回 1 个账号/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers', 'POST /sim/demo/restore-accounts']);
+
+  // 核对时对得上、补的时候模拟器再核对拒了（这期间状态变了）→ 409、列出来、退出 1
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: ADDRS });
+  df = demoFake({ topupMissing: topupMissing(ADDR_BODY.customers),
+    topupRestore: http(409, { retcode: '409 mismatched', message: '有入金地址和 crm 库里的对不上，一条都没补', answer: { added: [], skipped: 0, mismatched: bad } }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ TopUP 客户登记没有补（模拟器回 409）：有入金地址和 crm 库里的对不上，一条都没补/);
+  assert.match(r.stdout, /^ {2}C22DIS {2}TRC20 {2}crm 库里 /m);
+  assert.doesNotMatch(r.stdout, /✓ 已补登记/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers', 'POST /sim/topup/restore-customers'], '拒了不重试');
+  // 问不了模拟器（TopUP 没启动 409）→ 退出 1、不补
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: ADDRS });
+  df = demoFake({ topupMissing: http(409, { retcode: '409 not running', message: 'TopUP 模拟器没启动（没配端口或 Key / 签名密钥）' }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 问不了 TopUP 模拟器缺哪些客户登记（409）：TopUP 模拟器没启动/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers']);
+
+  // 库里的行读不懂（多一列、链不认识、地址不像样、客户号带空格）→ 一个都不补，MT5 也不补、不问模拟器
+  for (const [why, rows] of [
+    ['多一列', `C11AAA\tTRC20\t${TA}\tx\n`],
+    ['链不认识', `C11AAA\tDOGE\t${TA}\n`],
+    ['地址不像样', 'C11AAA\tTRC20\tT-1\n'],
+    ['客户号带空格', `C11 AAA\tTRC20\t${TA}\n`],
+  ]) {
+    d = fakeDocker('', resolved(), { simAccounts: MIRROR, topupAddrs: rows });
+    df = demoFake({ missing: missingOf(8000007) });
+    r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, 1, `${why}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout + r.stderr, /crm 库里的入金地址有 1 行读不懂/, why);
+    assert.deepEqual(df.sim.calls(), [], `${why}：不问模拟器、不补`);
+  }
 });
 
 test('crm-demo-env#5 crm sim-restore 拒绝：生产机（四种判定）记"拒绝·服务器命令"、不查库不进模拟器；参数不对 → 2；非 root → 2', () => {
