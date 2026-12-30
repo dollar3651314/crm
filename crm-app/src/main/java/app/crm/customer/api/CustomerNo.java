@@ -98,7 +98,8 @@ public final class CustomerNo {
    */
   public static Optional<String> normalize(String input) {
     if (input == null || input.length() > INPUT_MAX) return Optional.empty();
-    String t = input.strip().toUpperCase(Locale.ROOT);
+    // 全角（输入法全角模式打的 Ｃ８Ｍ３…、全角空格、全角连字符）先折成半角（crm-regression-fix-b#1 第 5 项：后台搜客户号全角搜不到）
+    String t = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFKC).strip().toUpperCase(Locale.ROOT);
     if (isOld(t)) return Optional.of(t);
     StringBuilder b = new StringBuilder(LENGTH);
     for (int i = 0; i < t.length(); i++) {

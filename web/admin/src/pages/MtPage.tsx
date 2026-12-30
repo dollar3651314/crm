@@ -1027,7 +1027,7 @@ function ManualActions({ calls, id, label, onDone, okLabel, failLabel, okText, f
   };
   return (
     <div className="row-actions">
-      <Button size="small" onClick={() => void check()} loading={busy} data-testid={`check-${id}`}>{t('mt.manual.check')}</Button>
+      <Button size="small" onClick={() => void check()} loading={busy} disabled={busy} data-testid={`check-${id}`}>{t('mt.manual.check')}</Button>
       <Button size="small" onClick={() => setMark('DONE')} data-testid={`done-${id}`}>{okLabel}</Button>
       <Button size="small" danger onClick={() => setMark('REFUSED')} data-testid={`refuse-${id}`}>{failLabel}</Button>
       {err && <div className="red" role="alert">{err}</div>}

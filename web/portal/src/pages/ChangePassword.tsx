@@ -85,7 +85,7 @@ export function ChangePassword({ email, onDone }: { email: string; onDone: () =>
           <Form.Item label={t('reg.code')}>
             <div className="code-row">
               <Input inputMode="numeric" value={code} maxLength={CODE_INPUT_MAX} onChange={(e) => setCode(e.target.value)} aria-label={t('reg.code')} disabled={!sent} />
-              <Button onClick={send} disabled={left > 0} loading={busy && !sent} data-testid="pwd-send">
+              <Button onClick={send} disabled={(busy && !sent) || left > 0} loading={busy && !sent} data-testid="pwd-send">
                 {left > 0 ? (waitMinutes(left) ? t('reg.resendInMin', { m: waitMinutes(left) }) : t('reg.resendIn', { s: left })) : sent ? t('reg.resend') : t('reg.sendCode')}
               </Button>
             </div>
@@ -98,7 +98,7 @@ export function ChangePassword({ email, onDone }: { email: string; onDone: () =>
             <Input.Password autoComplete="new-password" value={confirm} maxLength={PASSWORD_MAX} onChange={(e) => setConfirm(e.target.value)} aria-label={t('pwd.confirm')} />
           </Form.Item>
           {error && <Alert type="error" showIcon message={error} data-testid="pwd-error" style={{ marginBottom: 12 }} />}
-          <Button type="primary" htmlType="submit" block loading={busy && sent} disabled={!sent} data-testid="pwd-submit">
+          <Button type="primary" htmlType="submit" block loading={busy && sent} disabled={(busy && sent) || !sent} data-testid="pwd-submit">
             {t('pwd.submit')}
           </Button>
         </Form>

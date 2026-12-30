@@ -11,6 +11,8 @@ import { expectNoLayoutProblems } from '../support/layout';
 
 const SA = { staffId: 1, name: 'SA1', superAdmin: true, testAdmin: false, perms: ['XT-01', 'XT-08', 'XT-09'] };
 const ROLES = ['财务', '客户服务主管（亚太区夜班）', 'Customer service supervisor'];
+/** 卡片上显示的角色名：预置角色（角色码 fn、原名"财务"）英文界面写英文（#266 crm-regression-fix-b#1 第 17 项，config/roleName.ts）；改过名的照原名 */
+const shownRole = (role: string, lang: string) => (lang === 'en' && role === '财务' ? 'Finance' : role);
 // 没空格的长英文姓名：浏览器不会自然断行，只有 shell.css 窄屏的 word-break / overflow-wrap 能让它不撑宽表格。
 // 少了它，删掉那段 CSS 测试照样通过（PR #11 测试复审 🟡1：排版修复的 e2e 数据没触发修复条件）。
 const NAMES = ['F9', '王小明明明明', 'Konstantinopolskaya-Wahlberg'];
@@ -69,7 +71,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
         const roleLines = page.getByTestId('staff-card-role');
         await expect(roleLines).toHaveCount(4);
         for (let i = 0; i < 4; i++) {
-          await expect(roleLines.nth(i)).toHaveText(new RegExp(`${role.replace(/[()（）]/g, '\\$&')}$`));
+          await expect(roleLines.nth(i)).toHaveText(new RegExp(`${shownRole(role, lang).replace(/[()（）]/g, '\\$&')}$`));
           const b = (await roleLines.nth(i).boundingBox())!;
           expect(b.x + b.width, `${label}：第 ${i + 1} 张卡片的角色名右边出界`).toBeLessThanOrEqual(390);
         }

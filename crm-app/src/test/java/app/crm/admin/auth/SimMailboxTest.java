@@ -81,7 +81,11 @@ class SimMailboxTest extends ApprovalTestSupport {
   @DisplayName("超管：菜单可见（me.simMailbox）→ 不填邮箱看全部最近的信（新的在前），验证码、链接（含邀请链接）单独列出，单号 APR-261229 里的 6 位不算验证码；记审计（谁、查的哪个邮箱），审计里没有正文和验证码；日志里也没有")
   void 超管看信(CapturedOutput out) throws Exception {
     Who sa = who("sa", "模拟邮箱超管");
-    assertThat(getOk("/api/admin/me", sa).path("simMailbox").asBoolean()).isTrue();
+    JsonNode me = getOk("/api/admin/me", sa);
+    assertThat(me.path("simMailbox").asBoolean()).isTrue();
+    // 当前版本只给超管（crm-regression-fix-b）：测试里没有 CRM_REVISION，是 null
+    assertThat(me.has("version")).isTrue();
+    assertThat(me.path("version").isNull()).isTrue();
 
     JsonNode all = getOk(URL, sa);
     assertThat(all.path("available").asBoolean()).isTrue();
@@ -118,7 +122,9 @@ class SimMailboxTest extends ApprovalTestSupport {
     Who all = who(allPermsRole(), "全部权限点的非超管");
     Who cs = who("cs", "客服看模拟邮箱");
     for (Who w : List.of(all, cs)) {
-      assertThat(getOk("/api/admin/me", w).path("simMailbox").asBoolean()).isFalse();
+      JsonNode me = getOk("/api/admin/me", w);
+      assertThat(me.path("simMailbox").asBoolean()).isFalse();
+      assertThat(me.has("version")).as("非超管不给版本号").isFalse();
       getAs(URL, OFFICE_IP, w.c()).andExpect(status().isForbidden());
       getAs(URL + "?to=a@example.test", OFFICE_IP, w.c()).andExpect(status().isForbidden());
       assertThat(audits("查看模拟邮箱", w.id())).isZero();

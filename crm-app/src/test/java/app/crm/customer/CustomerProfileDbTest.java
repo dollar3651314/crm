@@ -172,6 +172,26 @@ class CustomerProfileDbTest {
     assertThat(service.list(buildCtx(allStaff, "ALL"), "ali", null, null, null, 20, null).items()).isEmpty();
   }
 
+  @Test
+  @DisplayName("crm-regression-fix-b#1 第 5 项：新号客户号小写、全角、分段空格、全角空格、O/I/L 抄错都搜得到；校验字符不对搜不到")
+  void searchNormalizesCustomerNo() {
+    String no = app.crm.customer.api.CustomerNo.generate(new java.util.Random(System.nanoTime()));
+    long id = customer(no, "fixb5-" + System.nanoTime() + "@example.test", allStaff);
+    jdbc.update("UPDATE customer SET name = '规范化搜索' WHERE id = ?", id); // 名字不是客户号，免得按姓名前缀（不分大小写）碰巧搜到
+    try {
+      String full = no.chars().mapToObj(ch -> String.valueOf((char) (ch + 0xFEE0))).collect(java.util.stream.Collectors.joining());
+      for (String q : List.of(no.toLowerCase(), full, no.substring(0, 4) + "\u3000" + no.substring(4, 8) + " " + no.substring(8), " " + no + "\n")) {
+        assertThat(service.list(buildCtx(allStaff, "ALL"), q, null, null, null, 20, null).items()).as(q).extracting(m -> m.get("id")).containsExactly(id);
+      }
+      char last = no.charAt(no.length() - 1);
+      String wrong = no.substring(0, no.length() - 1) + (last == '0' ? '2' : '0');
+      assertThat(service.list(buildCtx(allStaff, "ALL"), wrong, null, null, null, 20, null).items()).as("校验字符不对").isEmpty();
+    } finally {
+      jdbc.update("DELETE FROM sales_assignment_log WHERE customer_id = ?", id);
+      jdbc.update("DELETE FROM customer WHERE id = ?", id);
+    }
+  }
+
   /** 一个客户的销售归属段，按开始先后（effective_from 相同的按 id） */
   private List<Map<String, Object>> segments(long customerId) {
     return jdbc.queryForList("SELECT id, sales_id, effective_from_mt5_utc f, effective_to_mt5_utc t FROM sales_assignment_log WHERE customer_id=?"

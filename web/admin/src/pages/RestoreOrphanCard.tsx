@@ -97,7 +97,7 @@ export function RestoreOrphanCard() {
             aria-label={t('restoreCheck.orphan.importBtn')}
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void onFile(f); }} />
         </label>
-        <Button onClick={() => void scan()} loading={busy} data-testid="orphan-scan">{t('restoreCheck.orphan.scanBtn')}</Button>
+        <Button onClick={() => void scan()} loading={busy} disabled={busy} data-testid="orphan-scan">{t('restoreCheck.orphan.scanBtn')}</Button>
       </Space>
       <Typography.Paragraph type="secondary">{t('restoreCheck.orphan.importHint')}</Typography.Paragraph>
       <Table<Diff> rowKey="id" size="small" pagination={false} scroll={{ x: true }} dataSource={data?.diffs ?? []}
