@@ -272,6 +272,25 @@ class ProductionGuardTest {
     test.postProcessBeanFactory(bf);
   }
 
+  /** crm-sim-console#1：测试环境页的接口、调模拟器的客户端、查造成交目标的实现都带 @NonProductionOnly——万一 @Profile 被删、生产里注册了，拒绝启动 */
+  @Test
+  void 测试环境页注册进生产_拒绝启动() {
+    var bf = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    String[] names = {"app.crm.admin.auth.SimConsoleController", "app.crm.admin.auth.SimConsoleClient", "app.crm.mtsync.internal.SimTradeTargetsRepo"};
+    for (int i = 0; i < names.length; i++) bf.registerBeanDefinition("b" + i, new org.springframework.beans.factory.support.RootBeanDefinition(classOf(names[i])));
+    assertThat(ProductionGuard.testOnlyBeans(bf)).hasSize(3).anySatisfy(p -> assertThat(p).contains("SimConsoleController"))
+        .anySatisfy(p -> assertThat(p).contains("SimConsoleClient")).anySatisfy(p -> assertThat(p).contains("SimTradeTargetsRepo"));
+    for (String profile : new String[] {"prod", ""}) {
+      ProductionGuard prod = new ProductionGuard();
+      prod.setEnvironment(profile.isEmpty() ? real() : real(profile));
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> prod.postProcessBeanFactory(bf)).isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("SimConsoleController");
+    }
+    ProductionGuard test = new ProductionGuard();
+    test.setEnvironment(real("staging"));
+    test.postProcessBeanFactory(bf);
+  }
+
   private static Class<?> classOf(String name) {
     try {
       return Class.forName(name);

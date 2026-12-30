@@ -833,6 +833,17 @@ jobs:
           CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
           CRM_DEMO_JUNIT: junit-demo-trade.xml
         run: npx playwright test -c playwright.demo.config.ts demo-trade.spec.ts
+      # crm-sim-console#1：后台"模拟入金 / 交易（仅测试环境）"页——超管点模拟入金 → 门户钱包到账，点模拟一笔交易 → 持仓多 1、上级 IB 出佣金；
+      # 回调重放、暂停 / 恢复、改成交手数；参数不对、客户不存在、没有 MT5 账号、保证金不够、没登录都被拒且不留副作用。放在 demo-trade 之后、mt5-sim 重启之前（要 TopUP 的客户登记）
+      - name: 后台测试环境页 → 模拟入金到账 → 模拟交易出佣金 → 意外情况被拒不留副作用
+        working-directory: e2e
+        env:
+          CRM_E2E_INFERRED_REQUIRED: "1"
+          CRM_E2E_COMPOSE_PROJECT: crm
+          CRM_E2E_INFERRED_FILE: reports/inferred-hits-demo-sim-console.txt
+          CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
+          CRM_DEMO_JUNIT: junit-demo-sim-console.xml
+        run: npx playwright test -c playwright.demo.config.ts demo-sim-console.spec.ts
       # crm-demo-env#5：mt5-sim 状态落盘（命名卷 crm-mt5-sim）——灌数、造成交之后重启 mt5-sim → 账号、余额、持仓、假邮件、TopUP 记录都还在 →
       # 后台立即同步拉到全部账号、不出差异 → 门户划转、改杠杆照常
       - name: 重启 mt5-sim → 数据还在 → 同步不报差异 → 门户划转、改杠杆
