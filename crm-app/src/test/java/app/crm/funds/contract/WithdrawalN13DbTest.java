@@ -64,7 +64,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
     assertThat(n13To(approvalNo(big.id()))).containsExactlyElementsOf(SECURITY);
     String subject = jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class,
         "%" + approvalNo(big.id()) + "%");
-    assertThat(subject).contains("大额审批通过").contains("5000.00 USD").contains("Large approval");
+    assertThat(subject).contains("大额审批通过").contains("5000.00 USDT").contains("Large approval");
     assertThat(subject).doesNotContain("4999.99");
 
     // 驳回不发
@@ -93,7 +93,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
     approveBy(r, "1000.01");
     assertThat(n13To(who)).containsExactlyElementsOf(SECURITY);
     String subject = jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + who + "%");
-    assertThat(subject).contains("跨过 20,000 USD").contains("passed 20,000 USD");
+    assertThat(subject).contains("跨过 20,000 USDT").contains("passed 20,000 USDT");
     approveBy(r, "100.00");
     assertThat(n13To(who)).as("同一档只发一次").hasSize(2);
     assertThat(jdbc.queryForMap("SELECT total, alerted_tier FROM approval_day_total WHERE reviewer_id = ?", r.staffId()))
@@ -102,7 +102,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
           assertThat(((Number) m.get("alerted_tier")).intValue()).isEqualTo(1);
         });
     approveBy(r, "19900.00"); // 20,100.00 + 19,900.00 = 40,000.00：正好到第 2 档
-    assertThat(n13To("跨过 40,000 USD：出金契约审批人（" + who)).as("跨过 40,000 再发一封").containsExactlyElementsOf(SECURITY);
+    assertThat(n13To("跨过 40,000 USDT：出金契约审批人（" + who)).as("跨过 40,000 再发一封").containsExactlyElementsOf(SECURITY);
   }
 
   @Test
@@ -145,10 +145,10 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
     String who = "员工号 " + r.staffId() + "）";
     approveBy(r, "45000.00");
     assertThat(n13To(who)).as("只发一封（每个收件人一封）").containsExactlyElementsOf(SECURITY);
-    assertThat(n13To("跨过 40,000 USD：出金契约审批人（" + who)).containsExactlyElementsOf(SECURITY);
-    assertThat(n13To("跨过 20,000 USD：出金契约审批人（" + who)).as("不补发低的那档").isEmpty();
+    assertThat(n13To("跨过 40,000 USDT：出金契约审批人（" + who)).containsExactlyElementsOf(SECURITY);
+    assertThat(n13To("跨过 20,000 USDT：出金契约审批人（" + who)).as("不补发低的那档").isEmpty();
     assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + who + "%"))
-        .as("合计带千分位、两位小数（TZ-4）").contains("合计 45,000.00 USD");
+        .as("合计带千分位、两位小数（TZ-4）").contains("合计 45,000.00 USDT");
     assertThat(jdbc.queryForObject("SELECT alerted_tier FROM approval_day_total WHERE reviewer_id = ?", Integer.class, r.staffId())).isEqualTo(2);
     approveBy(r, "100.00");
     assertThat(n13To(who)).as("45,100.00 还在第 2 档").hasSize(SECURITY.size());
@@ -205,7 +205,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
     svc.refund(small.id(), "核实失败", "TopUP 后台截图", finance());
     assertThat(n13To(big.txNo())).containsExactlyElementsOf(SECURITY);
     assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + big.txNo() + "%"))
-        .contains("TG-1").contains("5000.00 USD");
+        .contains("TG-1").contains("5000.00 USDT");
     assertThat(n13To(small.txNo())).isEmpty();
   }
 }

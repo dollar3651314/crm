@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Form, Input, Result, Select, Steps } from 'antd';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ApiError, api, errorText } from '../api';
+import { ApiError, api, cooldownSeconds, errorText } from '../api';
 import { CODE_EXPIRE_MINUTES, CODE_INPUT_MAX, EMAIL_MAX, PASSWORD_MAX, PASSWORD_MIN, RESEND_SECONDS } from '../config/limits';
 import { countryOptions } from '../lib/countries';
 import { EMAIL_RE, passwordOk } from '../lib/validate';
@@ -97,6 +97,8 @@ export function RegisterPage() {
       setSentTo(email.trim());
       setLeft(resendSeconds);
     } catch (e) {
+      const wait = cooldownSeconds(e);
+      if (wait > 0) setLeft(wait);
       fail(e, 'code');
     } finally {
       setSending(false);

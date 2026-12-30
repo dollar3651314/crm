@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Modal } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { ApiError, api, errorText } from '../api';
+import { ApiError, api, cooldownSeconds, errorText } from '../api';
 import { CODE_EXPIRE_MINUTES, CODE_INPUT_MAX, PASSWORD_MAX, PASSWORD_MIN, RESEND_SECONDS } from '../config/limits';
 import { passwordOk } from '../lib/validate';
 import { Wrap } from './common';
@@ -43,6 +43,8 @@ export function ChangePassword({ email, onDone }: { email: string; onDone: () =>
       setSent(true);
       setLeft(RESEND_SECONDS);
     } catch (e) {
+      const wait = cooldownSeconds(e);
+      if (wait > 0) setLeft(wait);
       setError(errorText(t, e, 'code'));
     } finally {
       setBusy(false);

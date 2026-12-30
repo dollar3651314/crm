@@ -67,13 +67,13 @@ test('主流程：5 项现在的值和来源、作用范围、说明；出金限
   expect(within(card).getByTestId('param-countries')).toHaveTextContent('.env');
   expect(within(card).getByTestId('param-accounts')).toHaveTextContent('5 个');
   expect(within(card).getByTestId('param-accounts')).toHaveTextContent('默认值');
-  expect(within(card).getByTestId('param-large')).toHaveTextContent('≥ 5,000.00 USD');
-  expect(within(card).getByTestId('param-tier')).toHaveTextContent('每 20,000 USD 一档');
+  expect(within(card).getByTestId('param-large')).toHaveTextContent('≥ 5,000.00 USDT');
+  expect(within(card).getByTestId('param-tier')).toHaveTextContent('每 20,000 USDT 一档');
   expect(within(card).getByTestId('param-claim')).toHaveTextContent('30 分钟');
   expect(within(card).getAllByText('全局')).toHaveLength(6);
   const w = within(card).getByTestId('param-withdraw');
-  expect(w).toHaveTextContent('单笔 10.00～50,000.00 USD');
-  expect(w).toHaveTextContent('每人每天最多 100,000.00 USD');
+  expect(w).toHaveTextContent('单笔 10.00～50,000.00 USDT');
+  expect(w).toHaveTextContent('每人每天最多 100,000.00 USDT');
   expect(w).toHaveTextContent('补单入账后 24 小时内不能出金');
   expect(within(w).getByTestId('param-go-switches')).toHaveAttribute('href', '/settings/switches');
   expect(card).toHaveTextContent('后台的值为准');
@@ -166,7 +166,7 @@ test('英文；splitCodes 去重转大写', async () => {
   loggedIn({ [LIST]: () => json({ items: items({ 'alert.large-amount': { value: '8000.50', source: 'ADMIN', updatedAt: '2026-12-29 10:00:00' } }), limits: LIMITS }), [WD]: () => json(WITHDRAW) }, SAP);
   renderAt('/settings/params');
   const card = await screen.findByTestId('param-card', {}, LONG);
-  expect(within(card).getByTestId('param-large')).toHaveTextContent('≥ 8,000.50 USD');
+  expect(within(card).getByTestId('param-large')).toHaveTextContent('≥ 8,000.50 USDT');
   expect(within(card).getByTestId('param-large')).toHaveTextContent('Admin');
   expect(within(card).getByTestId('param-claim')).toHaveTextContent('30 min');
   expect(screen.getByRole('tab', { name: 'System parameters' })).toBeInTheDocument();

@@ -70,7 +70,7 @@ public class SystemParams {
   public static final int CLAIM_MINUTES_MIN = 1;
   public static final int CLAIM_MINUTES_MAX = 1440;
   /** 金额上限（approval_day_total.total、资金金额列都是 DECIMAL(18,2)） */
-  public static final BigDecimal AMOUNT_MAX = new BigDecimal("9999999999.99");
+  public static final BigDecimal AMOUNT_MAX = app.crm.common.money.Amounts.MAX;
   /** 原因最多几个字（audit_log.reason 是 VARCHAR(500)；控制字符、看不见的字由后台接口的 Reasons 先挡） */
   public static final int REASON_MAX = 500;
   /** ISO 3166-1 两位（JDK 自带的清单） */

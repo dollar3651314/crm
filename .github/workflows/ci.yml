@@ -185,6 +185,8 @@ jobs:
         run: node scripts/check-button-busy.mjs
       - name: 资金单系统说明都有英文（crm-app 写进 fund_tx.reason 的中文说明要在 web/sysText.json 有规则；英文模式残留中文同类第 2 次，C165 ③）
         run: node scripts/check-sys-text.mjs
+      - name: 金额单位全站只写 USDT（前端字面量、JSX 文字、i18n 不许单独写 USD；后端由 arch/CurrencyUnitTest 管；USD / USDT 混用第 2 次，C165 ③）
+        run: node scripts/check-usdt.mjs
       - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和所在分支比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
         env:
           # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）

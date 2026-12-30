@@ -1,5 +1,6 @@
 package app.crm.funds.transfer;
 
+import app.crm.common.money.Amounts;
 import app.crm.common.param.SysParams;
 import app.crm.restore.api.RestoreGate;
 import app.crm.admin.api.AdminContext;
@@ -537,6 +538,7 @@ public class TransferService {
     if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
       throw new BizException(400, FundTxService.AMOUNT_INVALID, "金额必须大于 0、最多两位小数");
     }
+    Amounts.requireNotTooLarge(amount);
   }
 
   static void requireRequest(String requestId) {
