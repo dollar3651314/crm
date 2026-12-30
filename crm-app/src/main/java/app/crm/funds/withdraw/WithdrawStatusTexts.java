@@ -13,6 +13,8 @@ final class WithdrawStatusTexts {
       case "DONE" -> "已完成";
       case "REJECTED" -> "已驳回";
       case "WITHDRAWN" -> "已撤回";
+      // #265 审查 🟡2：单子标失败（运维 / 恢复数据标的）写明"失败"，和门户资金记录的 FAILED 同一个说法；门户 i18n 也有这个键，英文界面不会落回中文兜底
+      case "FAILED", "FAILED_VOID" -> "失败";
       default -> "处理中";
     };
   }

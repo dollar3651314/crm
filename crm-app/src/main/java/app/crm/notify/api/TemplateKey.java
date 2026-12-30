@@ -42,12 +42,12 @@ public enum TemplateKey {
   CUST_MT_OPENED("CUST_MT_OPENED", Audience.CUSTOMER, "客户：MT5 账号已开通", "Customer: MT5 account opened", List.of("login", "server"), List.of()),
   // 第 4 批 B4-1：出金提交 / 未通过 / 完成（W⑤-1：邮件 + 站内信；V28 种子，文案见《出金邮件文案-v1》）
   CUST_WITHDRAW_SUBMITTED("CUST_WITHDRAW_SUBMITTED", Audience.CUSTOMER, "客户：出金申请已提交", "Customer: withdrawal submitted", List.of("amount"), List.of()),
-  CUST_WITHDRAW_REJECTED("CUST_WITHDRAW_REJECTED", Audience.CUSTOMER, "客户：出金未通过", "Customer: withdrawal rejected", List.of("amount", "reason"), List.of()),
+  CUST_WITHDRAW_REJECTED("CUST_WITHDRAW_REJECTED", Audience.CUSTOMER, "客户：出金已驳回", "Customer: withdrawal rejected", List.of("amount", "reason"), List.of()),
   CUST_WITHDRAW_COMPLETED("CUST_WITHDRAW_COMPLETED", Audience.CUSTOMER, "客户：出金完成", "Customer: withdrawal completed", List.of("amount", "chain", "addressMasked"), List.of()),
   // 第 5 批 B5-3：日结完成（说明书 32 的 E-28：站内信 + 邮件；0.00 日结单、已冻结不发，S-Q36；V39 种子）
   CUST_COMMISSION_SETTLED("CUST_COMMISSION_SETTLED", Audience.CUSTOMER, "客户：日结完成", "Customer: daily commission settled", List.of("amount", "day"), List.of()),
   // 第 5 批 B5-4：提佣驳回（说明书 32 的 E-29：驳回站内信 + 邮件写原因；提交、到账只发站内信；V40 种子）
-  CUST_CWD_REJECTED("CUST_CWD_REJECTED", Audience.CUSTOMER, "客户：提佣未通过", "Customer: commission withdrawal rejected",
+  CUST_CWD_REJECTED("CUST_CWD_REJECTED", Audience.CUSTOMER, "客户：提佣已驳回", "Customer: commission withdrawal rejected",
       List.of("amount", "reason"), List.of()),
   // 第 5 批 B5-6：IB 申请通过（说明书 32 的 E-22：客户邮件 + 站内信"你已成为 IB"；V42 种子）
   CUST_IB_APPROVED("CUST_IB_APPROVED", Audience.CUSTOMER, "客户：你已成为 IB", "Customer: you are now an IB", List.of("promoCode"), List.of()),
