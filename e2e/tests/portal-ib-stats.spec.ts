@@ -51,7 +51,7 @@ async function expectCommissionStatsMatchRows(page: Page, label: string) {
   const table = page.locator('.ant-table').filter({ has: page.getByRole('columnheader', { name: '按哪版规则' }) });
   await expect(page.getByTestId('c-stat-deals')).toBeVisible();
   const lots = await column(table, '手数');
-  const amounts = await column(table, '佣金 USD');
+  const amounts = await column(table, '佣金 USDT');
   await expect(page.getByTestId('c-stat-deals'), `${label}：成交笔数 = 明细行数`).toHaveText(String(lots.length));
   expect(cents(await page.getByTestId('c-stat-lots').innerText()), `${label}：计佣手数 = 明细逐行加`).toBe(sumCents(lots));
   expect(cents(await page.getByTestId('c-stat-amount').innerText()), `${label}：我拿合计 = 明细逐行加`).toBe(sumCents(amounts));
