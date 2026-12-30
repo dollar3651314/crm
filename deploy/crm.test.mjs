@@ -1212,6 +1212,103 @@ test('反例：机器检查认得出跨行、没空格、退出码 ≥ 3、ok(st
   assert.equal(stripComments("a('http://x'); // b\n/* c */d"), "a('http://x'); \nd");
 });
 
+// 机器检查（crm-sim-restore-topup-review#1 🟡3，和 #251 审查 🟡2 同类第 2 次 → C165 ③ 改成机器检查）：从库里读出来的整段数据不许当命令行参数传给 python3 -c。
+// Linux 单个参数最长 128KB（MAX_ARG_STRLEN），账号、入金地址多了就"Argument list too long"、整条命令失败。要走标准输入（<<< "$rows"、管道）或临时文件。
+// 判定（按函数）：调用了 crm_mysql 的函数、以及（递归）调用了这些函数的函数，算"读库的"；函数里 x="$(…)" 的命令替换里直接调了 crm_mysql、读库的函数
+// 或是 $(cat)（整段标准输入），x 就算"整段"。同一函数里用 [[ "$x" =~ ^…$ ]] 锚定正则核过的（例如一个数）不算。python3 -c '…' 后面的参数里出现整段变量就报。
+// 认不出的（要靠审查）：经别的变量转一手（x="$(f <<< "$rows")"）、经函数的位置参数（f "$rows" 里 f 再把 "$1" 交给 python）、
+// python3 -c "…"（双引号写的脚本）、python3 某个脚本文件 "$rows"、x=`…`（反引号）、read 读进来的变量（crm-sim-restore-topup-review#2 🟡2）。
+export function bulkPythonArgs(src) {
+  const funcs = [];
+  const starts = [...src.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm)];
+  starts.forEach((m, i) => funcs.push({ name: m[1], body: src.slice(m.index, i + 1 < starts.length ? starts[i + 1].index : src.length) }));
+  const word = (n) => new RegExp(`(^|[^A-Za-z0-9_$])${n}([^A-Za-z0-9_]|$)`);
+  const readsDb = new Set(funcs.filter((f) => f.name !== 'crm_mysql' && /\bcrm_mysql\b/.test(f.body)).map((f) => f.name));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const f of funcs) {
+      if (readsDb.has(f.name)) continue;
+      if ([...readsDb].some((n) => word(n).test(f.body.slice(f.body.indexOf('{') + 1)))) {
+        readsDb.add(f.name);
+        grew = true;
+      }
+    }
+  }
+  const out = [];
+  for (const f of funcs) {
+    const bulk = new Set();
+    for (let grew = true; grew; ) {
+      grew = false;
+      // 带引号 x="$(…)" 和不带引号 x=$(…) 都认（crm-sim-restore-topup-review#2 🟡2）
+      for (const m of f.body.matchAll(/(?:^|[\s;(])([A-Za-z_][A-Za-z0-9_]*)="?\$\(((?:[^"\\()]|\\.|"(?:[^"\\]|\\.)*"|\((?:[^()"]|"(?:[^"\\]|\\.)*")*\))*?)\)/gm)) {
+        const [, v, sub] = m;
+        if (bulk.has(v)) continue;
+        const fromDb = /\bcrm_mysql\b/.test(sub) || /^\s*cat\s*$/.test(sub) || [...readsDb].some((n) => word(n).test(sub));
+        if (fromDb) {
+          bulk.add(v);
+          grew = true;
+        }
+      }
+    }
+    // 只放过"有上限"的锚定正则：里面没有 * + . 这类不限长的写法（^.*$ 之类宽松的不算核过，crm-sim-restore-topup-review#2 🟡2）
+    for (const v of [...bulk]) if (new RegExp(`\\[\\[ "\\$${v}" =~ \\^[^\\n*+.]*?\\$ \\]\\]`).test(f.body)) bulk.delete(v);
+    if (!bulk.size) continue;
+    // 找 python3 -c '…' 和它后面的参数（到这条命令结束：没在引号里的 ; | & < > 换行，或命令替换的右括号）
+    const open = "python3 -c '";
+    for (let i = f.body.indexOf(open); i >= 0; i = f.body.indexOf(open, i + 1)) {
+      let j = i + open.length;
+      for (;;) {
+        const k = f.body.indexOf("'", j);
+        if (k < 0) {
+          j = f.body.length;
+          break;
+        }
+        if (f.body.startsWith("'\\''", k)) {
+          j = k + 4;
+          continue;
+        }
+        j = k + 1;
+        break;
+      }
+      let args = '';
+      let dq = false;
+      let depth = 0;
+      for (; j < f.body.length; j++) {
+        const c = f.body[j];
+        if (c === '\\' && dq) {
+          args += c + f.body[j + 1];
+          j++;
+          continue;
+        }
+        if (c === '"') dq = !dq;
+        else if (!dq && c === '(') depth++;
+        else if (!dq && c === ')') {
+          if (depth === 0) break;
+          depth--;
+        } else if (!dq && depth === 0 && /[;|&<>\n]/.test(c)) break;
+        args += c;
+      }
+      for (const v of bulk) if (new RegExp(`\\$\\{?${v}\\b`).test(args)) out.push(`${f.name}：把 $${v} 当参数传给 python3 -c`);
+    }
+  }
+  return out;
+}
+
+test('机器检查：deploy/crm 不把从库里读出来的整段数据当命令行参数传给 python3 -c（超过 128KB 就 Argument list too long）', () => {
+  assert.deepEqual(bulkPythonArgs(readFileSync(CRM, 'utf8')), []);
+});
+
+test('反例：机器检查认得出直接读库、经函数读库（递归）、整段标准输入的参数；走标准输入、锚定正则核过的一个数不算', () => {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'testdata', 'bulk-python-args.sh'), 'utf8');
+  assert.deepEqual(bulkPythonArgs(src), [
+    'a：把 $rows 当参数传给 python3 -c',
+    'b：把 $r 当参数传给 python3 -c',
+    'f：把 $rows 当参数传给 python3 -c',
+    'g：把 $rows 当参数传给 python3 -c',
+    'h：把 $n 当参数传给 python3 -c',
+  ]);
+});
+
 test('install 重跑：.env 已存在时证件密钥一个字节都不动，缺的才补（第 2 轮审查 🔴B）', () => {
   // 已有值：重装不覆盖
   const home = tmp('crm-home-');
@@ -4811,7 +4908,27 @@ test('crm-sim-restore-topup#1 crm sim-restore 拒绝：模拟器算出的地址�
   r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /✗ 问不了 TopUP 模拟器缺哪些客户登记（409）：TopUP 模拟器没启动/);
+  assert.doesNotMatch(r.stdout, /客户登记是齐的/, '问不通时不判断齐不齐（crm-sim-restore-topup-review#2 🟡1）');
   assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers']);
+  // crm-sim-restore-topup-review#1 🟡2：TopUP 模拟器问不通只影响 TopUP，MT5 要补的照补，最后退出 1
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR.split('\n').slice(0, 1).join('\n') + '\n', topupAddrs: ADDRS });
+  df = demoFake({ missing: missingOf(8000007), restore: http(200, { retcode: '0 Done', answer: { added: [8000007], skipped: [] } }),
+    topupMissing: http(409, { retcode: '409 not running', message: 'TopUP 模拟器没启动（没配端口或 Key / 签名密钥）' }) });
+  r = demoRun(['sim-restore'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 2, '不带 --confirm：MT5 照样列出、等确认：' + r.stdout);
+  assert.match(r.stdout, /TopUP 客户登记这次没有补；MT5 那块照常/);
+  assert.doesNotMatch(r.stdout, /客户登记是齐的/, '问不通时不判断齐不齐（crm-sim-restore-topup-review#2 🟡1）');
+  assert.match(r.stdout, /模拟器里少了 crm 有的 1 个 MT5 账号/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers'], '不带 --confirm 不补');
+  d = fakeDocker('', resolved(), { simAccounts: MIRROR.split('\n').slice(0, 1).join('\n') + '\n', topupAddrs: ADDRS });
+  df = demoFake({ missing: missingOf(8000007), restore: http(200, { retcode: '0 Done', answer: { added: [8000007], skipped: [] } }),
+    topupMissing: http(409, { retcode: '409 not running', message: 'TopUP 模拟器没启动（没配端口或 Key / 签名密钥）' }) });
+  r = demoRun(['sim-restore', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✓ 已补回 1 个账号：8000007/);
+  assert.doesNotMatch(r.stdout, /已补登记/);
+  assert.doesNotMatch(r.stdout, /客户登记是齐的/);
+  assert.deepEqual(simPaths(df.sim.calls()), ['POST /sim/demo/missing', 'POST /sim/topup/missing-customers', 'POST /sim/demo/restore-accounts'], 'MT5 照补、TopUP 不补');
 
   // 库里的行读不懂（多一列、链不认识、地址不像样、客户号带空格）→ 一个都不补，MT5 也不补、不问模拟器
   for (const [why, rows] of [
