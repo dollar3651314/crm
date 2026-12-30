@@ -116,6 +116,38 @@ describe('B4-2 风控客户限制', () => {
     await user.click(within(rel).getByRole('button', { name: '解除' }));
     await waitFor(() => expect(bodyOf(api, '/api/admin/risk/commission-freezes/3/release')).toHaveLength(1), LONG);
   });
+  it('crm-regression-fix-a#1 N1.8：有 FK-01 能加"禁开新账号"（提示写清不影响出金）；禁开那行解除走 /restrictions/{id}/release、提示不发站内信', async () => {
+    const user = setupUser();
+    const api = loggedIn({
+      [A30]: () => json(page([row({ id: 5, type: 'OPEN_ACCOUNT_BAN', customerNo: 'C000012', customerName: 'Rina' })])),
+      '/api/admin/risk/restrictions': () => json(row({ id: 6, type: 'OPEN_ACCOUNT_BAN' })),
+      '/api/admin/risk/restrictions/5/release': () => json(row({ id: 5, type: 'OPEN_ACCOUNT_BAN', status: 'RELEASED' })),
+    }, ME);
+    renderAt('/risk');
+    expect(await screen.findByText('C000012 · Rina', {}, LONG)).toBeInTheDocument();
+    expect(within(screen.getByRole('table')).getByText('禁开新账号')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '加限制' }));
+    const dialog = await screen.findByRole('dialog', {}, LONG);
+    await user.click(within(dialog).getByRole('combobox', { name: '限制类型' }));
+    await user.click(await screen.findByTitle('禁开新账号', {}, LONG));
+    expect(dialog).toHaveTextContent('不能再开新的交易账号');
+    expect(dialog).toHaveTextContent('出金、划转、提佣都不受影响');
+    await user.type(within(dialog).getByLabelText('客户号'), 'C000012');
+    await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '可疑多开');
+    await user.click(within(dialog).getByRole('checkbox'));
+    await user.click(within(dialog).getByRole('button', { name: '加限制' }));
+    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/restrictions')).toHaveLength(1), LONG);
+    expect(bodyOf(api, '/api/admin/risk/restrictions')[0]).toEqual({ customerNo: 'C000012', type: 'OPEN_ACCOUNT_BAN', reason: '可疑多开', confirm: true });
+
+    await user.click(screen.getByRole('button', { name: '解除' }));
+    const rel = await screen.findByRole('dialog', {}, LONG);
+    expect(rel).toHaveTextContent('可以再开交易账号');
+    await user.type(within(rel).getByLabelText('原因（必填，写进审计）'), '核查完毕');
+    await user.click(within(rel).getByRole('checkbox'));
+    await user.click(within(rel).getByRole('button', { name: '解除' }));
+    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/restrictions/5/release')).toHaveLength(1), LONG);
+  });
 });
 
 describe('B6-9g L14 风控限制时间段', () => {
