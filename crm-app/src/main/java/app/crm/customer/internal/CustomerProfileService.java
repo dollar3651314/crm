@@ -144,7 +144,11 @@ public class CustomerProfileService {
   }
 
   /** 客户列表的新筛选（crm-proto-gap-2 H6，原型 customers）：来源（注册来源 ref_source）、国家（两位代码）、上级 IB（客户号，精确） */
-  public record MoreFilter(String source, String country, String parentIb) {}
+  public record MoreFilter(String source, String country, String parentIb, Boolean badPromo) {
+    public MoreFilter(String source, String country, String parentIb) {
+      this(source, country, parentIb, null);
+    }
+  }
 
   /** 注册来源的取值（{@link app.crm.customer.api.Customers} 的 REF_*） */
   static final java.util.Set<String> SOURCES = java.util.Set.of(app.crm.customer.api.Customers.REF_LINK, app.crm.customer.api.Customers.REF_CODE,
@@ -305,6 +309,8 @@ public class CustomerProfileService {
       where.append(" AND c.id IN (").append(BY_PARENT_IB_NO).append(")");
       args.add(ib);
     }
+    // crm-proto-gap-2 新 13：注册时填了无效推广码的
+    if (Boolean.TRUE.equals(f.badPromo())) where.append(" AND c.bad_promo_reason IS NOT NULL");
   }
 
   /** 待分配池人数（首页待办 SALES_POOL 用）：和列表 unassigned=true 同一个条件、同一个数据范围 */
@@ -350,6 +356,9 @@ public class CustomerProfileService {
       m.put("salesId", rs.getObject("sales_id"));
       m.put("refSource", rs.getString("ref_source"));
       m.put("promoCode", rs.getString("promo_code"));
+      // crm-proto-gap-2 新 13：注册时手填、但无效的推广码原文和原因（只在后台看）
+      m.put("badPromoCode", rs.getString("bad_promo_code"));
+      m.put("badPromoReason", rs.getString("bad_promo_reason"));
       m.put("kycLocked", rs.getBoolean("kyc_locked"));
       m.put("kycVerifiedAt", rs.getObject("kyc_verified_at") == null ? null : String.valueOf(rs.getTimestamp("kyc_verified_at").toLocalDateTime()));
       m.put("createdAt", String.valueOf(rs.getTimestamp("created_at").toLocalDateTime()));
