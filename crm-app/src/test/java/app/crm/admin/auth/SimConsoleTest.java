@@ -212,7 +212,10 @@ class SimConsoleTest extends ApprovalTestSupport {
     assertThat(st.path("available").asBoolean()).isTrue();
     assertThat(st.path("running").asBoolean()).isTrue();
     assertThat(st.path("text").asString()).startsWith("TopUP 模拟器：在跑").contains("到账 1 笔、打款 0 笔").contains("deposit evt_AAA111 → crm-app 回 200");
-    assertThat(lastAuditExtra(sa.id()).path("simOp").asString()).isEqualTo("查看状态");
+    // crm-sim-console#2（#260 审查 🟡3）：GET 状态只读，不记操作审计；raw 只有白名单字段（🟡4）
+    assertThat(audits("模拟器操作", sa.id())).as("GET 状态不记操作审计").isZero();
+    assertThat(JSON.readTree(st.path("raw").asString())).isEqualTo(JSON.readTree("""
+        {"running":true,"paused":false,"deposits":1,"payouts":0,"deliveries":[{"type":"deposit","eventId":"evt_AAA111","status":200}]}"""));
 
     requests.clear();
     assertThat(ok("/replay", sa, Map.of("eventId", "evt_AAA111")).path("text").asString()).startsWith("已把到账回调 evt_AAA111 原样再发一次").contains("✓ crm-app 收下了（HTTP 200）");
@@ -248,6 +251,9 @@ class SimConsoleTest extends ApprovalTestSupport {
     assertThat(bad("/deposit", sa, Map.of("amount", "1"))).isEqualTo(SimConsoleController.MSG_DEPOSIT_NO);
     assertThat(bad("/deposit", sa, Map.of("customerNo", "C8M3QZ7KD2X6", "amount", "-5"))).isEqualTo(SimConsoleController.MSG_AMOUNT);
     assertThat(bad("/deposit", sa, Map.of("customerNo", "C8M3QZ7KD2X6", "amount", "1.1234567"))).isEqualTo(SimConsoleController.MSG_AMOUNT);
+    // crm-sim-console#2（#260 审查 🟡1）：0 也拒，和回调重放、deploy/crm 一致
+    assertThat(bad("/deposit", sa, Map.of("customerNo", "C8M3QZ7KD2X6", "amount", "0"))).isEqualTo(SimConsoleController.MSG_AMOUNT);
+    assertThat(bad("/deposit", sa, Map.of("customerNo", "C8M3QZ7KD2X6", "amount", "0.000000"))).isEqualTo(SimConsoleController.MSG_AMOUNT);
     assertThat(bad("/deposit", sa, Map.of("customerNo", "C8M3QZ7KD2X6", "amount", "10", "chain", "BTC"))).isEqualTo(SimConsoleController.MSG_CHAIN);
     assertThat(bad("/replay", sa, Map.of("eventId", "evt_a-b"))).startsWith(SimConsoleController.MSG_EVENT);
     assertThat(bad("/replay", sa, Map.of("eventId", "evt_abc", "amount", "0"))).endsWith(SimConsoleController.MSG_REPLAY_AMOUNT);
@@ -341,7 +347,8 @@ class SimConsoleTest extends ApprovalTestSupport {
       assertThat(r.path("ok").asBoolean()).as((String) op[0]).isFalse();
       assertThat(r.path("text").asString()).as((String) op[0]).isEqualTo(SimConsoleController.SIM_DOWN);
     }
-    assertThat(audits("模拟器操作", sa.id())).isEqualTo(6);
+    // 五个写操作各一条；状态（GET）不记（crm-sim-console#2）
+    assertThat(audits("模拟器操作", sa.id())).isEqualTo(5);
   }
 
   @Test
@@ -370,6 +377,64 @@ class SimConsoleTest extends ApprovalTestSupport {
     postJson(URL + "/trade", OFFICE_IP, Map.of("target", no(c))).andExpect(status().isUnauthorized());
     assertThat(allOps()).isEqualTo(all0);
     assertThat(requests).isEmpty();
+  }
+
+  @Test
+  @DisplayName("原始回复只给白名单字段（crm-sim-console#2，#260 审查 🟡4）：模拟器多回的字段（地址、客户、密钥样的）一个都不给前端；回调响应体截 300 字；模拟器回错只给 retcode、message")
+  void 原始回复白名单() throws Exception {
+    Who sa = who("sa", "测试环境页超管白名单");
+    long c = customer("白名单", null);
+    account(c);
+    String leak = "LEAK_9f3a";
+    replies.put("/sim/topup", new Object[] {200, """
+        {"retcode":"0 Done","x":"%1$s","answer":{"running":true,"paused":true,"customers":{"C1":{"address":"%1$s"}},"deposits":[{"address":"%1$s"},{}],
+          "payouts":[{"to":"%1$s"}],"deliveries":[%2$s{"type":"deposit","eventId":"evt_LAST","status":409,"response":"%1$s","body":"%1$s"}]}}"""
+        .formatted(leak, "{\"type\":\"deposit\",\"eventId\":\"evt_OLD\",\"status\":200},".repeat(5))});
+    JsonNode st = JSON.readTree(getOk(URL, sa).path("raw").asString());
+    assertThat(st.toString()).doesNotContain(leak).doesNotContain("customers").doesNotContain("address");
+    assertThat(st.toString().split("evt_OLD", -1)).as("6 条回调只给最近 5 条").hasSize(5);
+    assertThat(st.path("paused").asBoolean()).isTrue();
+    assertThat(st.path("deposits").asInt()).isEqualTo(2);
+    assertThat(st.path("payouts").asInt()).isEqualTo(1);
+    assertThat(st.path("deliveries")).hasSize(5);
+    assertThat(st.path("deliveries").get(4)).isEqualTo(JSON.readTree("{\"type\":\"deposit\",\"eventId\":\"evt_LAST\",\"status\":409}"));
+
+    String longRes = "R".repeat(400);
+    replies.put("/sim/topup/deposit", new Object[] {200, """
+        {"retcode":"0 Done","answer":{"eventId":"evt_W1","type":"deposit","status":200,"response":"%s","address":"%s","signature":"%s"}}""".formatted(longRes, leak, leak)});
+    JsonNode dep = JSON.readTree(ok("/deposit", sa, Map.of("customerNo", no(c), "amount", "10")).path("raw").asString());
+    assertThat(dep.toString()).doesNotContain(leak);
+    assertThat(dep.path("answer").path("eventId").asString()).isEqualTo("evt_W1");
+    assertThat(dep.path("answer").path("status").asInt()).isEqualTo(200);
+    assertThat(dep.path("answer").path("response").asString()).hasSizeLessThanOrEqualTo(301).startsWith("RRR");
+    assertThat(dep.path("answer").has("type")).isFalse();
+    replies.put("/sim/topup/replay", replies.get("/sim/topup/deposit"));
+    assertThat(ok("/replay", sa, Map.of("eventId", "evt_W1")).path("raw").asString()).doesNotContain(leak).contains("evt_W1");
+    // 白名单里的字段要是变成了对象 / 数组（模拟器改了格式），整个跳过，不把里面的东西带出去
+    replies.put("/sim/topup/replay", new Object[] {200, "{\"retcode\":\"0 Done\",\"answer\":{\"eventId\":{\"k\":\"%1$s\"},\"status\":[\"%1$s\"]}}".formatted(leak)});
+    assertThat(JSON.readTree(ok("/replay", sa, Map.of("eventId", "evt_W1")).path("raw").asString())).isEqualTo(JSON.readTree("{\"retcode\":\"0 Done\"}"));
+
+    replies.put("/sim/topup/pause", new Object[] {200, "{\"retcode\":\"0 Done\",\"answer\":{\"paused\":true,\"was\":false,\"k\":\"%s\"}}".formatted(leak)});
+    assertThat(JSON.readTree(ok("/pause", sa, Map.of("paused", true)).path("raw").asString()))
+        .isEqualTo(JSON.readTree("{\"retcode\":\"0 Done\",\"answer\":{\"paused\":true,\"was\":false}}"));
+
+    replies.put("/sim/demo/trade", new Object[] {200, """
+        {"retcode":"0 Done","answer":{"login":8300001,"symbol":"EURUSD","password":"%1$s","closed":{"position":11,"dealIn":101,"dealOut":102,"lots":0.1,
+          "priceOpen":1.1,"priceClose":1.1025,"profit":25.0,"comment":"%1$s"},"open":{"position":12,"deal":103,"lots":0.1,"price":1.1025,"x":"%1$s"},"balance":1025.0,"group":"%1$s"}}"""
+        .formatted(leak)});
+    JsonNode tr = JSON.readTree(ok("/trade", sa, Map.of("target", no(c))).path("raw").asString());
+    assertThat(tr.toString()).doesNotContain(leak);
+    assertThat(tr.path("answer").path("open").path("deal").asLong()).as("e2e 从这里取持仓成交号").isEqualTo(103);
+    assertThat(tr.path("answer").path("closed").path("dealOut").asLong()).isEqualTo(102);
+    assertThat(tr.path("answer").path("balance").asDouble()).isEqualTo(1025.0);
+
+    replies.put("/sim/deals/102", new Object[] {200, "{\"retcode\":\"0 Done\",\"answer\":{\"Deal\":102,\"Volume\":2000,\"Comment\":\"%s\"}}".formatted(leak)});
+    JsonNode dl = JSON.readTree(ok("/deal-lots", sa, Map.of("deal", "102", "lots", "0.2")).path("raw").asString());
+    assertThat(dl).isEqualTo(JSON.readTree("{\"retcode\":\"0 Done\",\"answer\":{\"Deal\":102,\"Volume\":2000}}"));
+
+    replies.put("/sim/demo/trade", new Object[] {409, "{\"retcode\":\"10019 No money\",\"message\":\"保证金不够\",\"trace\":\"%s\"}".formatted(leak)});
+    assertThat(JSON.readTree(ok("/trade", sa, Map.of("target", no(c))).path("raw").asString()))
+        .isEqualTo(JSON.readTree("{\"retcode\":\"10019 No money\",\"message\":\"保证金不够\"}"));
   }
 
   @Test

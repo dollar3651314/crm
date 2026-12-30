@@ -25,6 +25,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * 后台"测试环境"页的接口（crm-sim-console#1）：测试经理（超管）自己点"模拟入金""模拟一笔交易"等，不再找 Amos 上服务器执行
@@ -46,6 +49,19 @@ class SimConsoleController {
   static final String ACTION = "模拟器操作";
   static final String BASE = "/api/admin/sim-console";
   static final int RAW_MAX = 4000;
+  /**
+   * 给前端看的模拟器原始回复只抄这些字段（crm-sim-console#2，#260 审查 🟡4：以前整段回复原样给前端，模拟器以后多回什么都会漏出去）。
+   * 路径用 . 分层；模拟器回错时只给 retcode、message。各操作另有自己的一份
+   */
+  static final String[] RAW_ERROR = {"retcode", "message"};
+  static final String[] RAW_TOPUP_EVENT = {"retcode", "answer.eventId", "answer.status", "answer.response"};
+  static final String[] RAW_PAUSE = {"retcode", "answer.paused", "answer.was"};
+  static final String[] RAW_TRADE = {"retcode", "answer.login", "answer.symbol", "answer.closed.position", "answer.closed.dealIn", "answer.closed.dealOut",
+      "answer.closed.lots", "answer.closed.priceOpen", "answer.closed.priceClose", "answer.closed.profit", "answer.open.position", "answer.open.deal",
+      "answer.open.lots", "answer.open.price", "answer.balance"};
+  static final String[] RAW_DEAL = {"retcode", "message", "answer.Deal", "answer.Login", "answer.Symbol", "answer.Volume", "answer.Profit"};
+  /** 回调响应体（crm-app 回给模拟器的）在 raw 里最多留这么多字 */
+  static final int RAW_RESPONSE_MAX = 300;
 
   // —— 参数不对的提示（和 deploy/crm 同一句；SimConsoleTest 核对 deploy/crm 里有这些原文）——
   static final String MSG_TARGET = "客户号是 C 开头的 12 位（门户右上角、后台客户列表里的客户号，带空格也行），MT5 登录号只能是数字";
@@ -54,7 +70,7 @@ class SimConsoleController {
   static final String MSG_HOLD = "持仓手数要在 0～100 之间（最多 2 位小数；0 = 不留持仓）";
   static final String MSG_PROFIT = "平仓盈亏要是金额（最多 2 位小数，亏损写负数，绝对值不超过 1,000,000），例如 25.00 或 -12.5";
   static final String MSG_DEPOSIT_NO = "客户号只能是字母和数字（门户右上角、后台客户列表里的客户号）";
-  static final String MSG_AMOUNT = "金额要是数字（最多 6 位小数），例如 1000 或 250.5";
+  static final String MSG_AMOUNT = "金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5";
   static final String MSG_EVENT = "事件号是 evt_ 开头的一串字母数字";
   static final String MSG_REPLAY_AMOUNT = "要是大于 0 的数字（最多 6 位小数），例如 20 或 10.5";
   static final String MSG_CHAIN = "链只认 TRC20、ERC20、BSC";
@@ -112,11 +128,11 @@ class SimConsoleController {
   @LoginOnly
   @GetMapping(BASE)
   Map<String, Object> status(HttpServletRequest req) {
-    AdminContext ctx = gate(req, "GET " + BASE);
+    gate(req, "GET " + BASE);
     SimConsoleClient.Reply r = client.call("GET", "/sim/topup", null);
     Outcome o;
     if (!r.reached()) o = new Outcome(false, List.of(SIM_DOWN), null, null);
-    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 读不到模拟器状态（" + r.status() + "）"), r.status(), r.body());
+    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 读不到模拟器状态（" + r.status() + "）"), r.status(), pick(r.body(), RAW_ERROR));
     else {
       JsonNode a = r.body().path("answer");
       List<String> l = new ArrayList<>();
@@ -128,9 +144,10 @@ class SimConsoleController {
         JsonNode x = d.get(i);
         l.add("  " + x.path("type").asString("") + " " + x.path("eventId").asString("") + " → crm-app 回 " + x.path("status").asString(""));
       }
-      o = new Outcome(true, l, 200, r.body());
+      o = new Outcome(true, l, 200, statusRaw(a));
     }
-    Map<String, Object> out = done(ctx, "查看状态", "—", o);
+    // GET 只读、不改模拟器：不记操作审计（crm-sim-console#2，#260 审查 🟡3）；越权访问照样在 gate 里记
+    Map<String, Object> out = reply(o);
     out.put("available", r.reached() && r.status() == 200);
     out.put("running", r.reached() && r.body().path("answer").path("running").asBoolean(false));
     out.put("paused", r.reached() && r.body().path("answer").path("paused").asBoolean(false));
@@ -145,7 +162,7 @@ class SimConsoleController {
     String no = customerNo(str(b, "customerNo"));
     if (no == null) throw bad(MSG_DEPOSIT_NO);
     String amount = str(b, "amount");
-    if (amount == null || !AMOUNT.matcher(amount).matches()) throw bad(MSG_AMOUNT);
+    if (amount == null || !AMOUNT.matcher(amount).matches() || new BigDecimal(amount).signum() <= 0) throw bad(MSG_AMOUNT);
     String chain = str(b, "chain") == null ? "TRC20" : str(b, "chain").toUpperCase(Locale.ROOT);
     if (!List.of("TRC20", "ERC20", "BSC").contains(chain)) throw bad(MSG_CHAIN);
     String params = "客户 " + no + "，" + amount + " USDT，" + chain;
@@ -153,7 +170,7 @@ class SimConsoleController {
     SimConsoleClient.Reply r = client.call("POST", "/sim/topup/deposit", Map.of("customerId", no, "amount", amount, "chain", chain));
     Outcome o;
     if (!r.reached()) o = Outcome.refused(SIM_DOWN);
-    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 模拟器没发（" + r.status() + "）：" + r.body().path("message").asString("")), r.status(), r.body());
+    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 模拟器没发（" + r.status() + "）：" + r.body().path("message").asString("")), r.status(), pick(r.body(), RAW_ERROR));
     else {
       JsonNode d = r.body().path("answer");
       int st = d.path("status").asInt(0);
@@ -161,7 +178,7 @@ class SimConsoleController {
       if (st == 200) l.add("✓ 已发到账回调，crm-app 收下了（" + amount + " USDT，" + chain + "）：刷新门户看钱包余额");
       else l.add("✗ 已发到账回调，crm-app 回 " + st + "：" + cut(d.path("response").asString(""), 300));
       l.add("  事件号 " + d.path("eventId").asString("") + "（造\"回调重放\"：在本页\"回调重放\"填这个事件号）");
-      o = new Outcome(st == 200, l, 200, r.body());
+      o = new Outcome(st == 200, l, 200, topupRaw(r.body()));
     }
     return done(ctx, "模拟入金", params, o);
   }
@@ -182,7 +199,7 @@ class SimConsoleController {
     SimConsoleClient.Reply r = client.call("POST", "/sim/topup/replay", body);
     Outcome o;
     if (!r.reached()) o = Outcome.refused(SIM_DOWN);
-    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 模拟器没发（" + r.status() + "）：" + r.body().path("message").asString("")), r.status(), r.body());
+    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 模拟器没发（" + r.status() + "）：" + r.body().path("message").asString("")), r.status(), pick(r.body(), RAW_ERROR));
     else {
       JsonNode d = r.body().path("answer");
       int st = d.path("status").asInt(0);
@@ -192,7 +209,7 @@ class SimConsoleController {
       l.add("  事件号 " + d.path("eventId").asString(""));
       String res = cut(d.path("response").asString(""), 300);
       l.add(st == 200 ? "✓ crm-app 收下了（HTTP 200）：" + res : "✗ crm-app 回 " + st + "：" + res);
-      o = new Outcome(st == 200, l, 200, r.body());
+      o = new Outcome(st == 200, l, 200, topupRaw(r.body()));
     }
     return done(ctx, "回调重放", params, o);
   }
@@ -207,11 +224,11 @@ class SimConsoleController {
     SimConsoleClient.Reply r = client.call("POST", "/sim/topup/pause", Map.of("paused", on));
     Outcome o;
     if (!r.reached()) o = Outcome.refused(SIM_DOWN);
-    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 模拟器没改（" + r.status() + "）：" + r.body().path("message").asString("")), r.status(), r.body());
+    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 模拟器没改（" + r.status() + "）：" + r.body().path("message").asString("")), r.status(), pick(r.body(), RAW_ERROR));
     else if (on) {
       o = new Outcome(true, List.of("✓ TopUP 模拟器已暂停服务：crm 调 TopUP 一律收到 503 service_unavailable（取入金地址、打款、查到账、查付款都不通；到账、打款完成的回调照发）。",
-          "  门户入金页取新地址会提示\"入金地址暂时取不到，请稍后重试\"；测完一定要恢复：点本页\"恢复 TopUP\"（模拟器重启后仍是暂停的）"), 200, r.body());
-    } else o = new Outcome(true, List.of("✓ TopUP 模拟器已恢复服务"), 200, r.body());
+          "  门户入金页取新地址会提示\"入金地址暂时取不到，请稍后重试\"；测完一定要恢复：点本页\"恢复 TopUP\"（模拟器重启后仍是暂停的）"), 200, pick(r.body(), RAW_PAUSE));
+    } else o = new Outcome(true, List.of("✓ TopUP 模拟器已恢复服务"), 200, pick(r.body(), RAW_PAUSE));
     return done(ctx, on ? "TopUP 暂停" : "TopUP 恢复", on ? "暂停" : "恢复", o);
   }
 
@@ -268,7 +285,7 @@ class SimConsoleController {
     SimConsoleClient.Reply r = client.call("POST", "/sim/demo/trade", body);
     Outcome o;
     if (!r.reached()) o = Outcome.refused(SIM_DOWN);
-    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 没有造（模拟器回 " + r.status() + "）：" + r.body().path("message").asString("")), r.status(), r.body());
+    else if (r.status() != 200) o = new Outcome(false, List.of("✗ 没有造（模拟器回 " + r.status() + "）：" + r.body().path("message").asString("")), r.status(), pick(r.body(), RAW_ERROR));
     else {
       JsonNode a = r.body().path("answer");
       JsonNode c = a.path("closed");
@@ -288,7 +305,7 @@ class SimConsoleController {
             + c.path("dealOut").asString("") + " 查。");
       } else l.add("这个客户没有上级 IB：不产生佣金。");
       l.add("再点一次会再多 1 笔平仓成交（新成交号），已算过的成交不会重复算佣金。");
-      o = new Outcome(true, l, 200, r.body());
+      o = new Outcome(true, l, 200, pick(r.body(), RAW_TRADE));
     }
     return done(ctx, "模拟一笔交易", params, o);
   }
@@ -309,10 +326,10 @@ class SimConsoleController {
     String retcode = r.body() == null ? "" : r.body().path("retcode").asString("");
     if (!r.reached()) o = Outcome.refused(SIM_DOWN);
     else if (r.status() != 200 || !retcode.startsWith("0 ")) {
-      o = new Outcome(false, List.of("✗ 没改（模拟器回 " + r.status() + " " + retcode + "）：" + r.body().path("message").asString("")), r.status(), r.body());
+      o = new Outcome(false, List.of("✗ 没改（模拟器回 " + r.status() + " " + retcode + "）：" + r.body().path("message").asString("")), r.status(), pick(r.body(), RAW_ERROR));
     } else {
       o = new Outcome(true, List.of("✓ 已把模拟器里成交 " + deal + " 的手数改成 " + lots + "（模拟器发了一条成交修改事件 DealUpdate）",
-          "crm 下一轮 MT5 同步收到修改；这笔已经算过佣金的，按验收 R7 的 Z3 看 crm 怎么处理（后台\"佣金与日结\"、对账差异）。"), 200, r.body());
+          "crm 下一轮 MT5 同步收到修改；这笔已经算过佣金的，按验收 R7 的 Z3 看 crm 怎么处理（后台\"佣金与日结\"、对账差异）。"), 200, pick(r.body(), RAW_DEAL));
     }
     return done(ctx, "改成交手数", params, o);
   }
@@ -340,12 +357,54 @@ class SimConsoleController {
     extra.put("simStatus", o.simStatus() == null ? "—" : o.simStatus());
     extra.put("simReply", cut(o.lines().get(0), 300));
     audit.writeAlone(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "系统", "sim_console", null, ACTION, null, null, extra, ctx.ip(), null, false));
+    return reply(o);
+  }
+
+  /** 拼回复（不记审计） */
+  private static Map<String, Object> reply(Outcome o) {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("ok", o.ok());
     out.put("text", String.join("\n", o.lines()));
     out.put("simStatus", o.simStatus());
     out.put("raw", o.raw() == null ? null : cut(o.raw().toString(), RAW_MAX));
     return out;
+  }
+
+  /** 白名单：只把 paths 列出的字段（a.b.c 分层）抄进新对象，src 里其他字段一律不要；src 没有的路径、值是对象或数组的跳过 */
+  static JsonNode pick(JsonNode src, String... paths) {
+    ObjectNode out = JsonNodeFactory.instance.objectNode();
+    if (src == null) return out;
+    for (String p : paths) {
+      String[] seg = p.split("\\.");
+      JsonNode v = src;
+      for (String k : seg) v = v == null || !v.isObject() ? null : v.get(k);
+      if (v == null || v.isContainer()) continue;
+      ObjectNode at = out;
+      for (int i = 0; i < seg.length - 1; i++) at = at.has(seg[i]) ? (ObjectNode) at.get(seg[i]) : at.putObject(seg[i]);
+      at.set(seg[seg.length - 1], v);
+    }
+    return out;
+  }
+
+  /** 模拟入金、回调重放的 raw：事件号、crm-app 回的 HTTP 码、回的响应体（截 300 字） */
+  private static JsonNode topupRaw(JsonNode body) {
+    JsonNode o = pick(body, RAW_TOPUP_EVENT);
+    JsonNode res = o.path("answer").path("response");
+    if (res.isString()) ((ObjectNode) o.get("answer")).put("response", cut(res.asString(), RAW_RESPONSE_MAX));
+    return o;
+  }
+
+  /** 状态的 raw：在不在跑、暂停没有、到账 / 打款笔数、最近 5 条回调（类型、事件号、crm-app 回的 HTTP 码）；客户、地址、金额明细不给 */
+  private static JsonNode statusRaw(JsonNode a) {
+    ObjectNode o = JsonNodeFactory.instance.objectNode();
+    o.put("running", a.path("running").asBoolean(false));
+    o.put("paused", a.path("paused").asBoolean(false));
+    o.put("deposits", a.path("deposits").size());
+    o.put("payouts", a.path("payouts").size());
+    ArrayNode recent = o.putArray("deliveries");
+    JsonNode d = a.path("deliveries");
+    for (int i = Math.max(0, d.size() - 5); i < d.size(); i++) recent.add(pick(d.get(i), "type", "eventId", "status"));
+    return o;
   }
 
   /** 客户号：去空格、转大写；旧号 KH-日期-序号原样，新号去 -、O→0、I/L→1 后要像 C + 11 位（和 deploy/crm demo-trade 同一规则）；不像 → null */

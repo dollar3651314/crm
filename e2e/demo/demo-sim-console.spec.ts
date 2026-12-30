@@ -90,7 +90,8 @@ test('主流程：超管在后台模拟入金 → 门户钱包到账；模拟一
   expect(holdDeal).toBeGreaterThan(deal);
   await expect.poll(async () => (await accounts(portal)).find((a) => a.login === acc0.login)?.positions, { timeout: 30_000 }).toBe(positions0 + 1);
   await page.screenshot({ path: 'test-results/sim-console-trade.png', fullPage: true });
-  expect(audits() - audits0, '状态 1 次 + 入金 1 次 + 交易 1 次，各一条审计').toBe(3);
+  // crm-sim-console#2：打开页面读状态（GET）不记审计，只有入金、交易这两次写操作各一条
+  expect(audits() - audits0, '入金 1 次 + 交易 1 次，各一条审计；读状态不记').toBe(2);
   expect(sql(`SELECT JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.simOp')) FROM audit_log WHERE action = '模拟器操作' ORDER BY id DESC LIMIT 1;`)).toBe('模拟一笔交易');
 
   // ③ 回调重放：同一个事件号原样再发 → crm 只入账一次
@@ -143,7 +144,13 @@ test('意外情况都被拒、不留副作用：参数不对、客户不存在�
   const bad = page.waitForResponse((r) => new URL(r.url()).pathname === `${BASE}/deposit`);
   await page.getByTestId('sim-con-deposit').click();
   expect((await bad).status()).toBe(400);
-  await expect(page.getByTestId('sim-con-deposit-error')).toHaveText('金额要是数字（最多 6 位小数），例如 1000 或 250.5');
+  await expect(page.getByTestId('sim-con-deposit-error')).toHaveText('金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5');
+  // 金额 0 也拒（crm-sim-console#2：和回调重放、命令行一样要大于 0）
+  await page.getByTestId('sim-con-deposit-amount').fill('0');
+  const zero = page.waitForResponse((r) => new URL(r.url()).pathname === `${BASE}/deposit`);
+  await page.getByTestId('sim-con-deposit').click();
+  expect((await zero).status()).toBe(400);
+  await expect(page.getByTestId('sim-con-deposit-error')).toHaveText('金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5');
 
   // 客户不存在
   await page.getByTestId('sim-con-deposit-no').fill('C000 0000 0000');

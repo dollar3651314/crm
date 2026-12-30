@@ -63,7 +63,7 @@ test('模拟一笔交易：默认 0.1 手、+25、持仓 0.1、EURUSD；模拟�
 test('参数不对（后端 400）：显示后端的提示原文；回调重放不填金额只发事件号，填了才带金额；暂停 / 恢复；改成交手数', async () => {
   const f = loggedIn({
     [B]: () => json(STATUS),
-    [`${B}/deposit`]: () => apiError(400, 'BAD_PARAM', '金额要是数字（最多 6 位小数），例如 1000 或 250.5'),
+    [`${B}/deposit`]: () => apiError(400, 'BAD_PARAM', '金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5'),
     [`${B}/replay`]: () => json({ ok: true, text: '已把到账回调 evt_A 原样再发一次', simStatus: 200, raw: null }),
     [`${B}/pause`]: () => json({ ok: true, text: '✓ TopUP 模拟器已恢复服务', simStatus: 200, raw: null }),
     [`${B}/deal-lots`]: () => json({ ok: true, text: '✓ 已把模拟器里成交 102 的手数改成 0.2', simStatus: 200, raw: null }),
@@ -73,7 +73,7 @@ test('参数不对（后端 400）：显示后端的提示原文；回调重放�
   await screen.findByTestId('sim-con-status-text');
   await user.type(screen.getByTestId('sim-con-deposit-amount'), 'abc');
   await user.click(screen.getByTestId('sim-con-deposit'));
-  expect(await screen.findByTestId('sim-con-deposit-error')).toHaveTextContent('金额要是数字（最多 6 位小数），例如 1000 或 250.5');
+  expect(await screen.findByTestId('sim-con-deposit-error')).toHaveTextContent('金额要是大于 0 的数字（最多 6 位小数），例如 1000 或 250.5');
 
   await user.type(screen.getByTestId('sim-con-replay-event'), 'evt_A');
   await user.click(screen.getByTestId('sim-con-replay'));
