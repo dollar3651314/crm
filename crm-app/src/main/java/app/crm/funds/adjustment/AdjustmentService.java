@@ -1,5 +1,6 @@
 package app.crm.funds.adjustment;
 
+import app.crm.common.money.Amounts;
 import app.crm.admin.api.AdminContext;
 import app.crm.approval.api.Approval;
 import app.crm.approval.api.ApprovalCenter;
@@ -425,6 +426,7 @@ public class AdjustmentService implements AdjustmentOps {
     if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
       throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
     }
+    Amounts.requireNotTooLarge(amount);
     return amount.setScale(2);
   }
 

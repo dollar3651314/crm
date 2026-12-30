@@ -137,3 +137,23 @@ test('crm-regression-fix-b#1 第 3 项：英文界面调账的系统说明（"�
   expect(rows[0]).not.toHaveTextContent('调账审批通过');
   expect(rows[1]).toHaveTextContent('扣回多加的余额');
 });
+
+test('🟡14 被驳回的出金写"已驳回"、付款失败退回的写"付款失败，已退回钱包"，和出金页同一个说法；划转失败仍是"失败"；状态筛选有这两项', async () => {
+  const calls = backend({ 'GET /api/portal/fund-records': { body: { ...PAGE, items: [
+    rec({ kind: 'WITHDRAW', type: 'WITHDRAW', status: 'REJECTED', state: 'REJECTED', amount: '-10.00' }),
+    rec({ kind: 'WITHDRAW', type: 'WITHDRAW', status: 'REFUNDED', state: 'PAY_FAILED', amount: '-11.00', createdAt: '2026-12-15T07:00:00' }),
+    rec({ kind: 'TRANSFER', type: 'MT5_TO_WALLET', status: 'FAILED', state: 'FAILED', amount: '15.00', chain: null, login: 5100001, createdAt: '2026-12-14T07:00:00' }),
+  ], total: 3 } } });
+  renderAt('/records');
+  const table = await screen.findByTestId('rec-table');
+  const rows = within(table).getAllByRole('row').slice(1);
+  expect(rows[0]).toHaveTextContent('已驳回');
+  expect(rows[0]).not.toHaveTextContent('失败');
+  expect(rows[1]).toHaveTextContent('付款失败，已退回钱包');
+  expect(rows[2]).toHaveTextContent('失败');
+  await userEvent.click(within(screen.getByTestId('rec-state')).getByRole('combobox'));
+  await userEvent.click(await screen.findByTitle('已驳回'));
+  await waitFor(() => expect(calls.some((c) => c.path.includes('state=REJECTED'))).toBe(true));
+  await userEvent.click(within(screen.getByTestId('rec-state')).getByRole('combobox'));
+  expect(await screen.findByTitle('付款失败，已退回钱包')).toBeInTheDocument();
+});

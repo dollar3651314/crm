@@ -8,7 +8,7 @@ package app.crm.approval.api;
  *
  * @param typeNameZh 类型的中文名（站内信文案用；approval_type.name_zh）
  * @param typeNameEn 类型的英文名
- * @param amount 金额类审批（出金、调账、提佣）通过时的金额（绝对值，USD；{@link ApprovalTypeHandler#approvedAmount}），别的为 null。
+ * @param amount 金额类审批（出金、调账、提佣）通过时的金额（绝对值，USDT；{@link ApprovalTypeHandler#approvedAmount}），别的为 null。
  *     B6-10：approval 模块的 LargeAmountAlerts 按它发 N13 安全提醒（说明书 32 的 E-46 单笔 ≥ 5,000、E-47 审批人当天累计跨 20,000 档）
  * @param reviewerName 审批人名字（只在带 amount 时给，提醒里写；不再去读员工表）
  * @param typeNotifies 这种类型通过 / 驳回时自己发通知（{@link ApprovalTypeHandler#notifiesOwnResult}，E-05、E-14……）；false = 由通知中心给员工发起人发站内信

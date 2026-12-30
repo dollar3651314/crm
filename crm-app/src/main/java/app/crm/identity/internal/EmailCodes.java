@@ -119,6 +119,14 @@ public class EmailCodes {
    * <p>用掉这一条改成条件更新 {@code WHERE used_at IS NULL AND tries < 5}：两个人同时输对，只有一个人能改成。
    */
   public void verify(String emailLc, String purpose, String code, String ip) {
+    consume(check(emailLc, purpose, code, ip));
+  }
+
+  /**
+   * 只核对、不用掉（crm-regression-fix-a#1 X11 / X34：出金先核码、再查金额和限制，被业务规则拒时码还能再用）：
+   * 规则和 {@link #verify} 相同（错一次照样记一次、第 5 次作废），对上了返回这条码的编号，交给 {@link #consume} 在建单的事务里用掉。
+   */
+  public long check(String emailLc, String purpose, String code, String ip) {
     verifyIpLimit(ip);
     // 输入上限（方案 5.1）：超过 64 个字符的码不可能对，不查库、不算一次尝试
     if (code != null && code.length() > MAX_CODE_INPUT) throw invalid(WRONG);
@@ -136,7 +144,13 @@ public class EmailCodes {
       int tries = attempts.fail(r.id(), MAX_TRIES, now);
       throw invalid(tries >= MAX_TRIES ? USED_UP : WRONG);
     }
-    int changed = jdbc.update("UPDATE customer_email_code SET used_at = ? WHERE id = ? AND used_at IS NULL AND tries < ?", now, r.id(), MAX_TRIES);
+    return r.id();
+  }
+
+  /** 用掉 {@link #check} 核对过的那条码（条件更新：两个请求同时用同一个码，只有一个改得成，另一个 400 USED_UP）；放在调用方事务里，事务回滚码就没用掉 */
+  public void consume(long codeId) {
+    int changed = jdbc.update("UPDATE customer_email_code SET used_at = ? WHERE id = ? AND used_at IS NULL AND tries < ?", ClockConfig.utc(clock), codeId,
+        MAX_TRIES);
     if (changed != 1) throw invalid(USED_UP);
   }
 

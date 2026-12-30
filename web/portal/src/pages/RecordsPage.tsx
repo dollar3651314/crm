@@ -17,7 +17,7 @@ import { sysText } from '../lib/sysText';
 const FALLBACK = '30d' as const;
 const PAGE = 20;
 
-const STATE_COLOR: Record<string, string> = { DONE: 'green', IN_PROGRESS: 'gold', PARTIAL: 'orange', FAILED: 'red', CANCELLED: 'default', REVERSED: 'red' };
+const STATE_COLOR: Record<string, string> = { DONE: 'green', IN_PROGRESS: 'gold', PARTIAL: 'orange', FAILED: 'red', REJECTED: 'red', PAY_FAILED: 'red', CANCELLED: 'default', REVERSED: 'red' };
 
 function useNarrow(): boolean {
   const q = '(max-width: 760px)';

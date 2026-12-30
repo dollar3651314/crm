@@ -65,6 +65,16 @@ export async function api<T>(path: string, body?: unknown, init?: RequestInit): 
   return data as T;
 }
 
+/**
+ * 发码被 429 拦时还要等几秒（retryAfter，向上取整；不是 429 或没给返回 0）。四个发码页面用它让"发送验证码"按钮进入同样的倒计时、置灰
+ * （crm-regression-fix-a#1：冷却期内点发码只提示"操作太频繁"、按钮不显示倒计时）。
+ */
+export function cooldownSeconds(e: unknown): number {
+  if (!(e instanceof ApiError) || e.status !== 429) return 0;
+  const s = Number(e.extra.retryAfter);
+  return Number.isFinite(s) && s > 0 ? Math.ceil(s) : 0;
+}
+
 /** 429 的"x 分钟"：retryAfter 秒向上取整成分钟（方案 3 通用规则：前端分不出是哪种限流，一律通用） */
 export function retryMinutes(e: ApiError): number {
   const s = Number(e.extra.retryAfter);

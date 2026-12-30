@@ -58,6 +58,7 @@ export const LISTS = [
   { file: ARCH + 'ParentIbIdSpaceTest.java', kind: 'set', field: 'SKIP', what: '解析不了的 parent_ib_id 片段' },
   { file: ARCH + 'SharedRowsGuardTest.java', kind: 'set', field: 'RESTORES', what: '标了 @RestoresSharedRows 的类' },
   { file: ARCH + 'DataScopeEndpointsTest.java', kind: 'set', field: 'WHITELIST', what: '整个控制器不查数据范围的白名单' },
+  { file: ARCH + 'CurrencyUnitTest.java', kind: 'set', field: 'LEGACY_SEEDS', what: '种子还写 USD、上线清单 G1 后台手改的通知模板键' },
   { file: 'crm-app/src/test/java/app/crm/admin/auth/AuditCategoriesTest.java', kind: 'set', field: 'KNOWN_EXTRA_HIGH', what: '权限点不是 ★、审计却标高危的已知名单' },
   { file: 'web/admin/src/config/listCatalog.json', kind: 'catalogGap', what: '列表时间筛选缺口（timeDefault 为 gap 的列表）' },
   { file: 'crm-app/src/test/java/app/crm/portal/ExternalIdLeakContractTest.java', coveredBy: 'check-leak-baseline.mjs', what: '编号泄露已知问题（PENDING / BASELINE）' },

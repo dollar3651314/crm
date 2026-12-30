@@ -71,7 +71,7 @@ test('AC-11-57 日结后：待结算 0、佣金钱包 12.00、可提 12.00；佣
   renderAt();
   expect(await screen.findByTestId('c-balance')).toHaveTextContent('12.00');
   expect(screen.getByTestId('c-pending')).toHaveTextContent('0.00');
-  expect(screen.getByText(/你的佣金已被冻结：已冻结的日结 6.00 USD/)).toBeInTheDocument();
+  expect(screen.getByText(/你的佣金已被冻结：已冻结的日结 6.00 USDT/)).toBeInTheDocument();
 });
 
 test('不是 IB：显示"你还不是 IB"', async () => {
@@ -107,6 +107,18 @@ test('AC-11-03 提佣：填 10.00 → 确认提佣 → 带同一个请求编号 
   fireEvent.click(within(card).getByTestId('wd-cancel'));
   await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === `/api/portal/ib/withdrawals/${rid}/cancel`)).toBe(true));
   expect(await within(card).findByText('已撤回')).toBeInTheDocument();
+});
+
+test('🟡14 提佣被财务驳回：记录写"已驳回"（和出金同一个说法），金额单位是 USDT', async () => {
+  backend({
+    'GET /api/portal/ib/commission-summary': { body: { ...SUMMARY, pending: '0.00', balance: '12.00', available: '12.00' } },
+    'GET /api/portal/ib/withdrawals': { body: { items: [{ ref: 'r1', amount: '10.00', status: 'REJECTED', cancellable: false, processing: false, createdAt: '2027-01-06T01:00:00' }] } },
+  });
+  renderAt();
+  const card = await screen.findByTestId('cwd');
+  expect(await within(card).findByText('已驳回')).toBeInTheDocument();
+  expect(within(card).queryByText('未通过')).toBeNull();
+  expect(card).toHaveTextContent('金额 USDT');
 });
 
 test('AC-11-10 超过可提：后端回 COMMISSION_OVER_AVAILABLE → 提示最多可提；佣金被冻结时按钮灰', async () => {

@@ -187,6 +187,8 @@ jobs:
         run: node scripts/check-sys-text.mjs
       - name: 界面不露内部编号（i18n 文案、资金单说明英文里不许有 FL-Q21、O2、N13、Amos 这类评审编号和人名；权限点 ZJ-01 照常写；crm-regression-fix-b 🟡15）
         run: node scripts/check-ui-codes.mjs
+      - name: 金额单位全站只写 USDT（前端字面量、JSX 文字、i18n 不许单独写 USD；后端由 arch/CurrencyUnitTest 管；USD / USDT 混用第 2 次，C165 ③）
+        run: node scripts/check-usdt.mjs
       - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和所在分支比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
         env:
           # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）

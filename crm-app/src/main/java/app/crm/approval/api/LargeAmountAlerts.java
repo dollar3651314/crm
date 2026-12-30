@@ -52,9 +52,9 @@ public class LargeAmountAlerts {
     String money = amount.toPlainString();
     if (amount.compareTo(params.largeAmount()) >= 0) {
       mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
-          .put("what", "大额审批通过：" + e.typeNameZh() + " " + e.no() + " " + money + " USD", "Large approval: " + e.typeNameEn() + " " + e.no() + " " + money + " USD")
-          .put("detail", "审批单 " + e.no() + "（" + e.typeNameZh() + "），金额 " + money + " USD，审批人 " + who + "（员工号 " + e.reviewerId() + "）。",
-              "Approval " + e.no() + " (" + e.typeNameEn() + "), amount " + money + " USD, approved by " + who + " (staff ID " + e.reviewerId() + ")."));
+          .put("what", "大额审批通过：" + e.typeNameZh() + " " + e.no() + " " + money + " USDT", "Large approval: " + e.typeNameEn() + " " + e.no() + " " + money + " USDT")
+          .put("detail", "审批单 " + e.no() + "（" + e.typeNameZh() + "），金额 " + money + " USDT，审批人 " + who + "（员工号 " + e.reviewerId() + "）。",
+              "Approval " + e.no() + " (" + e.typeNameEn() + "), amount " + money + " USDT, approved by " + who + " (staff ID " + e.reviewerId() + ")."));
     }
     dayTotal(e.reviewerId(), who, amount, e.no());
   }
@@ -68,9 +68,9 @@ public class LargeAmountAlerts {
     if (a.compareTo(params.largeAmount()) < 0) return;
     String money = a.toPlainString();
     mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
-        .put("what", "TG-1 前人工核对后退回出金：" + txNo + " " + money + " USD", "Withdrawal refunded after a manual check (before TG-1): " + txNo + " " + money + " USD")
-        .put("detail", "出金单 " + txNo + "，金额 " + money + " USD 已退回客户钱包，操作人 " + staffName + "（员工号 " + staffId + "）。",
-            "Withdrawal " + txNo + ", " + money + " USD returned to the customer's wallet by " + staffName + " (staff ID " + staffId + ")."));
+        .put("what", "TG-1 前人工核对后退回出金：" + txNo + " " + money + " USDT", "Withdrawal refunded after a manual check (before TG-1): " + txNo + " " + money + " USDT")
+        .put("detail", "出金单 " + txNo + "，金额 " + money + " USDT 已退回客户钱包，操作人 " + staffName + "（员工号 " + staffId + "）。",
+            "Withdrawal " + txNo + ", " + money + " USDT returned to the customer's wallet by " + staffName + " (staff ID " + staffId + ")."));
   }
 
   private void dayTotal(long reviewerId, String who, BigDecimal amount, String no) {
@@ -90,9 +90,9 @@ public class LargeAmountAlerts {
     String line = String.format(java.util.Locale.ROOT, "%,d", tierSize.multiply(BigDecimal.valueOf(tier)).setScale(0, RoundingMode.UNNECESSARY).longValueExact());
     String sum = String.format(java.util.Locale.ROOT, "%,.2f", total.setScale(2, RoundingMode.HALF_UP));
     mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
-        .put("what", "审批人当天累计通过金额跨过 " + line + " USD：" + who + "（员工号 " + reviewerId + "）", "Approver's total for the day passed " + line + " USD: " + who + " (staff ID " + reviewerId + ")")
-        .put("detail", "审批人 " + who + "（员工号 " + reviewerId + "）服务器日 " + day + " 通过的出金、调账、提佣合计 " + sum + " USD（最近一张 " + no + "）。",
-            "Approver " + who + " (staff ID " + reviewerId + ") approved withdrawals, adjustments and commission withdrawals totalling " + sum + " USD on server day "
+        .put("what", "审批人当天累计通过金额跨过 " + line + " USDT：" + who + "（员工号 " + reviewerId + "）", "Approver's total for the day passed " + line + " USDT: " + who + " (staff ID " + reviewerId + ")")
+        .put("detail", "审批人 " + who + "（员工号 " + reviewerId + "）服务器日 " + day + " 通过的出金、调账、提佣合计 " + sum + " USDT（最近一张 " + no + "）。",
+            "Approver " + who + " (staff ID " + reviewerId + ") approved withdrawals, adjustments and commission withdrawals totalling " + sum + " USDT on server day "
                 + day + " (latest: " + no + ")."));
   }
 
