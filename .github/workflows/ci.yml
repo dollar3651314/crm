@@ -200,6 +200,8 @@ jobs:
         env:
           # 基准 = PR 的目标分支；push 事件和所在分支比（同上），这时只剩"整棵树没有重复号"在起作用
           BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+          # 预留表（db/migration-reserved.json）新加的号要在 PR 正文写"预留迁移号 V<号>：<原因>"（#236 审查 🟡3）；正文只经环境变量传，不插进 run 脚本（防注入）；push 事件为空
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/check-migration-order.mjs --base-ref origin/$BASE_REF
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
         run: node scripts/check-checks.mjs
@@ -519,24 +521,29 @@ jobs:
             sleep 2
           done
           echo "crm-app 3 分钟内没起来"; exit 1
-      # crm-e2e-job-time#1：浏览器和系统包（库、字体）的 .deb 按 e2e/package-lock.json + runner 镜像版本缓存，命中时不 apt-get update（scripts/ci-playwright.sh）；
-      # 以前 --with-deps 每次 apt-get update，#231 镜像源慢时这一步 4.5 分钟
-      - name: runner 镜像版本（Playwright 缓存的键）
+      # crm-e2e-job-time#1：浏览器和系统包（库、字体）的 .deb 缓存，命中时不 apt-get update（scripts/ci-playwright.sh）；
+      # 以前 --with-deps 每次 apt-get update，#231 镜像源慢时这一步 4.5 分钟。
+      # 缓存键 = runner 镜像版本 + 缺的系统包清单的哈希（#238 审查 🟡2：缺的包变了就换键、存新的）+ e2e/package-lock.json；
+      # v3：#238 审查 🟡1 起缓存里带 sha256 清单，旧缓存没有清单，换键丢掉
+      - name: 装 Playwright 的 npm 依赖、算缺的系统包（缓存键用）
         id: pwkey
-        run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-      # 键里的 v2：#238 第二版存进缓存的 .deb 混进了已装包的升级包（dpkg -i 装不上），换键丢掉
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          missing="$(../scripts/ci-playwright.sh missing)"
+          echo "缺的系统包：${missing:-无}"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "missing=$(printf '%s' "$missing" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: 缓存 Playwright 浏览器和系统包
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
         with:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/ci-playwright-debs
-          key: playwright-v2-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
+          key: playwright-v3-${{ steps.pwkey.outputs.image }}-${{ steps.pwkey.outputs.missing }}-${{ hashFiles('e2e/package-lock.json') }}
       - name: 装 Playwright
         working-directory: e2e
-        run: |
-          npm ci --no-audit --no-fund
-          ../scripts/ci-playwright.sh
+        run: ../scripts/ci-playwright.sh install
       - name: 冒烟
         working-directory: e2e
         env:
@@ -577,6 +584,83 @@ jobs:
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）
         run: scripts/web-tls-check.sh crm-web:local crm-net
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: test-reports-e2e--a${{ github.run_attempt }}
+          path: e2e/reports/
+          retention-days: 7
+          if-no-files-found: error
+      # if: always()（B8-3 协调）：job 被取消（超时）时也打印，成功时多打一份日志无害
+      - name: 打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1；失败、取消、成功都打）
+        if: always()
+        # 只用 docker 命令，不用 docker compose：compose 要先解析 compose.yml 里的必填变量（CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV），
+        # 以前这一步自己就报"缺变量"退出，什么日志都没打出来（第 2 批 PR-③ 收尾发现）
+        run: |
+          docker ps -a --filter label=com.docker.compose.project=crm
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            docker inspect -f '{{.Name}} 重启={{.RestartCount}} OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$c"
+          done
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            echo "===== $c（最后 200 行）"
+            docker logs --tail 200 "$c" 2>&1
+          done
+      # trace 里记着请求头：带测试管理员令牌的用例已关掉 trace（e2e/tests/smoke.spec.ts），这里再按令牌原文扫一遍，含令牌的文件删掉不上传（PR #8 运维安全 🟡1）
+      - name: 失败时去掉含测试管理员令牌的 trace
+        if: failure()
+        run: scripts/scrub-traces.sh e2e/test-results
+      - name: 失败时上传 Playwright trace 和截图
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: e2e-traces--a${{ github.run_attempt }}
+          path: e2e/test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  # 生产机主流程（crm-e2e-job-time#2，b1）：以前接在 e2e 冒烟后面，e2e 整个 job 22～28 分钟、离 30 分钟上限太近（#231 被取消）。
+  # 挪成单独的 job、和冒烟并行；照旧是必过项（ci-ok 的 needs 里有它）。它不产出 JUnit 报告，coverage-run 不用等它。
+  # 自己打 jar、前端，再 docker build 出 crm-app / crm-mt-gateway / crm-web 的 :local 镜像（和 e2e 里 compose.build.yml 构建的同名、同上下文），
+  # deploy-mainflow.sh 拿它们推进本机镜像仓库当 production 标签。age 不预装：crm install --production 照生产机的样子自己用系统包装（以前 e2e 先装好了，这条路没走到）。
+  # 它不产出报告也没少算：以前这两步在 e2e 里也不写 e2e/reports（#238 head e8a6c24a 的 test-reports-e2e 只有 junit-e2e.xml、inferred-hits、job-inferred-hits、
+  # deploy/crm.test.mjs 的报告，都在主流程开始前写完；主流程起的生产编排里没有 mt5-sim，不产生推断标记计数）。
+  # job 限时 20 分钟。最坏估计：准备约 5 分钟（Maven 缓存第一次没命中、拉基础镜像）+ 主流程（步骤自己限时 12 分钟，正常约 6 分钟）+ 备份约 1.5 分钟 ≈ 18.5 分钟。
+  # 镜像源慢（#231 第 1 次：apt-get update 3 分钟、1.6 MB 的 age 下了 1 分钟）落在主流程里 install --production 装 age 那一步，约多 4 分钟，主流程约 10.5 分钟，仍在 12 分钟内；
+  # 后面装 auditd 的 apt-get update 列表已是新的（#231 那次全是 Hit，14 秒）
+  prod-mainflow:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 打 jar（生产编排只有 crm-app、mt-gateway；测试在各自的 job 里跑）
+        run: mvn -B -ntp -pl mt-gateway,crm-app compile jar:jar spring-boot:repackage
+      - name: 打前端
+        run: |
+          for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
+      - name: 打镜像（crm-app、crm-mt-gateway、crm-web 的 :local，同 deploy/compose.build.yml 的构建上下文）
+        run: |
+          docker build -q -t crm-app:local crm-app
+          docker build -q -t crm-mt-gateway:local mt-gateway
+          docker build -q -t crm-web:local web
       # 第 8 批 B8-1 主流程（C166）：这台一次性虚拟机当"装好 Docker 的空机器"，真跑 install --production → setup → 自动发布启动 → operators list → rollback → update --resume。
       # 和真生产机不一样的地方（本机镜像仓库、假外部密钥、执行人核对放行）写在脚本开头
       # 步骤限时 12 分钟（正常约 6 分钟）：超时算这一步失败、job 不被取消，后面的诊断照样跑（B8-3 协调：以前 wait_for 1200 秒比 job 剩余时间长）
@@ -601,19 +685,9 @@ jobs:
         if: always() && needs.changes.outputs.occupy443 == 'true'
         run: |
           sudo pkill -f 'python3 -m http.server 443' || true
-      - name: 上传测试报告
+      # if: always()：job 被取消（超时）时也打印
+      - name: 打印容器状态、定时器日志（失败、取消、成功都打）
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
-        with:
-          name: test-reports-e2e--a${{ github.run_attempt }}
-          path: e2e/reports/
-          retention-days: 7
-          if-no-files-found: error
-      # if: always()（B8-3 协调）：job 被取消（超时）时也打印，成功时多打一份日志无害
-      - name: 打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1；失败、取消、成功都打）
-        if: always()
-        # 只用 docker 命令，不用 docker compose：compose 要先解析 compose.yml 里的必填变量（CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV），
-        # 以前这一步自己就报"缺变量"退出，什么日志都没打出来（第 2 批 PR-③ 收尾发现）
         run: |
           docker ps -a --filter label=com.docker.compose.project=crm
           for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
@@ -625,18 +699,6 @@ jobs:
           done
           # 生产机主流程装了 crm-deploy.timer：它每分钟的 crm update 的输出（工具不打印密钥的值）
           if systemctl list-unit-files crm-deploy.service >/dev/null 2>&1; then sudo journalctl -u crm-deploy.service --no-pager -n 120 || true; fi
-      # trace 里记着请求头：带测试管理员令牌的用例已关掉 trace（e2e/tests/smoke.spec.ts），这里再按令牌原文扫一遍，含令牌的文件删掉不上传（PR #8 运维安全 🟡1）
-      - name: 失败时去掉含测试管理员令牌的 trace
-        if: failure()
-        run: scripts/scrub-traces.sh e2e/test-results
-      - name: 失败时上传 Playwright trace 和截图
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
-        with:
-          name: e2e-traces--a${{ github.run_attempt }}
-          path: e2e/test-results/
-          retention-days: 7
-          if-no-files-found: warn
 
   # 演示数据（crm-demo-env#1，Amos 2026-12-25"没有 MT5 测试服，做一个模拟数据出来，让我将 crm 跑起来"）：装 → crm demo-seed → 门户入金经 TopUP 模拟器到账。
   # 单独一个 job（#214 审查 🟡A：接在 e2e 后面会把 e2e 推到 30 分钟上限边上；🔴3：在 e2e 的整套上重起容器会丢掉主冒烟的日志、少扫）：
@@ -720,24 +782,29 @@ jobs:
             sleep 2
           done
           echo "crm-app 3 分钟内没起来"; exit 1
-      # crm-e2e-job-time#1：浏览器和系统包（库、字体）的 .deb 按 e2e/package-lock.json + runner 镜像版本缓存，命中时不 apt-get update（scripts/ci-playwright.sh）；
-      # 以前 --with-deps 每次 apt-get update，#231 镜像源慢时这一步 4.5 分钟
-      - name: runner 镜像版本（Playwright 缓存的键）
+      # crm-e2e-job-time#1：浏览器和系统包（库、字体）的 .deb 缓存，命中时不 apt-get update（scripts/ci-playwright.sh）；
+      # 以前 --with-deps 每次 apt-get update，#231 镜像源慢时这一步 4.5 分钟。
+      # 缓存键 = runner 镜像版本 + 缺的系统包清单的哈希（#238 审查 🟡2：缺的包变了就换键、存新的）+ e2e/package-lock.json；
+      # v3：#238 审查 🟡1 起缓存里带 sha256 清单，旧缓存没有清单，换键丢掉
+      - name: 装 Playwright 的 npm 依赖、算缺的系统包（缓存键用）
         id: pwkey
-        run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-      # 键里的 v2：#238 第二版存进缓存的 .deb 混进了已装包的升级包（dpkg -i 装不上），换键丢掉
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          missing="$(../scripts/ci-playwright.sh missing)"
+          echo "缺的系统包：${missing:-无}"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "missing=$(printf '%s' "$missing" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: 缓存 Playwright 浏览器和系统包
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
         with:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/ci-playwright-debs
-          key: playwright-v2-${{ steps.pwkey.outputs.image }}-${{ hashFiles('e2e/package-lock.json') }}
+          key: playwright-v3-${{ steps.pwkey.outputs.image }}-${{ steps.pwkey.outputs.missing }}-${{ hashFiles('e2e/package-lock.json') }}
       - name: 装 Playwright
         working-directory: e2e
-        run: |
-          npm ci --no-audit --no-fund
-          ../scripts/ci-playwright.sh
+        run: ../scripts/ci-playwright.sh install
       - name: crm demo-seed → 门户、后台看数据 → 门户入金经模拟器到账
         working-directory: e2e
         env:
@@ -886,7 +953,7 @@ jobs:
 
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:
-    needs: [changes, basic, main-ancestor, mt5-sim, maven-osv, gateway, backend, web, e2e, e2e-demo, coverage-run]
+    needs: [changes, basic, main-ancestor, mt5-sim, maven-osv, gateway, backend, web, e2e, prod-mainflow, e2e-demo, coverage-run]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

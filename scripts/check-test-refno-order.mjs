@@ -15,7 +15,8 @@
 // **这个检查自己能被怎么骗**：
 //   拦了（反例在 .test.mjs 的"绕过："用例）：大写、反引号、表别名、ASC / DESC、BINARY / COLLATE、只套字符串函数（SUBSTRING_INDEX、LOWER、CONCAT）
 //     不转数字、拆在几段字面量和同文件常量里、String.format 的 %s、文本块、子查询和 GROUP_CONCAT 里的 ORDER BY、e2e 模板字面量。
-//   拦不了（只能靠审查）：按位置排（ORDER BY 2，第 2 列是 ref_no）、按 SELECT 里起的别名排（SELECT ref_no AS r … ORDER BY r）、
+//   按位置排：语句里任何地方出现 ref_no，ORDER BY 里就不许有纯数字位置（ORDER BY 2、2 DESC；#237 审查 🟡1）——第几列是 ref_no 脚本数不准（SELECT *、子查询），一律改成写列名。
+//   拦不了（只能靠审查）：语句里不出现 ref_no 字样的按位置排（SELECT * … ORDER BY 2）、按 SELECT 里起的别名排（SELECT ref_no AS r … ORDER BY r）、
 //     列名是变量或别的文件的常量拼出来的、项里随便带个 + 0 以外的无关运算也算"转了数字"、不经过 SQL 的排序（Java 里 sort 字符串）、
 //     main 代码里的排序（页面显示顺序，不在本检查里）。
 // 用法：node scripts/check-test-refno-order.mjs（在仓库根目录）；有问题退出码 1。
@@ -32,17 +33,29 @@ const ARITH = new Set(['+', '-', '*', '/']);
 const END_WORDS = new Set(['limit', 'offset', 'for', 'lock', 'union', 'separator', 'into', 'window', 'intersect', 'except']);
 export const HINT = "改成按数字排（同 ReconMt5Test.diffs()）：CAST(SUBSTRING_INDEX(ref_no, ':', 1) AS UNSIGNED), CAST(IF(LOCATE(':', ref_no) > 0, SUBSTRING_INDEX(ref_no, ':', -1), '0') AS UNSIGNED)";
 
-/** 一段 SQL 里按字符串排 ref_no 的排序项（每项是记号数组），空 = 没问题 */
+/** 排序项是不是纯数字位置（ORDER BY 2、ORDER BY 2 DESC） */
+function positional(item) {
+  const xs = item.length > 1 && (item[item.length - 1].w === 'asc' || item[item.length - 1].w === 'desc') ? item.slice(0, -1) : item;
+  if (xs.length !== 1 || typeof xs[0].w !== 'string' || !xs[0].w) return false;
+  for (const ch of xs[0].w) if (ch < '0' || ch > '9') return false;
+  return true;
+}
+
+/**
+ * 一段 SQL 里按字符串排 ref_no 的排序项（每项是记号数组），空 = 没问题。
+ * 语句里任何地方出现 ref_no 时，按位置排（ORDER BY 2）也算（#237 审查 🟡1：第几列是不是 ref_no 脚本看不出，干脆不许）。
+ */
 export function stringRefSorts(sql) {
   const toks = sqlTokens(sql);
   const out = [];
+  const stmtHasRef = toks.some((t) => t.w === 'ref_no');
   for (let i = 0; i + 1 < toks.length; i++) {
     if (toks[i].w !== 'order' || toks[i + 1].w !== 'by') continue;
     let item = [];
     const flush = () => {
       const usesRef = item.some((t) => t.w === 'ref_no');
       const numeric = item.some((t) => NUMERIC.has(t.w) || ARITH.has(t.op));
-      if (usesRef && !numeric) out.push(item);
+      if ((usesRef && !numeric) || (stmtHasRef && positional(item))) out.push(item);
       item = [];
     };
     let depth = 0;
@@ -78,7 +91,7 @@ export function checkFile(name, src) {
   for (const s of items) {
     if (s.sql === null || s.sql === undefined) continue;
     const bad = stringRefSorts(s.sql);
-    if (bad.length) out.push(`${name}:${s.line}：ORDER BY 按字符串排关联号 ref_no（"成交号:IB id"里 IB id 位数不同顺序会乱，用例随机变红）；${HINT}`);
+    if (bad.length) out.push(`${name}:${s.line}：ORDER BY 按字符串排关联号 ref_no，或者语句里有 ref_no 却按列的位置排（"成交号:IB id"里 IB id 位数不同顺序会乱，用例随机变红；按位置排看不出排的是不是它）；${HINT}；按位置排的改成写列名`);
   }
   return out;
 }

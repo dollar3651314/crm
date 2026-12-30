@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkOrder, compareVersion, main, MIGRATION_DIR, RESERVED_FILE, versionOf } from './check-migration-order.mjs';
+import { checkOrder, checkReservedAdds, compareVersion, main, MAX_DIGITS, MIGRATION_DIR, RESERVED_FILE, versionOf } from './check-migration-order.mjs';
 
 const BASE = ['V1__init.sql', 'V2__a.sql', 'V3__b.sql'];
 /** 本 PR 在 BASE 上新加 files → 问题列表 */
@@ -145,6 +145,60 @@ test('绕过：不给 --base-ref、给了取不到的 ref，都不算通过；�
     const p = main(['--base-ref', 'staging'], root).problems;
     assert.ok(p.some((x) => /V1 重复：V1__a\.sql、sub\/V1__dup\.sql/.test(x)), p.join('\n'));
     assert.ok(p.some((x) => /V3 前面缺 V2/.test(x)), p.join('\n'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('绕过：超大号（V99999999999）不崩、直接报号不对（#236 审查 🟡1）；6 位以内照常按缺号报', () => {
+  assert.equal(MAX_DIGITS, 6);
+  const p = add(['V99999999999__x.sql']);
+  assert.ok(p.some((x) => /V99999999999__x\.sql：V99999999999 号不对（超过 6 位）；先合最新 staging，把迁移改名为 V4/.test(x)), p.join('\n'));
+  assert.ok(!p.some((x) => /缺号/.test(x)), p.join('\n'));
+  // 边界：7 位报号不对，6 位不报号不对（照常报缺号）
+  assert.ok(add(['V1000000__x.sql']).some((x) => /V1000000 号不对（超过 6 位）/.test(x)));
+  assert.ok(!add(['V999999__x.sql']).some((x) => /号不对/.test(x)));
+  // 前导 0 凑出来的长名字按 Flyway 版本算（V0000004 = V4），不算超长
+  assert.deepEqual(add(['V0000004__x.sql']), []);
+  assert.ok(add(['V100003__x.sql']).some((x) => /V100003 前面缺 V4、V5、.*V13 等 99999 个（/.test(x)));
+});
+
+test('提示列出该改成的几个号（#236 审查 🟡2）：两个 V4 提示 V4、V5；多于 5 个写首尾', () => {
+  const dup = add(['V4__c.sql', 'V4__d.sql']);
+  assert.ok(dup.some((x) => /V4 重复：V4__c\.sql、V4__d\.sql.*依次改名为 V4、V5（/.test(x)), dup.join('\n'));
+  const many = add(['V3__a1.sql', 'V3__a2.sql', 'V3__a3.sql', 'V3__a4.sql', 'V3__a5.sql', 'V3__a6.sql']);
+  assert.ok(many.some((x) => /6 个迁移依次改名为 V4～V9/.test(x)), many.join('\n'));
+  assert.ok(add(['V3__one.sql']).some((x) => /把迁移改名为 V4$/.test(x)));
+});
+
+test('预留表加号要在 PR 正文写原因（#236 审查 🟡3）', () => {
+  const baseRes = { 22: '外包 B3-1' };
+  assert.deepEqual(checkReservedAdds({ baseRes, nowRes: baseRes, body: '' }), []);
+  // 删号、改说明不管（只管加号）
+  assert.deepEqual(checkReservedAdds({ baseRes, nowRes: {}, body: undefined }), []);
+  assert.deepEqual(checkReservedAdds({ baseRes, nowRes: { 22: '改了说明' }, body: undefined }), []);
+  const nowRes = { 22: '外包 B3-1', 90: '外包 B9-1', 91: '外包 B9-2' };
+  const none = checkReservedAdds({ baseRes, nowRes, body: undefined });
+  assert.equal(none.length, 2);
+  assert.ok(/新加了预留号 90，PR 正文里要写一行"预留迁移号 V90：/.test(none[0]), none.join('\n'));
+  const ok = '## 预留号\n- 预留迁移号 V90：外包第 9 批 B9-1 用，任务书已发\n预留迁移号 V091:B9-2';
+  assert.deepEqual(checkReservedAdds({ baseRes, nowRes, body: ok }), []);
+});
+
+test('绕过：预留号原因空着、号写错、不在行首、写成小写 v，都不算写明', () => {
+  const baseRes = {};
+  const nowRes = { 90: 'x' };
+  for (const body of ['预留迁移号 V90：', '预留迁移号 V90：   ', '预留迁移号 V9：原因', '说明：预留迁移号 V90：原因', '预留迁移号 v90：原因', '预留迁移号 V90 原因']) {
+    assert.equal(checkReservedAdds({ baseRes, nowRes, body }).length, 1, body);
+  }
+});
+
+test('命令行：预留表加号读工作区那份和目标分支比，正文从参数（CI 里是环境变量 PR_BODY）来', () => {
+  const root = repo(['V1__a.sql'], () => {}, { 5: '外包' });
+  try {
+    writeFileSync(join(root, RESERVED_FILE), JSON.stringify({ reserved: { 5: '外包', 6: '外包新批' } }));
+    assert.ok(main(['--base-ref', 'staging'], root, '').problems.some((x) => /新加了预留号 6/.test(x)));
+    assert.deepEqual(main(['--base-ref', 'staging'], root, '预留迁移号 V6：外包新批 B9-3').problems, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
