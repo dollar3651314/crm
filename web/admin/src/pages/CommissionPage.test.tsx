@@ -378,7 +378,7 @@ describe('crm-proto-gap-2 H10 佣金与日结', () => {
     const stats = await screen.findByTestId('comm-stats', {}, LONG);
     await waitFor(() => expect(stats).toHaveTextContent('成交笔数：25'), LONG);
     expect(screen.getByTestId('comm-stat-lots')).toHaveTextContent('手数合计：37.50');
-    expect(stats).toHaveTextContent('佣金合计 USD：312.00');
+    expect(stats).toHaveTextContent('佣金合计 USDT：312.00');
     expect(screen.getByTestId('comm-stat-norule')).toHaveTextContent('未配返佣：4');
     await user.click(screen.getByText('未配返佣', { selector: '.ant-segmented-item-label' }));
     expect(await screen.findByRole('heading', { name: '未配返佣的成交' }, LONG)).toBeInTheDocument();

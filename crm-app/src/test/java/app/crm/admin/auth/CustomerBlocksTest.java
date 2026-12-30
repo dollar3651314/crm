@@ -38,6 +38,11 @@ class CustomerBlocksTest extends ApprovalTestSupport {
   final List<Long> kycApps = new ArrayList<>();
   final List<Long> approvals = new ArrayList<>();
   final List<Long> noticeOf = new ArrayList<>();
+  /**
+   * 撞号用例里"库里没有这个号的认证单"时现造的客户 A：用完删掉。造不造看库里前面的类留下了什么（id 撞没撞上），
+   * 不删的话这个类留下的客户数随跑的先后在 8、9 之间变（crm-proto-gap-2 PR-B CI：前面多了一个类，留了 9 行超名单）
+   */
+  final List<Long> ownCustomers = new ArrayList<>();
 
   @AfterEach
   void cleanOwn() {
@@ -46,6 +51,8 @@ class CustomerBlocksTest extends ApprovalTestSupport {
     for (Long id : kycApps) jdbc.update("DELETE FROM kyc_application WHERE id = ?", id);
     for (Long id : approvals) jdbc.update("DELETE FROM approval WHERE id = ?", id);
     for (Long id : noticeOf) jdbc.update("DELETE FROM customer_notice WHERE customer_id = ? AND event = 'E-07'", id);
+    for (Long id : ownCustomers) jdbc.update("DELETE FROM customer WHERE id = ?", id);
+    ownCustomers.clear();
   }
 
   long customer(Long salesId) {
@@ -232,6 +239,7 @@ class CustomerBlocksTest extends ApprovalTestSupport {
     long a;
     if (owner.isEmpty()) {
       a = customer(null);
+      ownCustomers.add(a);
       kycApp(b, a, "SUBMITTED");
     } else {
       a = owner.get(0);
