@@ -126,10 +126,14 @@ jobs:
         env:
           # 基准 = PR 的目标分支；push 事件和所在分支比（同"只减不增的名单"那一步）
           BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+          # 来源分支：发版 PR（staging → main）跳过、热修 PR（别的分支 → main）照查（crm-doc-split#4）；只经 env 传，不拼进 run
+          HEAD_REF: ${{ github.head_ref }}
         run: node scripts/check-project-index.mjs --base-ref origin/$BASE_REF
       - name: 拆分项目索引第 7、9 节时一条不丢（base 两节的每一行都原样在小文件里，多重集合比对；base 上已拆过就跳过；crm-doc-split#2）
         env:
           BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+          # 来源分支：发版 PR（staging → main）跳过、热修 PR（别的分支 → main）照查（crm-doc-split#4）；只经 env 传，不拼进 run
+          HEAD_REF: ${{ github.head_ref }}
         run: node scripts/split-index.mjs --verify --base-ref origin/$BASE_REF
       # 第 8 批 B8-5（07 页第 4 节第 6 条）：npm 依赖没有高危漏洞（npm 自带的 audit，0 元、不用账号；只读 package-lock.json，不装）。
       # 两个前端只管进产物的依赖（--omit=dev）：开发依赖 jsdom 25.0.1 有一条高危（经 parse5，GHSA-wp8c-jm64-5g84；只在单元测试里用），npm 给的修法是升到 31.3.0、大版本，进《待统一修复清单》；

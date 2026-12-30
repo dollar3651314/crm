@@ -22,7 +22,8 @@
 //      索引里那一节只许留指向 dir 的表（别的表格行、### 小节都报：新内容写进小文件）；给了 head 的，每个小文件都要有这一行表头
 //   ⑨ fileRows（可选，crm-doc-split#2，主会话定 A）：{ section, maxDesc }——"文件"那一节每行只写"这个文件是干什么的"，不再往行尾追加"（#PR）…"历史。
 //      要 --base-ref（和目标分支比；不给就跳过这一条并提示）：新加的行说明不超过 maxDesc 个字、不许出现"（#数字）"或"（#PR号）"；
-//      目标分支是 main（发版 PR）时跳过这一条并打印理由（crm-doc-split-review#1 🔴1：内容在合进 staging 时已经查过）；只按 --base-ref 是不是 main 判断；
+//      发版 PR（--base-ref 是 main、环境变量 HEAD_REF 是 staging）跳过这一条并打印理由（crm-doc-split-review#1 🔴1：内容在合进 staging 时已经查过）；
+//      热修 PR（目标 main、来源不是 staging，Amos 2026-12-22 允许）照查、以 main 为基准（crm-doc-split#4）；HEAD_REF 在 CI 里是 github.head_ref，经 env 传；
 //      目标分支已有的行（按第一格认）不许变长（超过 max(原长, maxDesc) 报），"（#数字）"的个数不许变多——旧内容保留，可以删短
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -131,7 +132,7 @@ if (cfg.fileRows) {
   const head = rowsOf(index);
   if (!head) problems.push(`索引里找不到"${fsec}"这一节（项目索引配置 fileRows）`);
   else if (!baseRef) console.log(`（没给 --base-ref，跳过"文件行只写干什么、不追加（#PR）历史"这一条；CI 会查）`);
-  else if (baseRef === 'main' || /^[^/]+\/main$/.test(baseRef)) console.log(`文件行检查：目标是 main：内容在合进 staging 时已经查过，跳过（--base-ref ${baseRef}）`);
+  else if ((baseRef === 'main' || /^[^/]+\/main$/.test(baseRef)) && process.env.HEAD_REF === 'staging') console.log(`文件行检查：目标是 main、来源是 staging（发版 PR）：内容在合进 staging 时已经查过，跳过（--base-ref ${baseRef}，HEAD_REF=staging）`);
   else {
     let baseText = null;
     try { baseText = execFileSync('git', ['show', `${baseRef}:${INDEX}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }); }
