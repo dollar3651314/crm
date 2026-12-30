@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Alert, Button, Card, Input, Select, Skeleton, Space, Table, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, errorText } from '../api';
@@ -182,20 +182,22 @@ export function CommissionPage() {
     </Card>
   );
 
+  // 门户没有后台那条 .dl-nowrap 样式：要不换行、不被挤窄的格子用 Cell 包一层（不换行、至少 40px 宽 → 格子含内边距不窄于 56px）。
+  // #264 e2e 第 1 次：规则一列不换行以后，1440 宽下手数被挤到 54px；390 宽成交时刻折成三行、手数 / 佣金 46～51px
   const cols = [
-    { title: t('commission.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => r.timeUtc.replace('T', ' ').slice(0, 19) },
-    { title: t('commission.deal'), dataIndex: 'deal', key: 'deal', className: 'num dl-nowrap' },
-    { title: t('commission.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
-    { title: t('commission.symbol'), dataIndex: 'symbol', key: 'symbol' },
-    { title: t('commission.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap' },
+    { title: t('commission.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => <Cell>{r.timeUtc.replace('T', ' ').slice(0, 19)}</Cell> },
+    { title: t('commission.deal'), dataIndex: 'deal', key: 'deal', className: 'num dl-nowrap', render: (v: string) => <Cell>{v}</Cell> },
+    { title: t('commission.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap', render: (v: string) => <Cell>{v}</Cell> },
+    { title: t('commission.symbol'), dataIndex: 'symbol', key: 'symbol', render: (v: string) => <Cell>{v}</Cell> },
+    { title: t('commission.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap', render: (v: string) => <Cell>{v}</Cell> },
     { title: t('commission.rule'), key: 'rule', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => <span data-testid="c-rule" style={{ whiteSpace: 'nowrap' }}>{ruleText(r)}</span> },
-    { title: t('commission.amount'), key: 'amount', className: 'num dl-nowrap', render: (_: unknown, r: ItemRow) => money(r.amount) },
+    { title: t('commission.amount'), key: 'amount', className: 'num dl-nowrap', render: (_: unknown, r: ItemRow) => <Cell>{money(r.amount)}</Cell> },
     { title: t('commission.status'), key: 'status', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => (
       r.unconfigured
         ? <Tag color="red">{t('commission.statuses.UNCONFIGURED')}</Tag>
         : <Tag color={r.status === 'PENDING' ? 'gold' : 'green'}>{t(`commission.statuses.${r.status}`, { defaultValue: r.status })}</Tag>
     ) },
-    { title: t('commission.settleDay'), dataIndex: 'settleDay', key: 'settleDay', className: 'dl-nowrap' },
+    { title: t('commission.settleDay'), dataIndex: 'settleDay', key: 'settleDay', className: 'dl-nowrap', render: (v: string) => <Cell>{v}</Cell> },
   ];
 
   return (
@@ -237,10 +239,15 @@ export function CommissionPage() {
           <p className="muted">{t('commission.statsHint')}</p>
         </>
       )}
-      <Table<ItemRow> rowKey="k" size="small" dataSource={rows} columns={cols} pagination={false} loading={loading}
+      <Table<ItemRow> rowKey="k" size="small" dataSource={rows} columns={cols} pagination={false} loading={loading} data-testid="c-items"
         scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={t('commission.empty')} onClear={clearAll} /> }} />
       {rows.some((r) => r.unconfigured) && <p className="muted" data-testid="c-unconfigured-note">{t('commission.unconfiguredNote')}</p>}
       {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading}>{t('commission.more')}</Button>}
     </>
   );
+}
+
+/** 佣金明细的格子：不换行、至少 40px 宽（门户没有 .dl-nowrap 样式） */
+function Cell({ children }: { children: ReactNode }) {
+  return <span style={{ whiteSpace: 'nowrap', display: 'inline-block', minWidth: 40 }}>{children}</span>;
 }
