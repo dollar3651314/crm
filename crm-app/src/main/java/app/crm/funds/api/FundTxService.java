@@ -45,6 +45,13 @@ public interface FundTxService {
   void rejudgeTransferDone(long id, Audit.Actor actor, String reason);
 
   /**
+   * 互转第 2 段改判完成（crm-transfer-child-manual#1，R-06-07 / N12 ⑤）：财务标失败、钱还冻着的第 2 段子单，日对账在 MT5 查到这笔 → 从失败改成完成。
+   * 和 {@link #rejudgeTransferDone} 一样只此一个入口、调用方先锁住这张子单；条件更新只认 {@code TRANSFER_CHILD}、第 2 段、FAILED、还没记解冻时刻，
+   * 改到 0 行 409 STATE_CHANGED；写审计（原因必填）。不动钱包、不动父单（调用方结算冻结、改父单）。
+   */
+  void rejudgeChildDone(long id, Audit.Actor actor, String reason);
+
+  /**
    * 入金单标"已冲正"（第 3 批 B3-4 登记；说明书 04 的 4.3 / R-04-13：冲正是加标记、不改状态，钱由财务走扣回调账，这里不动钱包）。
    * 条件更新 {@code reversed = 0 → 1}（不加锁读，和 {@link #transition} 同一做法），同一事务写审计"入金冲正"（对象 {@code fund_tx}）。
    * 返回 true = 这次标上的；false = 已经标过（重复的 {@code deposit.reversed}，调用方只记回调记录，不再记差异、写业绩、发通知）。

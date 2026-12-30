@@ -331,7 +331,8 @@ test('update：正常时数据库、Redis 只"没起才启动、从不重建"，
   assert.equal(r.status, 0, r.stderr);
   const calls = d.calls().split('\n').filter((l) => l.startsWith('compose'));
   assert.equal(calls.length, 3);
-  assert.match(calls[0], /up -d --no-recreate mysql redis$/);
+  // crm-prod-first-start#1：起库带 --wait 等健康（仍是"没起才启动、从不重建"）
+  assert.match(calls[0], /up -d --no-recreate --wait --wait-timeout 300 mysql redis$/);
   assert.match(calls[1], /pull mt5-sim mt-gateway crm-app web$/);
   assert.match(calls[2], /up -d --no-deps --wait --wait-timeout 240 mt5-sim mt-gateway crm-app web$/);
   for (const c of calls) assert.match(c, /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env /);
@@ -347,7 +348,7 @@ test('update（PR #29 第 2 轮 🟢1、第 3 轮 🟢3）：web 重启次数变
   assert.match(d.calls(), /^ps -a -q --filter label=com\.docker\.compose\.project=crm --filter label=com\.docker\.compose\.service=web$/m);
   assert.match(d.calls(), /^inspect -f \{\{\.Id\}\} \{\{\.RestartCount\}\} \{\{\.State\.OOMKilled\}\} cid123$/m);
   // 换镜像前查一次（上次以来有没有被杀），等健康通过后再查一次（换镜像、等健康那段时间里有没有被杀）
-  const order = d.calls().split('\n').filter((l) => /^inspect |up -d --no-recreate mysql redis|--wait /.test(l)).map((l) => (l.startsWith('inspect') ? 'inspect' : l.includes('--wait') ? 'wait' : 'db'));
+  const order = d.calls().split('\n').filter((l) => /^inspect |up -d --no-recreate --wait --wait-timeout \d+ mysql redis|--no-deps --wait /.test(l)).map((l) => (l.startsWith('inspect') ? 'inspect' : l.includes('--no-deps') ? 'wait' : 'db'));
   assert.deepEqual(order, ['inspect', 'db', 'wait', 'inspect']);
   assert.deepEqual(alerts(), [], '没变化');
   d.setInspect('aaa111 2 false\n');
@@ -381,10 +382,13 @@ test('update（PR #29 第 2 轮 🟢1、第 3 轮 🟢3）：web 重启次数变
 });
 
 test('update：换镜像后健康检查没通过（compose up --wait 失败）→ 告警、退出码 3（反向）', () => {
-  const d = fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { fail: '--wait' });
+  // crm-prod-first-start#1：起 mysql、redis 那次也带 --wait 了，这里只让换 crm-app 那次（--no-deps --wait）失败
+  const d = fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { fail: '--no-deps --wait' });
   const r = update(homeWithEnv({}), d, { CRM_HEALTH_WAIT_S: '30' });
   assert.equal(r.status, 3, r.stdout);
-  assert.match(r.stdout, /告警：换镜像后 30 秒内健康检查没通过/);
+  // ②：写实际秒数；假 docker 当场失败 → "没等满、中途变 unhealthy 或退出"，不能写成"30 秒内"
+  assert.match(r.stdout, /告警：换镜像后（[^）]*crm-app[^）]*）健康检查没通过：等到第 [01] 秒就失败了（上限 30 秒，没等满），有容器中途变 unhealthy 或退出/);
+  assert.doesNotMatch(r.stdout, /等满上限/);
   assert.doesNotMatch(r.stdout, /健康检查通过/);
   // 副作用：只到 up --wait 为止，没有回滚、停容器、删容器（只告警，人来处理）
   const calls = d.calls().split('\n').filter((l) => l.startsWith('compose'));
@@ -2243,6 +2247,47 @@ test('B8-1 生产配置的 update：外部密钥没填 → 跳过并说"用 crm 
   onlyPs(d2);
 });
 
+test('crm-prod-first-start#1 ①：update 先 --wait 等 mysql、redis 健康（默认上限 300 秒，CRM_DB_WAIT_S 可改），再起 crm-app', () => {
+  const d = fakeDocker('crm-crm-app-1\n');
+  const r = update(homeWithEnv({}), d);
+  assert.equal(r.status, 0, r.stdout);
+  const calls = composeCalls(d);
+  assert.match(calls[0], /up -d --no-recreate --wait --wait-timeout 300 mysql redis$/);
+  assert.ok(calls.findIndex((c) => / --no-deps --wait /.test(c)) > 0, '换 crm-app 在等库之后');
+  const d2 = fakeDocker('crm-crm-app-1\n');
+  assert.equal(update(homeWithEnv({}), d2, { CRM_DB_WAIT_S: '45' }).status, 0);
+  assert.match(composeCalls(d2)[0], /--wait-timeout 45 mysql redis$/);
+});
+
+test('crm-prod-first-start#1 ①：mysql / redis 等不到健康 → 写实话的告警（数据库，不是 crm-app）、退出码 3、不往下换 crm-app（反向）', () => {
+  const d = fakeDocker('crm-crm-app-1\n', resolved(), { fail: '--no-recreate --wait' });
+  const r = update(homeWithEnv({}), d);
+  assert.equal(r.status, 3, r.stdout);
+  assert.match(r.stdout, /告警：数据库 \/ Redis（mysql、redis）的健康检查没通过：等到第 [01] 秒就失败了（上限 300 秒，没等满），有容器中途变 unhealthy 或退出；没往下换 crm-app/);
+  assert.doesNotMatch(d.calls(), / pull |--no-deps/, '没拉镜像、没换 crm-app');
+  assert.doesNotMatch(r.stdout, /更新完成/);
+  // 生产配置下也进告警队列（会发邮件，不静默）
+  const home = prodHome();
+  const dp = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { fail: '--no-recreate --wait' });
+  assert.equal(update(home, dp).status, 3);
+  assert.doesNotMatch(dp.calls(), / pull |--no-deps/, '生产配置下同样没往下换');
+  const q = readFileSync(join(home, '.ops-queue'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(q[0].body.alerts[0].kind, 'health');
+  assert.match(q[0].body.alerts[0].detail, /数据库 \/ Redis/);
+  // crm-prod-first-start#2（#246 审查 🟡2）：带 cause，后台按它写标题（不再写成"换镜像后健康检查没通过"）
+  assert.equal(q[0].body.alerts[0].cause, 'db-exited');
+});
+
+test('crm-prod-first-start#1 ②：等满上限才失败 → 告警写"等满上限 N 秒"（和"中途失败"分开）', () => {
+  const d = fakeDocker('crm-crm-app-1\n', resolved(), { fail: '--no-deps --wait' });
+  const r = update(homeWithEnv({}), d, { CRM_HEALTH_WAIT_S: '0' });
+  assert.equal(r.status, 3, r.stdout);
+  assert.match(d.calls(), /--no-deps --wait --wait-timeout 0 /, '失败的是换 crm-app 那次');
+  assert.doesNotMatch(d.calls(), /\b(down|stop|rm|kill)\b/);
+  assert.match(r.stdout, /健康检查没通过：等满上限 0 秒（实际等了 \d+ 秒）/);
+  assert.doesNotMatch(r.stdout, /没等满/);
+});
+
 test('B8-1 R7 第一次启动（一个 crm-app 容器都没有过）：等 CRM_FIRST_WAIT_S（默认 900 秒）；之后照旧 240', () => {
   const d = fakeDocker('', resolvedProd(), { noApp: true });
   const r = update(prodHome(), d);
@@ -2255,7 +2300,7 @@ test('B8-1 R9 生产配置下 update 的告警记进 .ops-queue（同一类同�
   const home = prodHome();
   const q = join(home, '.ops-queue');
   // 换镜像后健康检查没过 → 告警进队列，退出码 3
-  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { fail: '--wait' });
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { fail: '--no-deps --wait' });
   assert.equal(update(home, d).status, 3);
   assert.match(d.calls(), /--wait/, '真的换过镜像、等过健康');
   assert.equal(update(home, d).status, 3);
@@ -2265,6 +2310,7 @@ test('B8-1 R9 生产配置下 update 的告警记进 .ops-queue（同一类同�
   assert.equal(lines[0].path, '/internal/ops/deploy-alerts');
   assert.equal(lines[0].body.alerts[0].kind, 'health');
   assert.match(lines[0].body.alerts[0].detail, /健康检查没通过/);
+  assert.equal(lines[0].body.alerts[0].cause, 'app-exited', 'crm-prod-first-start#2：换应用那次中途失败');
   assert.equal(statSync(q).mode & 0o777, 0o600);
   assert.deepEqual(resetCalls(d), [], 'crm-app 不健康时不报');
   // crm-app 回 404（回滚到了旧版本）→ 留着
@@ -2281,7 +2327,7 @@ test('B8-1 R9 生产配置下 update 的告警记进 .ops-queue（同一类同�
   assert.ok(!existsSync(q));
   // 测试环境：只打印和写系统日志，不记队列（别的项目轮流用机器是常态）
   const sh = homeWithEnv({});
-  const ds = fakeDocker('crm-crm-app-1\n', resolved(), { fail: '--wait' });
+  const ds = fakeDocker('crm-crm-app-1\n', resolved(), { fail: '--no-deps --wait' });
   assert.equal(update(sh, ds).status, 3);
   assert.ok(!existsSync(join(sh, '.ops-queue')));
 });

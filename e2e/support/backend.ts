@@ -70,6 +70,14 @@ function endpointRefusal(): string | null {
   }
   return checkedEndpoints.get(key)!;
 }
+/**
+ * 用例自己要直接调 docker（不经 sql / redisCli 这些封装）之前先调它：和 {@link container} 一样，地址不是本机、没显式设项目名、
+ * DOCKER_HOST / docker context 指向远程时抛拒绝的原因，一条 docker 命令都不发（crm-e2e-redis137#4，#244 审查 🟡2）
+ */
+export function assertLocalDocker(): void {
+  const refusal = localStackRefusal() ?? endpointRefusal();
+  if (refusal) throw new Error(refusal);
+}
 /** 项目名是 crm 时核对容器标签（见 serverProjectRefusal）；每个容器只查一次 */
 function labelRefusal(id: string): string | null {
   if (!checkedContainers.has(id)) {
@@ -222,8 +230,10 @@ export function resetRateLimits(): void {
   // rl:* 是后台（员工）的限次；门户的是 vc:*（发码、验证码、防探测）、lg:*（客户登录）、promo:*（推广落地），第 2 批 PR-③ 起一起清。
   // 一次 EVAL 清完四个前缀（Lua 里 SCAN + DEL，不用 KEYS）
   const r = redisCli(['EVAL', CLEAR_PREFIXES_LUA, '0', ...RATE_LIMIT_PATTERNS]);
-  // 诊断（#193）：失败时原样打出退出码、信号、stdout、stderr，加上 redis 容器有没有被 OOM 杀过、重启几次。不重试、不吞错误
-  if (r.error || r.status !== 0) {
+  // 诊断（#193）：失败时原样打出退出码、信号、stdout、stderr，加上 redis 容器有没有被 OOM 杀过、重启几次。不重试、不吞错误。
+  // crm-e2e-redis137#3（#241 审查 🟡1）：redis 回错误（ERR …、READONLY …、NOSCRIPT …）时 redis-cli 照样退出码 0、错误写在 stdout，
+  // 所以还要核对回的是脚本返回的整数（删了几个键）；不是整数就算失败
+  if (r.error || r.status !== 0 || !/^\d+$/.test(r.stdout.trim())) {
     let state: string;
     try {
       const s = containerState('redis');
@@ -231,7 +241,7 @@ export function resetRateLimits(): void {
     } catch (e) {
       state = `读不到（${(e as Error).message}）`;
     }
-    throw new Error(`resetRateLimits 清 ${RATE_LIMIT_PATTERNS.join(' ')} 失败：退出码 ${r.status}，信号 ${r.signal}${r.error ? `，启动错误 ${r.error.message}` : ''}；`
+    throw new Error(`resetRateLimits 清 ${RATE_LIMIT_PATTERNS.join(' ')} 失败（redis 要回删了几个键的整数）：退出码 ${r.status}，信号 ${r.signal}${r.error ? `，启动错误 ${r.error.message}` : ''}；`
       + `redis 容器 ${state}\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}`);
   }
 }
@@ -246,12 +256,14 @@ const CLEAR_PREFIXES_LUA = "local n = 0 for _, p in ipairs(ARGV) do local c = '0
  * 对整套里的 redis 跑一次 redis-cli（crm-e2e-redis137#2）：**不 exec 进 redis 容器**，在它所在的 compose 网络上起一个一次性容器跑。
  * 原因：redis 容器有 10 MB 内存上限（CRM_MEM_REDIS，和生产一样），exec 进去的 sh、redis-cli、xargs 算在这 10 MB 里，
  * redis-server 自己用掉大半后，被内核 OOM 杀（退出码 137、输出全空、容器 OOMKilled=true 但 redis-server 没重启；#231 run 52587330306 等 5 次）。
- * 一次性容器用的就是 redis 容器自己的镜像（compose 里写死的版本 + sha256，本机已有、不拉取），连 redis 容器在这个网络上的地址。
+ * 一次性容器用的就是 redis 容器自己的镜像，按镜像 ID（`.Image`，sha256:…）引用、不拉取：#241 审查 🟡2——按 compose 里写的"名字@digest"引用时，
+ * 本地镜像缺 digest 记录的开发机（例如 docker load、本地构建打的标签）`--pull never` 会失败；镜像 ID 只要容器在跑就一定在本机。连 redis 容器在这个网络上的地址。
+ * 注意：redis-cli 遇到错误回复退出码也是 0（错误在 stdout），调用方要自己看回复（见 {@link resetRateLimits}）。
  * 先过 {@link container} 的改库保护（远程 docker、服务器上的项目名都拒绝）。
  */
 export function redisCli(args: string[]): ReturnType<typeof spawnSync> & { stdout: string; stderr: string } {
   const id = container('redis');
-  const [image, ...nets] = execFileSync('docker', ['inspect', '--format', '{{.Config.Image}}{{range $k, $v := .NetworkSettings.Networks}}\n{{$k}} {{$v.IPAddress}}{{end}}', id],
+  const [image, ...nets] = execFileSync('docker', ['inspect', '--format', '{{.Image}}{{range $k, $v := .NetworkSettings.Networks}}\n{{$k}} {{$v.IPAddress}}{{end}}', id],
     { encoding: 'utf8' }).trim().split('\n');
   const net = nets.map((l) => l.split(' ')).find(([, ip]) => ip);
   if (!net) throw new Error(`redis 容器不在任何有地址的网络上：${nets.join('；')}`);

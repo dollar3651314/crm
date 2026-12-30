@@ -10,6 +10,17 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+  /** 这个请求发出之后员工点了退出（见 beginSignOut）：它回的 401 是退出造成的，不是会话过期 */
+  afterSignOut = false;
+}
+
+/**
+ * 会话代数（crm-portal-logout-race#1）：点退出时先 +1。退出前发出、退出后才回来的请求（换页时的 /me、待办、角标……）
+ * 会因为会话已删回 401——这不是"会话过期"，不发 UNAUTHORIZED_EVENT、错误上标 afterSignOut，门禁不能据此改去"过期"的登录页。
+ */
+let sessionGen = 0;
+export function beginSignOut(): void {
+  sessionGen += 1;
 }
 
 /** 已登录的页面里任何接口回 401（会话失效、过期、空闲）时发这个事件，登录门禁据此带着原页地址去登录页 */
@@ -25,8 +36,11 @@ export const PERM_CHANGED_EVENT = 'crm:perm-changed';
  * 调后台接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌。
  * method 只用来发 PUT（B3-1 入金开关）和 DELETE（第 1 批 D4-c 删提醒邮箱），错误、401、权限已变更的处理和 GET / POST 一样。
  */
-export async function api<T>(path: string, body?: unknown, method?: 'PUT' | 'DELETE'): Promise<T> {
+export async function api<T>(path: string, body?: unknown, method?: 'PUT' | 'DELETE', signal?: AbortSignal): Promise<T> {
+  // signal（crm-simmail-click#1）：页面换了查询条件时取消上一次还没回来的请求（被取消时 fetch 抛 AbortError，调用方自己忽略）
+  const gen = sessionGen;
   const res = await fetch(path, {
+    signal,
     method: method ?? (body === undefined ? 'GET' : 'POST'),
     credentials: 'same-origin',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
@@ -45,7 +59,9 @@ export async function api<T>(path: string, body?: unknown, method?: 'PUT' | 'DEL
     const err = new ApiError(res.status, typeof code === 'string' ? code : `HTTP_${res.status}`, typeof message === 'string' ? message : '', extra);
     if (err.code === 'PERM_CHANGED') permChanged = true;
     if (permChanged) window.dispatchEvent(new CustomEvent(PERM_CHANGED_EVENT));
-    if (res.status === 401 && !path.startsWith('/api/admin/auth/')) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail: err.code }));
+    err.afterSignOut = gen !== sessionGen;
+    if (res.status === 401 && !err.afterSignOut && !path.startsWith('/api/admin/auth/'))
+      window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail: err.code }));
     throw err;
   }
   if (permChanged) window.dispatchEvent(new CustomEvent(PERM_CHANGED_EVENT));

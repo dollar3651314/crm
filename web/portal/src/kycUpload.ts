@@ -1,4 +1,4 @@
-import { ApiError, UNAUTHORIZED_EVENT } from './api';
+import { ApiError, UNAUTHORIZED_EVENT, sessionGeneration } from './api';
 import { KYC_FILE_MAX_MB, KYC_UPLOAD_MAX_SECONDS } from './config/limits';
 
 /**
@@ -34,6 +34,7 @@ export interface Upload {
 /** POST /api/portal/kyc（multipart）。错误统一成 ApiError：后端的 {code, message}；断开 / 取消用上面两个码 */
 export function uploadKyc(form: FormData, onProgress: (p: UploadProgress) => void, now: () => number = Date.now): Upload {
   const xhr = new XMLHttpRequest();
+  const gen = sessionGeneration();
   const started = now();
   const done = new Promise<void>((resolve, reject) => {
     xhr.open('POST', '/api/portal/kyc');
@@ -53,7 +54,7 @@ export function uploadKyc(form: FormData, onProgress: (p: UploadProgress) => voi
         /* 没有正文（Nginx 断开、代理错误页） */
       }
       const { code, message, traceId, ...extra } = data;
-      if (xhr.status === 401) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+      if (xhr.status === 401 && gen === sessionGeneration()) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT)); // 退出之后才回来的不算过期
       reject(
         new ApiError(
           xhr.status,

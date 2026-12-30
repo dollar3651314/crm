@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Alert, Button, Form, Input } from 'antd';
 import { Trans, useTranslation } from 'react-i18next';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { EMAIL_MAX, PASSWORD_MAX, SUPPORT_EMAIL } from '../config/limits';
 import { safeNext } from '../lib/safeNext';
@@ -12,6 +12,8 @@ export function LoginPage() {
   const { t } = useTranslation();
   const nav = useNavigate();
   const [params] = useSearchParams();
+  // 主动退出回来（守卫带 state.loggedOut，网址不带参数）：提示"已退出"（crm-portal-logout-race#1）
+  const loggedOut = (useLocation().state as { loggedOut?: boolean } | null)?.loggedOut === true;
   const { refresh } = useSession();
   const [email, setEmail] = useState(params.get('email') ?? '');
   const [password, setPassword] = useState('');
@@ -38,6 +40,7 @@ export function LoginPage() {
   return (
     <div className="auth-card">
       <h1>{t('login.title')}</h1>
+      {loggedOut && !params.get('expired') && <Alert type="info" showIcon message={t('login.loggedOut')} data-testid="logged-out" />}
       {params.get('expired') && <Alert type="warning" showIcon message={t('login.expired')} data-testid="expired" />}
       {params.get('changed') && <Alert type="success" showIcon message={t('login.pwdChanged')} data-testid="pwd-changed" />}
       <Form layout="vertical" className="auth-form" onFinish={submit} requiredMark={false} noValidate>

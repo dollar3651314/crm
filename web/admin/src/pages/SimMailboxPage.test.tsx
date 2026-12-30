@@ -90,3 +90,47 @@ test('生产 / 非超管（me 没有 simMailbox）：菜单里没有这一项；
     unmount();
   }
 });
+
+test('crm-simmail-click#1：进页面自动查的那次还没回来就输邮箱点"查看" → 不吞点击：取消上一次、按邮箱再查，页面只显示后一次的结果', async () => {
+  let firstSignal: AbortSignal | undefined;
+  // 第一次（to=空）一直不回，直到被取消
+  const hang = (init?: RequestInit) =>
+    new Promise<Response>((_, reject) => {
+      firstSignal = init?.signal ?? undefined;
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    });
+  const f = loggedIn({ [mailUrl()]: hang, [mailUrl('a@example.test')]: () => json({ ...VIEW, mails: [VIEW.mails[1]] }) }, SA);
+  renderAt('/sim-mailbox');
+  const user = setupUser();
+  await waitFor(() => expect(f.mock.calls.map(([u]) => u)).toContain(mailUrl()));
+  const btn = screen.getByTestId('sim-mail-search');
+  expect(btn).toHaveAttribute('aria-busy', 'true');
+  await user.type(screen.getByTestId('sim-mail-to'), 'a@example.test');
+  await user.click(btn);
+  await waitFor(() => expect(screen.getAllByTestId('sim-mail')).toHaveLength(1));
+  expect(f.mock.calls.map(([u]) => u)).toContain(mailUrl('a@example.test'));
+  expect(firstSignal?.aborted).toBe(true);
+  expect(screen.queryByTestId('sim-mail-error')).toBeNull();
+  await waitFor(() => expect(screen.getByTestId('sim-mail-search')).toHaveAttribute('aria-busy', 'false'));
+});
+
+test('crm-simmail-click#2（#247 审查 🟡2）：第一次请求已经回了、还没更新页面时触发了第二次 → 晚到的第一次结果不覆盖，页面只显示第二次的', async () => {
+  // 第一次（to=空）：响应头先到（fetch 已经 resolve），正文由 releaseFirst 放行——模拟"回来了但页面还没来得及更新"
+  let releaseFirst: (v: unknown) => void = () => {};
+  const firstBody = new Promise((r) => { releaseFirst = r; });
+  const lateFirst = () => ({ ok: true, status: 200, headers: new Headers(), json: () => firstBody }) as unknown as Response;
+  const f = loggedIn({ [mailUrl()]: lateFirst, [mailUrl('a@example.test')]: () => json({ ...VIEW, mails: [VIEW.mails[1]] }) }, SA);
+  renderAt('/sim-mailbox');
+  const user = setupUser();
+  await waitFor(() => expect(f.mock.calls.map(([u]) => u)).toContain(mailUrl()));
+  await user.type(screen.getByTestId('sim-mail-to'), 'a@example.test');
+  await user.click(screen.getByTestId('sim-mail-search'));
+  await waitFor(() => expect(screen.getAllByTestId('sim-mail')).toHaveLength(1));
+  // 第二次已经显示了，这时第一次的正文才到：不许把页面换回两封信
+  releaseFirst(VIEW);
+  await firstBody;
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getAllByTestId('sim-mail')).toHaveLength(1);
+  expect(within(screen.getByTestId('sim-mail')).getByText('482913')).toBeInTheDocument();
+  expect(screen.getByTestId('sim-mail-search')).toHaveAttribute('aria-busy', 'false');
+});

@@ -243,7 +243,7 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
   }
 
   @Test
-  @DisplayName("B3-6 互转子单 MANUAL：标完成 / 标失败都 409，钱包、单、审计、财务待办都不动")
+  @DisplayName("B3-6 互转子单 MANUAL：钱包 ↔ MT5 的标完成 / 标失败入口不接互转子单，409，钱包、单、审计、财务待办都不动（互转子单的人工处理走 AccountTransferService，crm-transfer-child-manual#1，见 TransferChildManualDbTest）")
   void manualChildIsNotSupported() {
     long c = customer("1000.00");
     long a = account(c, "500.00", "300.00");
@@ -263,8 +263,8 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     TodoSource fundManual = todoSources.stream().filter(x -> "FUND_MANUAL".equals(x.source())).findFirst().orElseThrow();
     List<String> todoTitlesBefore = fundManual.items(staff).stream().map(TodoItem::titleZh).toList();
 
-    assertRejected(() -> transfers.markDone(staff, childId, "确认到账"), 409, "NOT_SUPPORTED", "互转子单的人工处理还没开放");
-    assertRejected(() -> transfers.markFailed(staff, childId, "确认失败"), 409, "NOT_SUPPORTED", "互转子单的人工处理还没开放");
+    assertRejected(() -> transfers.markDone(staff, childId, "确认到账"), 409, "NOT_SUPPORTED", "互转子单请按互转子单处理");
+    assertRejected(() -> transfers.markFailed(staff, childId, "确认失败"), 409, "NOT_SUPPORTED", "互转子单请按互转子单处理");
 
     assertWallet(c, "1100.00", "100.00", "1000.00", "0.00");
     assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, v.parent().id())).isEqualTo(parentBefore);
