@@ -224,8 +224,8 @@ public class RiskRestrictionService implements Restrictions {
       Audit.Actor actor = releaseLocked(ctx, id, peek, why);
       CommissionFreezeOps.Released r = freeze.releaseFreeze(peek.customerId(), txNos, actor);
       customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
-          "你的佣金已解冻" + (r.amount().signum() > 0 ? "，冻结期间的佣金 " + r.amount().toPlainString() + " USD 已入佣金钱包" : "") + "，可以继续申请提佣。",
-          "Your commission has been unfrozen" + (r.amount().signum() > 0 ? "; " + r.amount().toPlainString() + " USD from the frozen period has been credited to your"
+          "你的佣金已解冻" + (r.amount().signum() > 0 ? "，冻结期间的佣金 " + r.amount().toPlainString() + " USDT 已入佣金钱包" : "") + "，可以继续申请提佣。",
+          "Your commission has been unfrozen" + (r.amount().signum() > 0 ? "; " + r.amount().toPlainString() + " USDT from the frozen period has been credited to your"
               + " commission wallet" : "") + ". You can request commission withdrawals again.");
       securityAlert(ctx, peek, why, "解冻佣金", "Commission unfrozen", r.amount());
     });
@@ -251,8 +251,8 @@ public class RiskRestrictionService implements Restrictions {
     String no = app.crm.customer.api.CustomerNo.display(peek.customerNo());
     // 金额固定两位小数（说明书 32 的 TZ-4）
     String money = credited == null ? null : credited.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
-    String moneyZh = credited != null && credited.signum() > 0 ? "，冻结期间的佣金 " + money + " USD 已入账" : "";
-    String moneyEn = credited != null && credited.signum() > 0 ? "; " + money + " USD from the frozen period credited" : "";
+    String moneyZh = credited != null && credited.signum() > 0 ? "，冻结期间的佣金 " + money + " USDT 已入账" : "";
+    String moneyEn = credited != null && credited.signum() > 0 ? "; " + money + " USDT from the frozen period credited" : "";
     mailer.alert(app.crm.notify.api.TemplateKey.N13_ALERT, app.crm.notify.api.MailVars.of()
         .put("what", "风控" + whatZh + "：客户 " + no, whatEn + ": customer " + no)
         .put("detail", "客户 " + no + " 的" + whatZh + "已由 " + ctx.name() + "（员工号 " + ctx.staffId() + "）解除" + moneyZh + "。原因：" + why,

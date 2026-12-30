@@ -328,7 +328,7 @@ class NotifyGapsTest extends ApprovalTestSupport {
     String smallNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, small);
     assertThat(n13(bigNo)).containsExactly("alert1@example.test", "alert2@example.test");
     assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + bigNo + "%"))
-        .contains("大额审批通过：调账审批").contains("9000.00 USD");
+        .contains("大额审批通过：调账审批").contains("9000.00 USDT");
     assertThat(n13(smallNo)).isEmpty();
 
     long rej = adjustment(f1, c, "6000.00");
@@ -340,7 +340,7 @@ class NotifyGapsTest extends ApprovalTestSupport {
     String who = "员工号 " + f2.id() + "）";
     assertThat(n13(who)).as("13,999.99：还没到").isEmpty();
     approveAdjustment(adjustment(f1, c, "6000.01"), f2);
-    assertThat(n13("跨过 20,000 USD：财务 E46 审批（" + who)).containsExactly("alert1@example.test", "alert2@example.test");
+    assertThat(n13("跨过 20,000 USDT：财务 E46 审批（" + who)).containsExactly("alert1@example.test", "alert2@example.test");
   }
 
   @Test
@@ -363,9 +363,9 @@ class NotifyGapsTest extends ApprovalTestSupport {
     assertThat(n13(who)).as("两天各 15,000.00，都没到 20,000").isEmpty();
     clock.advance(java.time.Duration.ofMinutes(1));
     approveAdjustment(adjustment(f1, c, "6000.00"), f2);
-    assertThat(n13("跨过 20,000 USD：财务 E47 审批（" + who)).containsExactly("alert1@example.test", "alert2@example.test");
+    assertThat(n13("跨过 20,000 USDT：财务 E47 审批（" + who)).containsExactly("alert1@example.test", "alert2@example.test");
     assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + who + "%"))
-        .contains("服务器日 2026-12-10").contains("合计 21,000.00 USD");
+        .contains("服务器日 2026-12-10").contains("合计 21,000.00 USDT");
   }
 
   // ------------------------------------------------------------------ 首页待办 SALES_POOL 和分配页列表同口径（TZ-9）
