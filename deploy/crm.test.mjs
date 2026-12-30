@@ -2274,6 +2274,8 @@ test('crm-prod-first-start#1 ①：mysql / redis 等不到健康 → 写实话�
   const q = readFileSync(join(home, '.ops-queue'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(q[0].body.alerts[0].kind, 'health');
   assert.match(q[0].body.alerts[0].detail, /数据库 \/ Redis/);
+  // crm-prod-first-start#2（#246 审查 🟡2）：带 cause，后台按它写标题（不再写成"换镜像后健康检查没通过"）
+  assert.equal(q[0].body.alerts[0].cause, 'db-exited');
 });
 
 test('crm-prod-first-start#1 ②：等满上限才失败 → 告警写"等满上限 N 秒"（和"中途失败"分开）', () => {
@@ -2308,6 +2310,7 @@ test('B8-1 R9 生产配置下 update 的告警记进 .ops-queue（同一类同�
   assert.equal(lines[0].path, '/internal/ops/deploy-alerts');
   assert.equal(lines[0].body.alerts[0].kind, 'health');
   assert.match(lines[0].body.alerts[0].detail, /健康检查没通过/);
+  assert.equal(lines[0].body.alerts[0].cause, 'app-exited', 'crm-prod-first-start#2：换应用那次中途失败');
   assert.equal(statSync(q).mode & 0o777, 0o600);
   assert.deepEqual(resetCalls(d), [], 'crm-app 不健康时不报');
   // crm-app 回 404（回滚到了旧版本）→ 留着
