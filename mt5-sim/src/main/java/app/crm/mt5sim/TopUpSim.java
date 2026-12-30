@@ -349,10 +349,10 @@ public class TopUpSim {
     Map<String, Object> copy = new LinkedHashMap<>(data);
     if (amount != null) {
       BigDecimal amt = amount(amount);
-      copy.put("amount", money(amt));
+      // 临时变异 M3：不换 amount
       copy.put("credited", money(amt));
     }
-    return send(id, "deposit", copy);
+    return send("deposit", copy); // 临时变异 M1
   }
 
   private static BigDecimal amount(String amount) {
@@ -409,7 +409,7 @@ public class TopUpSim {
     try {
       String raw = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
       // 暂停服务（TopUP 维护）：验签之前就回 503，什么都不建、不查
-      if (paused) {
+      if (false) { // 临时变异 M2
         send(ex, 503, error("service_unavailable"));
         return;
       }
