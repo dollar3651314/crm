@@ -45,17 +45,42 @@ public class FundRecordsService {
 
   /** 一行资金记录（给门户看的形状） */
   record Rec(String kind, String type, String status, String state, BigDecimal amount, Long login, Long toLogin, String chain,
-      String note, LocalDateTime createdAt, String paid) {
+      String note, LocalDateTime createdAt, String paid, String txHash) {
     Rec(String kind, String type, String status, String state, BigDecimal amount, Long login, Long toLogin, String chain, String note, LocalDateTime createdAt) {
-      this(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, null);
+      this(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, null, null);
     }
 
     Rec withPaid(String p) {
-      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, p);
+      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, p, txHash);
+    }
+
+    Rec withTxHash(String h) {
+      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, paid, h);
+    }
+
+    /**
+     * 搜索框（crm-proto-gap-2 H1）：交易哈希包含这段（不分大小写），或 MT5 账号整号相等。门户不给单号（C162），
+     * 客户手里能拿来对的是链上交易哈希（入金：TopUP 回调的 txid；出金：付款的交易哈希）和 MT5 账号
+     */
+    boolean matches(String q) {
+      if (txHash != null && txHash.toLowerCase(java.util.Locale.ROOT).contains(q.toLowerCase(java.util.Locale.ROOT))) return true;
+      return (login != null && q.equals(login.toString())) || (toLogin != null && q.equals(toLogin.toString()));
     }
   }
 
+  /** 搜索词最长几个字符（交易哈希最长 128） */
+  static final int Q_MAX = 128;
+
   public Map<String, Object> list(long customerId, String span, String from, String to, String kind, String state) {
+    return list(customerId, span, from, to, kind, state, null);
+  }
+
+  /** 同上，再加搜索框 q（交易哈希、MT5 账号，见 {@link Rec#matches}）；统计卡照样按筛完的全部行算 */
+  public Map<String, Object> list(long customerId, String span, String from, String to, String kind, String state, String q) {
+    String query = q == null ? "" : q.strip().replaceFirst("^#", "");
+    if (query.codePointCount(0, query.length()) > Q_MAX) {
+      throw new app.crm.common.error.BizException(400, "BAD_FILTER", "搜索内容太长");
+    }
     if (kind != null && !kind.isBlank() && !KINDS.contains(kind)) {
       throw new app.crm.common.error.BizException(400, "BAD_FILTER", "类型只能是入金、出金、划转、调整");
     }
@@ -69,13 +94,16 @@ public class FundRecordsService {
     args.add(MAX_ROWS + 1);
     // 走 idx_fund_tx_customer (customer_id, id)：一位客户的资金单不多，按时间筛、在内存里分类
     List<Rec> all = jdbc.query("SELECT f.type, f.status, f.amount, f.login, f.to_login, f.to_chain, f.reversed, f.wallet_kind,"
-            + " f.adj_direction, f.actual_amount, f.source, f.reason, f.created_at, f.paid_raw"
+            + " f.adj_direction, f.actual_amount, f.source, f.reason, f.created_at, f.paid_raw,"
+            // 入金的交易哈希在 TopUP 回调里（按 fund_tx_id 外键的索引取，一张入金单取最早那条回调的）；出金的在 paid_raw（付款完成时写）
+            + " CASE WHEN f.type = 'DEPOSIT' THEN (SELECT pc.txid FROM provider_callback pc WHERE pc.fund_tx_id = f.id ORDER BY pc.id LIMIT 1)"
+            + " WHEN f.type = 'WITHDRAW' THEN f.paid_raw END AS tx_hash"
             + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN " + TYPES + range.sql("f.created_at")
             + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?",
         (rs, i) -> toRec(rs.getString("type"), rs.getString("status"), rs.getBigDecimal("amount"), rs.getObject("login", Long.class),
             rs.getObject("to_login", Long.class), rs.getString("to_chain"), rs.getBoolean("reversed"), rs.getString("wallet_kind"),
             rs.getString("adj_direction"), rs.getBigDecimal("actual_amount"), rs.getString("source"), rs.getString("reason"),
-            rs.getObject("created_at", LocalDateTime.class), rs.getString("paid_raw")),
+            rs.getObject("created_at", LocalDateTime.class), rs.getString("paid_raw"), rs.getString("tx_hash")),
         args.toArray());
     boolean tooMany = all.size() > MAX_ROWS;
     if (tooMany) all = all.subList(0, MAX_ROWS);
@@ -84,6 +112,7 @@ public class FundRecordsService {
       if (r == null) continue;
       if (kind != null && !kind.isBlank() && !kind.equals(r.kind())) continue;
       if (state != null && !state.isBlank() && !state.equals(r.state())) continue;
+      if (!query.isEmpty() && !r.matches(query)) continue;
       rows.add(r);
     }
     BigDecimal in = BigDecimal.ZERO;
@@ -131,7 +160,16 @@ public class FundRecordsService {
     m.put("createdAt", r.createdAt());
     // crm-usdt-wording#1：入金的"实付"（TopUP 原始精度，和入金邮件、站内信、后台"实付"同一个数）；和入账一样时不给
     if (r.paid() != null) m.put("paidAmount", r.paid());
+    // crm-proto-gap-2 H1：入金、出金的链上交易哈希（公开在链上，不是我方编号）；没有时不给
+    if (r.txHash() != null) m.put("txHash", r.txHash());
     return m;
+  }
+
+  /** 同下，另带交易哈希（入金、出金；别的类型传 null） */
+  static Rec toRec(String type, String status, BigDecimal amount, Long login, Long toLogin, String chain, boolean reversed,
+      String walletKind, String adjDirection, BigDecimal actual, String source, String reason, LocalDateTime at, String paidRaw, String txHash) {
+    Rec r = toRec(type, status, amount, login, toLogin, chain, reversed, walletKind, adjDirection, actual, source, reason, at, paidRaw);
+    return r == null || txHash == null || txHash.isBlank() ? r : r.withTxHash(txHash.strip());
   }
 
   /** 同 {@link #toRec(String, String, BigDecimal, Long, Long, String, boolean, String, String, BigDecimal, String, String, LocalDateTime)}，入金另带实付 */

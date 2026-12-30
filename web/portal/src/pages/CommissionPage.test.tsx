@@ -188,3 +188,69 @@ describe('B6-9g L18 佣金明细时间段', () => {
     expect(screen.getByTestId('c-pending')).toHaveTextContent('12.00');
   }, 90_000);
 });
+
+// crm-proto-gap-2 H3（原型 ibcomm）：明细的统计卡（后端按筛完的全部明细算）、成交号 / 状态 / 产品筛选、按哪版规则、未配返佣
+describe('crm-proto-gap-2 H3 佣金明细统计、筛选、按哪版规则', () => {
+  const rule = { plan: 'A 方案', planVersion: 3, chainVersion: 2, unconfigured: false };
+  const STATS = { from: '2026-12-07', to: '2027-01-05', deals: 3, lots: '4.00', amount: '12.00', symbols: ['EURUSD', 'XAUUSD'] };
+  const rows = [
+    { ...item('6.00'), ...rule },
+    { ...item('6.00'), ...rule, chainVersion: null, deal: '7002' },
+    { ...item('0.00'), symbol: 'XAUUSD', lots: '2.00', deal: '7003', plan: null, planVersion: null, chainVersion: null, unconfigured: true },
+  ];
+  const lists = (calls: { method: string; path: string }[]) => calls.filter((c) => c.path.startsWith('/api/portal/ib/commissions?')).map((c) => c.path);
+  const table = () => screen.getAllByRole('table').find((el) => !el.closest('[data-testid="cwd"]'))!;
+
+  test('统计卡显示后端按筛选算的成交笔数、计佣手数、我拿合计；每行写按哪版规则；未配返佣写"未配置"、状态"未配返佣·记 0"并附说明', async () => {
+    backend({ [D30]: { body: { items: rows, total: 3, size: 20, next: null, stats: STATS } } });
+    renderAt();
+    expect(await screen.findByTestId('c-stat-deals')).toHaveTextContent('3');
+    expect(screen.getByTestId('c-stat-lots')).toHaveTextContent('4.00');
+    expect(screen.getByTestId('c-stat-amount')).toHaveTextContent('12.00');
+    const rules = within(table()).getAllByTestId('c-rule').map((el) => el.textContent);
+    expect(rules).toEqual(['A 方案 v3 · 链路额度 v2', 'A 方案 v3', '未配置']);
+    expect(within(table()).getByText('未配返佣·记 0')).toBeInTheDocument();
+    expect(screen.getByTestId('c-unconfigured-note')).toHaveTextContent('之后配好只对新成交生效');
+  });
+
+  test('统计卡按后端的全部明细写，不是本页行数（有下一页时成交笔数大于本页的行）', async () => {
+    backend({ [D30]: { body: { items: rows, total: 25, size: 20, next: 'n1', stats: { ...STATS, deals: 25, lots: '30.00', amount: '150.00' } } } });
+    renderAt();
+    expect(await screen.findByTestId('c-stat-deals')).toHaveTextContent('25');
+    expect(within(table()).getAllByTestId('c-rule')).toHaveLength(3);
+    expect(screen.getByTestId('c-stat-lots')).toHaveTextContent('30.00');
+    expect(screen.getByTestId('c-stat-amount')).toHaveTextContent('150.00');
+  });
+
+  test('按成交号、状态、产品筛：请求带上参数（和时间段一起）；清除筛选全部去掉；坏成交号 400 显示原因、不留旧行和统计', async () => {
+    const calls = backend({
+      [D30]: { body: { items: rows, total: 3, size: 20, next: null, stats: STATS } },
+      [`${D30}&deal=7002`]: { body: { items: [rows[1]], total: 1, size: 20, next: null, stats: { ...STATS, deals: 1, lots: '1.00', amount: '6.00' } } },
+      [`${D30}&deal=7002&status=UNCONFIGURED`]: { body: { items: [], total: 0, size: 20, next: null, stats: { ...STATS, deals: 0, lots: '0.00', amount: '0.00' } } },
+      [`${D30}&deal=7002&status=UNCONFIGURED&symbol=XAUUSD`]: { body: { items: [], total: 0, size: 20, next: null, stats: { ...STATS, deals: 0, lots: '0.00', amount: '0.00' } } },
+      [`${D30}&deal=12a`]: { status: 400, body: { code: 'BAD_FILTER', message: '成交号只能是数字' } },
+    });
+    renderAt();
+    await screen.findByTestId('c-stat-deals');
+    const deal = screen.getByTestId('c-deal');
+    await userEvent.type(deal, '7002{enter}');
+    await waitFor(() => expect(lists(calls)).toContain('/api/portal/ib/commissions?size=20&span=30d&deal=7002'));
+    await waitFor(() => expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('1'));
+    expect(screen.getByTestId('c-stat-amount')).toHaveTextContent('6.00');
+    await userEvent.click(screen.getByRole('combobox', { name: '状态' }));
+    await userEvent.click(await screen.findByTitle('未配返佣·记 0'));
+    await waitFor(() => expect(lists(calls)).toContain('/api/portal/ib/commissions?size=20&span=30d&deal=7002&status=UNCONFIGURED'));
+    await userEvent.click(screen.getByRole('combobox', { name: '产品' }));
+    await userEvent.click(await screen.findByTitle('XAUUSD'));
+    await waitFor(() => expect(lists(calls)).toContain('/api/portal/ib/commissions?size=20&span=30d&deal=7002&status=UNCONFIGURED&symbol=XAUUSD'));
+    expect(await screen.findByTestId('empty-filtered')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('clear-filters'));
+    await waitFor(() => expect(lists(calls).slice(-1)[0]).toBe('/api/portal/ib/commissions?size=20&span=30d'));
+    await waitFor(() => expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('3'));
+    await userEvent.clear(deal);
+    await userEvent.type(deal, '12a{enter}');
+    expect(await screen.findByTestId('c-bad-filter')).toHaveTextContent('成交号只能填数字');
+    expect(screen.queryByTestId('c-stat-deals')).toBeNull();
+    expect(within(table()).queryByText('7003')).toBeNull();
+  }, 90_000);
+});

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Card, Pagination, Select, Skeleton, Space, Table, Tag } from 'antd';
+import { Alert, Card, Input, Pagination, Select, Skeleton, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, errorText } from '../api';
 import { FUND_KINDS, FUND_STATES, type FundRecord, type FundRecordsPage, atSecond, loadFundRecords, signedMoney } from '../fundRecords';
@@ -12,6 +12,8 @@ import { PageHead } from '../components/PageHead';
  * 筛选：类型、状态、日期范围（默认近 30 天，"全部" = 最近 12 个月，LB-2）。上面四张统计卡（笔数、入金合计、出金合计、净入金）按筛选后的结果算。
  * 宽屏是表格，手机宽度（≤ 760px）每行一张卡片。不显示单号（C162：门户不露可推算的编号），与原型的"单号"列不同，见 PR 的"偏离原型"。
  * 后端一次最多回 500 行（truncated 时提示缩短时间段），前端分页，每页 20。
+ * crm-proto-gap-2 H1：加搜索框（原型"搜单号"）。门户不给单号（C162），客户手里能拿来对的是链上交易哈希和 MT5 账号，所以搜这两样（后端筛，统计卡跟着搜到的行算）；
+ * 入金、出金行的说明里带上交易哈希，搜到的和看到的是同一个号。
  */
 const FALLBACK = '30d' as const;
 const PAGE = 20;
@@ -37,6 +39,8 @@ export function RecordsPage() {
   const [span, setSpan] = useState<SpanValue>({});
   const [kind, setKind] = useState<string | undefined>();
   const [state, setState] = useState<string | undefined>();
+  const [q, setQ] = useState('');
+  const [qInput, setQInput] = useState('');
   const [data, setData] = useState<FundRecordsPage | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [badFilter, setBadFilter] = useState<string | null>(null);
@@ -48,7 +52,7 @@ export function RecordsPage() {
     setError(null);
     setBadFilter(null);
     setData(null);
-    loadFundRecords({ ...explicitSpanParams(span, FALLBACK), kind, state })
+    loadFundRecords({ ...explicitSpanParams(span, FALLBACK), kind, state, q: q.trim() || undefined })
       .then((v) => {
         setData(v);
         setPage(1);
@@ -57,17 +61,19 @@ export function RecordsPage() {
         if (e instanceof ApiError && e.status === 400) setBadFilter(errorText(t, e));
         else setError(e);
       });
-  }, [span, kind, state, tooLong, t]);
+  }, [span, kind, state, q, tooLong, t]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const filtered = !!kind || !!state || (!!span.span && span.span !== FALLBACK);
+  const filtered = !!kind || !!state || !!q.trim() || (!!span.span && span.span !== FALLBACK);
   const clear = () => {
     setKind(undefined);
     setState(undefined);
     setSpan({});
+    setQ('');
+    setQInput('');
   };
   const label = (r: FundRecord) => t(`rec.type.${r.type}`, { defaultValue: r.type });
   const detail = (r: FundRecord) => {
@@ -75,8 +81,9 @@ export function RecordsPage() {
     if (r.type === 'WALLET_TO_MT5') return t('rec.toMt5', { login: r.login ?? '—' });
     if (r.type === 'MT5_TO_WALLET') return t('rec.fromMt5', { login: r.login ?? '—' });
     // crm-usdt-wording#1：入金实付和入账不一样（入账按两位小数）时附上实付，能和入金邮件、站内信对上
-    if (r.kind === 'DEPOSIT' && r.paidAmount) return [r.chain, t('rec.paid', { v: r.paidAmount })].filter(Boolean).join(' · ');
-    if (r.kind === 'DEPOSIT' || r.kind === 'WITHDRAW') return r.chain ?? '';
+    const hash = r.txHash ? t('rec.txHash', { hash: r.txHash }) : null;
+    if (r.kind === 'DEPOSIT' && r.paidAmount) return [r.chain, t('rec.paid', { v: r.paidAmount }), hash].filter(Boolean).join(' · ');
+    if (r.kind === 'DEPOSIT' || r.kind === 'WITHDRAW') return [r.chain, hash].filter(Boolean).join(' · ');
     return r.note ?? '';
   };
   const stateTag = (r: FundRecord) => <Tag color={STATE_COLOR[r.state]}>{t(`rec.state.${r.state}`, { defaultValue: r.state })}</Tag>;
@@ -93,6 +100,8 @@ export function RecordsPage() {
         <Select aria-label={t('rec.stateLabel')} allowClear placeholder={t('rec.allStates')} value={state} onChange={setState} style={{ width: 140 }} data-testid="rec-state"
           options={FUND_STATES.map((s) => ({ value: s, label: t(`rec.state.${s}`) }))} />
         <SpanFilter value={span} fallback={FALLBACK} allLabel={t('list.spanAll12')} onChange={setSpan} />
+        <Input.Search aria-label={t('rec.searchLabel')} placeholder={t('rec.searchPh')} allowClear value={qInput} maxLength={128} style={{ width: 240 }}
+          data-testid="rec-q" onChange={(e) => { setQInput(e.target.value); if (!e.target.value) setQ(''); }} onSearch={(v) => setQ(v)} />
       </Space>
       {tooLong && <RangeTooLong />}
       {badFilter && <Alert type="error" showIcon message={badFilter} />}
@@ -123,7 +132,7 @@ export function RecordsPage() {
                     {stateTag(r)}
                     <span className="muted">{atSecond(r.createdAt)}</span>
                   </div>
-                  {detail(r) && <div className="muted rec-detail">{detail(r)}</div>}
+                  {detail(r) && <div className="muted rec-detail wrap-any">{detail(r)}</div>}
                 </Card>
               ))}
               {items.length > PAGE && <Pagination simple current={page} pageSize={PAGE} total={items.length} onChange={setPage} />}

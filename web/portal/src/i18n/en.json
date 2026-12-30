@@ -45,7 +45,8 @@
     "settleDay": "Settlement day",
     "statuses": {
       "PENDING": "Pending",
-      "SETTLED": "Settled"
+      "SETTLED": "Settled",
+      "UNCONFIGURED": "No rule · 0"
     },
     "empty": "No commission yet",
     "more": "Load more",
@@ -79,7 +80,21 @@
         "AMOUNT_INVALID": "Enter an amount above 0 with at most two decimals",
         "REQUEST_ID_USED": "This doesn't match your last submission. Refresh the page and submit again"
       }
-    }
+    },
+    "rule": "Rule version",
+    "ruleText": "{{plan}} v{{pv}} · quota v{{cv}}",
+    "ruleNoChain": "{{plan}} v{{pv}}",
+    "ruleUnconfigured": "Not set",
+    "statDeals": "Trades",
+    "statLots": "Lots",
+    "statAmount": "My commission",
+    "statsHint": "These three cover all rows matching the filters (not just this page).",
+    "dealPh": "Search deal",
+    "allStatuses": "All statuses",
+    "allSymbols": "All symbols",
+    "statusLabel": "Status",
+    "symbolLabel": "Symbol",
+    "unconfiguredNote": "\"No rule · 0\": this group / symbol had no commission rule when the trade closed, so it is recorded as 0. Rules set later apply to new trades only."
   },
   "common": {
     "retry": "Retry"
@@ -115,7 +130,8 @@
     "DOC_EXPIRED": "This ID has expired.",
     "PHONE_INVALID": "Invalid mobile number",
     "DOC_NO_INVALID": "Please enter a valid ID number",
-    "AGREEMENT_REQUIRED": "Please read and accept the agreements first"
+    "AGREEMENT_REQUIRED": "Please read and accept the agreements first",
+    "BAD_FILTER": "Invalid filter. Deal numbers are digits only, searches are up to 128 characters, and other filters come from the dropdowns."
   },
   "reg": {
     "paused": "Sign-up is temporarily closed. Existing clients can still log in.",
@@ -207,8 +223,6 @@
     "ruleChain": "Send only {{coin}} on {{chain}}; wrong coin or network may not be recoverable.",
     "ruleAmount": "No amount to fill in advance; whatever you send is credited.",
     "ruleNetwork": "Credit depends on network confirmations, usually a few to dozens of minutes.",
-    "waitTitle": "Waiting for confirmation",
-    "waitHint": "The status updates after on-chain confirmations. Please do not send again.",
     "recentTitle": "Recent deposits",
     "recentEmpty": "No deposits yet",
     "recentAll": "View all",
@@ -225,7 +239,9 @@
       "TRC20": "TRC20 (Tron)",
       "ERC20": "ERC20 (Ethereum)",
       "BSC": "BSC (BNB Smart Chain)"
-    }
+    },
+    "inTransitTitle": "A deposit is being confirmed",
+    "inTransitHint": "{{n}} deposit(s) arrived and are being checked; they will be credited and you will be notified. Please do not send again."
   },
   "kyc": {
     "title": "Identity verification",
@@ -570,7 +586,7 @@
     "clientsSub": "By trading account; commission follows each account's upline.",
     "clientsEmpty": "No clients yet. Clients who sign up with your link appear here.",
     "clientsNote": "New accounts follow the client's upline at the time; accounts moved by our team are marked \"Moved to you\".",
-    "stats": "Accounts {{accounts}} · Direct {{direct}} · Via sub-IBs {{viaSub}}",
+    "stats": "Accounts {{accounts}} · Direct {{direct}} · Via sub-IBs {{viaSub}} · Lots this month {{lots}}",
     "account": "Account",
     "noAccount": "No account yet",
     "client": "Client",
@@ -595,7 +611,19 @@
     "direct": "Direct clients",
     "via": "Via {{via}}",
     "notSet": "Not set · recorded as 0",
-    "ratesEmpty": "No rates set yet"
+    "ratesEmpty": "No rates set yet",
+    "group": "Group",
+    "lots": "Lots this month",
+    "allSources": "All sources",
+    "allGroups": "All groups",
+    "sourceLabel": "Source",
+    "groupLabel": "Group",
+    "lotsNote": "Lots this month: lots closed on this account since the 1st (server time), same basis as commission.",
+    "sourceOpts": {
+      "DIRECT": "Direct",
+      "MOVED": "Moved to you",
+      "SUB": "Via sub-IB"
+    }
   },
   "invite": {
     "title": "Referral links",
@@ -681,7 +709,10 @@
     "detail": "Details",
     "loginTo": "{{from}} → {{to}}",
     "toMt5": "To MT5 {{login}}",
-    "fromMt5": "From MT5 {{login}}"
+    "fromMt5": "From MT5 {{login}}",
+    "searchPh": "Search tx hash or MT5 account",
+    "searchLabel": "Search",
+    "txHash": "Tx hash {{hash}}"
   },
   "money": {
     "title": "Funds",

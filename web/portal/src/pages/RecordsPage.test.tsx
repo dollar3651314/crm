@@ -124,3 +124,29 @@ test('crm-usdt-wording#1 入金实付和入账不一样：说明栏附"实付 10
   await i18n.changeLanguage('en');
   expect(await screen.findByText('TRC20 · Paid 100.004 USDT (credited to 2 decimals)')).toBeInTheDocument();
 });
+
+// crm-proto-gap-2 H1：搜索框（交易哈希、MT5 账号）发 q 参数、统计卡跟着后端回的变；入金 / 出金行写交易哈希；清除筛选把搜索也清掉
+describe('crm-proto-gap-2 H1 资金记录搜索', () => {
+  test('搜交易哈希：带 q 和时间段一起发；统计卡按搜到的；行里写交易哈希；清除筛选回到不带 q', async () => {
+    const hit = { items: [rec({ txHash: 'ab12cd34ef' })], total: 1, truncated: false,
+      stats: { count: 1, depositSum: '100.00', depositCount: 1, withdrawSum: '0.00', withdrawCount: 0, net: '100.00', from: '2026-11-17', to: '2026-12-16' } };
+    const calls = backend({
+      'GET /api/portal/fund-records?span=30d&q=cd34': { body: hit },
+      'GET /api/portal/fund-records?span=30d&q=nothing': { body: { items: [], total: 0, truncated: false, stats: { ...hit.stats, count: 0, depositSum: '0.00', depositCount: 0, net: '0.00' } } },
+    });
+    renderAt('/records');
+    expect(await screen.findByTestId('rec-count')).toHaveTextContent('4');
+    const box = screen.getByTestId('rec-q');
+    await userEvent.type(box, 'cd34{enter}');
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/portal/fund-records?span=30d&q=cd34')).toBe(true));
+    await waitFor(() => expect(screen.getByTestId('rec-count')).toHaveTextContent('1'));
+    expect(screen.getByTestId('rec-dep-sum')).toHaveTextContent('+100.00');
+    expect(within(screen.getByTestId('rec-table')).getByText(/交易哈希 ab12cd34ef/)).toBeInTheDocument();
+    await userEvent.clear(box);
+    await userEvent.type(box, 'nothing{enter}');
+    expect(await screen.findByTestId('empty-filtered')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('clear-filters'));
+    await waitFor(() => expect(calls[calls.length - 1].path).toBe('/api/portal/fund-records?span=30d'));
+    expect(screen.getByTestId('rec-q')).toHaveValue('');
+  });
+});

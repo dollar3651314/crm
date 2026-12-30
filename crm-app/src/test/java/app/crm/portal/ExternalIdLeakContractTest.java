@@ -334,6 +334,10 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=TRC20", sessionIb)).andExpect(status().isOk())
         .andExpect(jsonPath("$.address").value(depAddr));
     err("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=ERC20", sessionIb)).andExpect(status().is5xxServerError());
+    // crm-proto-gap-2 新 14：入金页"等待确认"提示的依据（在途笔数），没登录 401
+    call("GET /api/portal/deposit/in-transit", ib, getAs("/api/portal/deposit/in-transit", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.count").value(0));
+    err("GET /api/portal/deposit/in-transit", null, getAs("/api/portal/deposit/in-transit")).andExpect(status().isUnauthorized());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM deposit_address WHERE customer_id = ? AND chain = 'ERC20'", Long.class, ib)).as("TopUP 取不到：不落库").isZero();
     // 测试里没配网关地址 = MT5 连接断开：开户暂停中、不建单（R-03-03、AC-03-06，第 2 批开户缺口起；以前是建单后按"确定没发出"退回），照样扫回应
     err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
@@ -556,6 +560,10 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         .andExpect(jsonPath("$.items.length()").value(1));
     err("GET /api/portal/ib/commissions", null, getAs("/api/portal/ib/commissions")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
+    // crm-proto-gap-2 H3：按状态筛（回应带"按哪版规则"）照样扫；成交号不是数字 400
+    call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10&status=PENDING&symbol=EURUSD", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.stats.deals").value(11));
+    err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?deal=abc", sessionIb)).andExpect(status().isBadRequest());
 
     // ---- 第 5 批 B5-4 提佣：只用请求编号认单，回应里不带 id、提佣单号
     jdbc.update("INSERT INTO wallet (customer_id, kind, balance, frozen, debt, version, created_at, updated_at) VALUES (?, 'COMMISSION', 20.00, 0.00, 0.00, 0,"
@@ -612,6 +620,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         .andExpect(jsonPath("$.items").isArray());
     err("GET /api/portal/ib/customers", null, getAs("/api/portal/ib/customers")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/customers", a, getAs("/api/portal/ib/customers", sessionA3)).andExpect(status().isNotFound());
+    err("GET /api/portal/ib/customers", ib, getAs("/api/portal/ib/customers?source=NOPE", sessionIb)).andExpect(status().isBadRequest());
     call("GET /api/portal/ib/rates", ib, getAs("/api/portal/ib/rates", sessionIb)).andExpect(status().isOk()).andExpect(jsonPath("$.columns").isArray());
     err("GET /api/portal/ib/rates", null, getAs("/api/portal/ib/rates")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/rates", a, getAs("/api/portal/ib/rates", sessionA3)).andExpect(status().isNotFound());
@@ -635,6 +644,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         .andExpect(jsonPath("$.items[?(@.type == 'MT5_BALANCE')].note").value(org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
     err("GET /api/portal/fund-records", null, getAs("/api/portal/fund-records")).andExpect(status().isUnauthorized());
     err("GET /api/portal/fund-records", ib, getAs("/api/portal/fund-records?span=99d", sessionIb)).andExpect(status().isBadRequest());
+    err("GET /api/portal/fund-records", ib, getAs("/api/portal/fund-records?q=" + "a".repeat(129), sessionIb)).andExpect(status().isBadRequest());
     assertThat(jdbc.update("DELETE FROM fund_tx WHERE tx_no IN (?, ?, ?)", "DEP-261218-" + recSeq, "ADJ-261218-" + recSeq, "MTA-261218-" + recSeq))
         .as("资金记录造的三张单扫完删掉").isEqualTo(3);
 

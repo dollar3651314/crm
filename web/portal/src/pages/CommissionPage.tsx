@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Skeleton, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Input, Select, Skeleton, Space, Table, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { ApiError, api } from '../api';
+import { ApiError, api, errorText } from '../api';
 import { LoadError } from './common';
 import { CommissionWithdraw } from './CommissionWithdraw';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, type SpanValue } from './listSpan';
@@ -11,6 +11,8 @@ import { PageHead } from '../components/PageHead';
  * 门户 › 佣金（第 5 批 B5-3；接口写死 GET /api/portal/ib/commission-summary）：待结算、佣金钱包余额、冻结、可提；
  * 下面是本人的佣金明细（每行只有自己那一层，AC-11-57），显示 MT5 成交号和交易账号（任务书 -3 Q9，Amos 12-20 定 A）。不是 IB 显示"你还不是 IB"。
  * 金额后端给两位小数的字符串，这里只加千分位，不经浮点；页面不显示自增 id（C162）。
+ * crm-proto-gap-2 H3（原型 ibcomm）：明细上面加三张统计卡（成交笔数、计佣手数、我拿合计，后端按当前筛选的全部明细算，不只这一页）、
+ * 筛选（成交号、状态、产品）和"按哪版规则"列；未配返佣的明细单独一类（"未配返佣·记 0"）。
  */
 interface Summary {
   pending: string;
@@ -33,6 +35,11 @@ interface ItemRow {
   rate: string;
   amount: string;
   status: string;
+  /** 按哪版规则（crm-proto-gap-2 H3）：方案名、方案版本号、链路额度版本号；未配返佣时三项为空、unconfigured = true */
+  plan?: string | null;
+  planVersion?: number | null;
+  chainVersion?: number | null;
+  unconfigured?: boolean;
   /** 前端自己编的行号（接口不给 id） */
   k?: number;
 }
@@ -41,13 +48,22 @@ interface ItemPage {
   items: ItemRow[];
   total: number;
   next: string | null;
-  stats?: { from?: string | null; to?: string };
+  stats?: { from?: string | null; to?: string; deals?: number; lots?: string; amount?: string; symbols?: string[] };
 }
+
+/** 明细筛选（crm-proto-gap-2 H3） */
+interface ItemFilter {
+  deal: string;
+  status?: string;
+  symbol?: string;
+}
+
+const STATUS_OPTS = ['PENDING', 'SETTLED', 'UNCONFIGURED'] as const;
 
 /** 明细默认近 30 天（第 6 批 B6-9g LB-2 / AC-35-06 L18，按成交时间；"全部" = 最近 12 个月，后端上限） */
 const FALLBACK = '30d' as const;
 
-function itemsUrl(span: SpanValue, after?: string) {
+function itemsUrl(span: SpanValue, f: ItemFilter, after?: string) {
   const qs = new URLSearchParams();
   qs.set('size', '20');
   const sp = explicitSpanParams(span, FALLBACK);
@@ -55,6 +71,9 @@ function itemsUrl(span: SpanValue, after?: string) {
     const v = sp[k];
     if (v) qs.set(k, v);
   }
+  if (f.deal.trim()) qs.set('deal', f.deal.trim());
+  if (f.status) qs.set('status', f.status);
+  if (f.symbol) qs.set('symbol', f.symbol);
   if (after) qs.set('after', after);
   return `/api/portal/ib/commissions?${qs.toString()}`;
 }
@@ -78,6 +97,10 @@ export function CommissionPage() {
   const [span, setSpan] = useState<SpanValue>({});
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [listError, setListError] = useState<unknown>(null);
+  const [filter, setFilter] = useState<ItemFilter>({ deal: '' });
+  const [dealInput, setDealInput] = useState('');
+  const [listStats, setListStats] = useState<ItemPage['stats'] | null>(null);
+  const [badFilter, setBadFilter] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -92,26 +115,29 @@ export function CommissionPage() {
   // 明细单独加载：换时间段只重拉明细，不重拉上面的汇总卡片
   const loadItems = useCallback(async () => {
     setListError(null);
-    // 自定义超过 12 个月：不发请求，不留上一次的行和范围提示
+    setBadFilter(null);
+    // 自定义超过 12 个月：不发请求，不留上一次的行、统计和范围提示
     if (rangeTooLong(span)) {
-      setRows([]); setRange(null); setNext(null);
+      setRows([]); setRange(null); setNext(null); setListStats(null);
       return;
     }
     setLoading(true);
     try {
-      const p = await api<ItemPage>(itemsUrl(span));
+      const p = await api<ItemPage>(itemsUrl(span, filter));
       setRows(p.items.map((r, i) => ({ ...r, k: i })));
       setNext(p.next);
       setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
+      setListStats(p.stats ?? null);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'NOT_IB') { setNotIb(true); return; }
-      // 出错不留上一次的行和范围提示（不然看着像这个时间段的结果）
-      setRows([]); setRange(null); setNext(null);
-      setListError(e);
+      // 出错不留上一次的行、统计和范围提示（不然看着像这个时间段 / 这个筛选的结果）
+      setRows([]); setRange(null); setNext(null); setListStats(null);
+      if (e instanceof ApiError && e.status === 400 && e.code === 'BAD_FILTER') setBadFilter(errorText(t, e));
+      else setListError(e);
     } finally {
       setLoading(false);
     }
-  }, [span]);
+  }, [span, filter, t]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadItems(); }, [loadItems]);
@@ -120,7 +146,7 @@ export function CommissionPage() {
     if (!next) return;
     setLoading(true);
     try {
-      const p = await api<ItemPage>(itemsUrl(span, next));
+      const p = await api<ItemPage>(itemsUrl(span, filter, next));
       setRows((old) => [...old, ...p.items.map((r, i) => ({ ...r, k: old.length + i }))]);
       setNext(p.next);
     } catch (e) {
@@ -141,15 +167,33 @@ export function CommissionPage() {
     </Card>
   );
 
+  const ruleText = (r: ItemRow) => {
+    if (r.unconfigured) return t('commission.ruleUnconfigured');
+    if (!r.plan || r.planVersion == null) return '—';
+    return r.chainVersion == null ? t('commission.ruleNoChain', { plan: r.plan, pv: r.planVersion })
+      : t('commission.ruleText', { plan: r.plan, pv: r.planVersion, cv: r.chainVersion });
+  };
+  const filtered = (!!span.span && span.span !== FALLBACK) || !!filter.deal.trim() || !!filter.status || !!filter.symbol;
+  const clearAll = () => { setSpan({}); setDealInput(''); setFilter({ deal: '' }); };
+  const statCard = (key: string, value: string, testId: string) => (
+    <Card size="small" style={{ minWidth: 130 }}>
+      <Typography.Text type="secondary">{t(`commission.${key}`)}</Typography.Text>
+      <div className="num" style={{ fontSize: 18, fontWeight: 600 }} data-testid={testId}>{value}</div>
+    </Card>
+  );
+
   const cols = [
     { title: t('commission.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => r.timeUtc.replace('T', ' ').slice(0, 19) },
     { title: t('commission.deal'), dataIndex: 'deal', key: 'deal', className: 'num dl-nowrap' },
     { title: t('commission.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
     { title: t('commission.symbol'), dataIndex: 'symbol', key: 'symbol' },
     { title: t('commission.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap' },
+    { title: t('commission.rule'), key: 'rule', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => <span data-testid="c-rule" style={{ whiteSpace: 'nowrap' }}>{ruleText(r)}</span> },
     { title: t('commission.amount'), key: 'amount', className: 'num dl-nowrap', render: (_: unknown, r: ItemRow) => money(r.amount) },
     { title: t('commission.status'), key: 'status', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => (
-      <Tag color={r.status === 'PENDING' ? 'gold' : 'green'}>{t(`commission.statuses.${r.status}`, { defaultValue: r.status })}</Tag>
+      r.unconfigured
+        ? <Tag color="red">{t('commission.statuses.UNCONFIGURED')}</Tag>
+        : <Tag color={r.status === 'PENDING' ? 'gold' : 'green'}>{t(`commission.statuses.${r.status}`, { defaultValue: r.status })}</Tag>
     ) },
     { title: t('commission.settleDay'), dataIndex: 'settleDay', key: 'settleDay', className: 'dl-nowrap' },
   ];
@@ -168,12 +212,34 @@ export function CommissionPage() {
       <p className="muted">{t('commission.note')}</p>
       <Space wrap style={{ marginBottom: 8 }}>
         <SpanFilter value={span} fallback={FALLBACK} allLabel={t('list.spanAll12')} onChange={setSpan} />
+        <Input.Search aria-label={t('commission.dealPh')} placeholder={t('commission.dealPh')} allowClear value={dealInput} style={{ width: 180 }}
+          inputMode="numeric" maxLength={24} data-testid="c-deal"
+          onChange={(e) => { setDealInput(e.target.value); if (!e.target.value) setFilter((f) => ({ ...f, deal: '' })); }}
+          onSearch={(v) => setFilter((f) => ({ ...f, deal: v }))} />
+        <Select aria-label={t('commission.statusLabel')} allowClear placeholder={t('commission.allStatuses')} value={filter.status} style={{ width: 150 }}
+          data-testid="c-status" onChange={(v?: string) => setFilter((f) => ({ ...f, status: v }))}
+          options={STATUS_OPTS.map((v) => ({ value: v, label: t(`commission.statuses.${v}`) }))} />
+        <Select aria-label={t('commission.symbolLabel')} allowClear placeholder={t('commission.allSymbols')} value={filter.symbol} style={{ width: 150 }}
+          data-testid="c-symbol" onChange={(v?: string) => setFilter((f) => ({ ...f, symbol: v }))}
+          options={(listStats?.symbols ?? (filter.symbol ? [filter.symbol] : [])).map((v) => ({ value: v, label: v }))} />
       </Space>
       {range && <RangeHint {...range} />}
       {rangeTooLong(span) && <RangeTooLong />}
+      {badFilter && <Alert type="error" showIcon message={badFilter} data-testid="c-bad-filter" />}
       {listError ? <LoadError error={listError} onRetry={() => void loadItems()} /> : null}
+      {listStats && listStats.deals != null && (
+        <>
+          <Space wrap size={12} style={{ marginBottom: 4 }} data-testid="c-list-stats">
+            {statCard('statDeals', String(listStats.deals), 'c-stat-deals')}
+            {statCard('statLots', listStats.lots ?? '0.00', 'c-stat-lots')}
+            {statCard('statAmount', money(listStats.amount ?? '0.00'), 'c-stat-amount')}
+          </Space>
+          <p className="muted">{t('commission.statsHint')}</p>
+        </>
+      )}
       <Table<ItemRow> rowKey="k" size="small" dataSource={rows} columns={cols} pagination={false} loading={loading}
-        scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={!!span.span && span.span !== FALLBACK} title={t('commission.empty')} onClear={() => setSpan({})} /> }} />
+        scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={t('commission.empty')} onClear={clearAll} /> }} />
+      {rows.some((r) => r.unconfigured) && <p className="muted" data-testid="c-unconfigured-note">{t('commission.unconfiguredNote')}</p>}
       {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading}>{t('commission.more')}</Button>}
     </>
   );
