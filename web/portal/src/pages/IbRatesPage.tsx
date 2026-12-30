@@ -17,7 +17,7 @@ type Row = IbRates['rows'][number] & { k: number };
 
 /**
  * IB 门户 › 我每手拿多少（第 5 批 B5-10；R-07-16、FL-Q2、AC-07-57、AC-17-53；原型 外部门户 ibtree 的上半）：
- * 只显示你自己每手拿多少（USD），分"直属客户""经某下级的客户"两类栏；不显示上级、下级拿多少，也不显示下级被冻结。
+ * 只显示你自己每手拿多少（USDT），分"直属客户""经某下级的客户"两类栏；不显示上级、下级拿多少，也不显示下级被冻结。
  */
 export function IbRatesPage() {
   const { t, i18n } = useTranslation();

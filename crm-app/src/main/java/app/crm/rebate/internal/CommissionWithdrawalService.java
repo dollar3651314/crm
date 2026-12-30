@@ -116,7 +116,7 @@ public class CommissionWithdrawalService {
     String txNo = docNo.next(DocNo.Type.CWD, ServerTime.serverDay(clock.instant()));
     String aprNo = approvals.allocateNo();
     String payload = payload(c, ib, amount, repo.lastDoneAt(customerId));
-    String summary = who(c) + " · " + money(amount) + " USD → 主钱包";
+    String summary = who(c) + " · " + money(amount) + " USDT → 主钱包";
     NewFundTx cmd = NewFundTx.of(FundTxType.COMMISSION_WITHDRAW).customer(customerId).amount(amount).walletKind(Wallets.COMMISSION)
         .request("CUSTOMER", customerId, rid).actor(actor).source("PORTAL").txNo(txNo);
     try {
@@ -164,7 +164,7 @@ public class CommissionWithdrawalService {
 
   private static BizException overAvailable(BigDecimal available) {
     return available == null ? new BizException(409, "COMMISSION_OVER_AVAILABLE", "超过可提余额")
-        : new BizException(409, "COMMISSION_OVER_AVAILABLE", "超过可提余额，最多可提 " + money(available.max(BigDecimal.ZERO)) + " USD",
+        : new BizException(409, "COMMISSION_OVER_AVAILABLE", "超过可提余额，最多可提 " + money(available.max(BigDecimal.ZERO)) + " USDT",
             Map.<String, Object>of("available", money(available.max(BigDecimal.ZERO))));
   }
 

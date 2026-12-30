@@ -36,8 +36,8 @@ public class AdminAloneAlerts {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalStateException("ApprovalFinished 要在审批的事务里发出（提醒和审批结果同一个事务）");
     }
-    String amountZh = e.amount() == null ? "" : "，金额 " + e.amount().abs().toPlainString() + " USD";
-    String amountEn = e.amount() == null ? "" : ", amount " + e.amount().abs().toPlainString() + " USD";
+    String amountZh = e.amount() == null ? "" : "，金额 " + e.amount().abs().toPlainString() + " USDT";
+    String amountEn = e.amount() == null ? "" : ", amount " + e.amount().abs().toPlainString() + " USDT";
     alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, CATEGORY, openKey(e.no()),
         "管理员单人完成审批：" + e.typeNameZh() + " " + e.no(), "Approval completed by an admin alone: " + e.typeNameEn() + " " + e.no(),
         "审批单 " + e.no() + "（" + e.typeNameZh() + amountZh + "）由管理员（员工号 " + e.reviewerId() + "）自己发起、自己通过，已照常执行。"
