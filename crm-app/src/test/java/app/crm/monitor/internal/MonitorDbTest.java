@@ -843,6 +843,49 @@ class MonitorDbTest {
   }
 
   @Test
+  @DisplayName("#271 审查 🟡2：再提醒时一个收件人也没有——不发信、不算发了、\"再提醒时刻\"不更新；名单补上后下一轮（不用再等 24 小时）就发")
+  void remindNoRecipientsRetriesNextRound() {
+    alerts.raiseMonitor(rmd("MON_RMD_G", "1", "提醒辛"), Set.of(app.crm.alert.api.AlertCategory.MT5), false, null);
+    assertThat(subjectsTo(OPS, "提醒辛")).as("原来那封").hasSize(1);
+    jdbc.update("DELETE FROM alert_recipient WHERE email = ?", OPS);
+    long before = mails();
+
+    clock.set(T0.plus(Duration.ofHours(24)));
+    assertThat(alerts.remindUnacked()).as("没发出去不算").isZero();
+    assertThat(mails()).isEqualTo(before);
+    assertThat(rmdRow("MON_RMD_G", "1")).containsEntry("status", "OPEN").containsEntry("remind_count", 0L);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = 'MON_RMD_G' AND reminded_at IS NOT NULL", Long.class)).as("再提醒时刻没动").isZero();
+
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('MT5', ?, ?)", OPS, LocalDateTime.of(2031, 1, 1, 0, 0));
+    clock.set(T0.plus(Duration.ofHours(25)));
+    assertThat(alerts.remindUnacked()).isEqualTo(1);
+    assertThat(subjectsTo(OPS, "已经")).containsExactly("【高级提醒】已经 1 天没确认：提醒辛 / [High alert] Unacknowledged for 1 day(s): 提醒辛 EN");
+    assertThat(rmdRow("MON_RMD_G", "1")).containsEntry("remind_count", 1L);
+  }
+
+  @Test
+  @DisplayName("#271 审查 🟡1：一天（UTC）再提醒最多 20 封（默认），第 21 类当天不发；第二天接着发")
+  void remindDailyCap() {
+    Set<app.crm.alert.api.AlertCategory> mt5 = Set.of(app.crm.alert.api.AlertCategory.MT5);
+    for (int i = 0; i <= 20; i++) {
+      alerts.raiseMonitor(rmd(String.format("MON_RMD_CAP%02d", i), "1", String.format("上限%02d", i)), mt5, false, null);
+    }
+    clock.set(T0.plus(Duration.ofHours(24)));
+    assertThat(alerts.remindUnacked()).isEqualTo(20);
+    assertThat(subjectsTo(OPS, "已经")).hasSize(20).noneMatch(x -> x.contains("上限20"));
+    assertThat(rmdRow("MON_RMD_CAP20", "1")).containsEntry("remind_count", 0L);
+
+    clock.set(T0.plus(Duration.ofHours(25)));
+    assertThat(alerts.remindUnacked()).as("同一天到上限了：不再发").isZero();
+    assertThat(subjectsTo(OPS, "已经")).hasSize(20);
+
+    clock.set(LocalDateTime.ofInstant(T0, ZoneOffset.UTC).toLocalDate().plusDays(2).atStartOfDay().toInstant(ZoneOffset.UTC));
+    assertThat(alerts.remindUnacked()).as("第二天（UTC）接着发剩下的").isEqualTo(1);
+    assertThat(subjectsTo(OPS, "已经 1 天没确认：上限20")).hasSize(1);
+    assertThat(rmdRow("MON_RMD_CAP20", "1")).containsEntry("remind_count", 1L);
+  }
+
+  @Test
   @DisplayName("新 15 几个实例同时跑再提醒：同一条只发一封（先条件更新认领）")
   void remindConcurrent() throws Exception {
     alerts.raiseMonitor(rmd("MON_RMD_F", "1", "提醒庚"), Set.of(app.crm.alert.api.AlertCategory.MT5), false, null);

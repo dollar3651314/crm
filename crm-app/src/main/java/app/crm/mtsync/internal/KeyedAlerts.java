@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -46,8 +47,13 @@ class KeyedAlerts implements MtAlerts {
   private final AlertRecipients recipients;
   private final TemplateMailer mailer;
   private final TransactionTemplate tx;
+  /** #271 审查 🟡1：每天（UTC 自然日）再提醒最多发几封，超了这一天不再发、记一条告警日志 */
+  private final int remindDailyMax;
 
-  KeyedAlerts(JdbcTemplate jdbc, Clock clock, AlertRecipients recipients, TemplateMailer mailer, PlatformTransactionManager txm) {
+  KeyedAlerts(JdbcTemplate jdbc, Clock clock, AlertRecipients recipients, TemplateMailer mailer, PlatformTransactionManager txm,
+      @Value("${crm.mt.alert-remind-daily-max:20}") int remindDailyMax) {
+    if (remindDailyMax < 1) throw new IllegalArgumentException("crm.mt.alert-remind-daily-max 至少 1");
+    this.remindDailyMax = remindDailyMax;
     this.jdbc = jdbc;
     this.clock = clock;
     this.recipients = recipients;
@@ -299,15 +305,31 @@ class KeyedAlerts implements MtAlerts {
     LocalDateTime now = ClockConfig.utc(clock);
     LocalDateTime due = now.minusHours(REMIND_HOURS);
     int mails = 0;
+    LocalDateTime dayStart = now.toLocalDate().atStartOfDay();
     for (String category : jdbc.queryForList("SELECT DISTINCT category FROM mt_alert WHERE status = 'OPEN' AND mail_route IS NOT NULL AND mailed_at IS NOT NULL"
         + " AND COALESCE(reminded_at, mailed_at) <= ? ORDER BY category", String.class, due)) {
-      Integer sent = deadlockRetry(() -> tx.execute(s -> remind(category, now, due)));
+      if (remindedToday(dayStart) >= remindDailyMax) {
+        log.warn("没确认提醒的再提醒今天（UTC {}）已发满 {} 封，剩下的到期提醒明天再发", now.toLocalDate(), remindDailyMax);
+        break;
+      }
+      Integer sent = deadlockRetry(() -> tx.execute(s -> {
+        int n = remind(category, now, due);
+        if (n < 0) s.setRollbackOnly(); // 没发出去：认领一起退回，"再提醒时刻"不动，下一轮再试
+        return Math.max(n, 0);
+      }));
       mails += sent == null ? 0 : sent;
     }
     return mails;
   }
 
-  /** 一类：到期的先条件更新认领，认领到的合成一封；没认领到（别的实例刚发过）不发 */
+  /** 今天（UTC）已经发了几封再提醒：同一封信认领的行"类别 + 再提醒时刻"相同 */
+  private int remindedToday(LocalDateTime dayStart) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT DISTINCT category, reminded_at FROM mt_alert WHERE reminded_at >= ? AND reminded_at < ?) x",
+        Integer.class, dayStart, dayStart.plusDays(1));
+    return n == null ? 0 : n;
+  }
+
+  /** 一类：到期的先条件更新认领，认领到的合成一封；没认领到（别的实例刚发过）不发；返回 -1 表示一封也没发出去（没有收件人），调用方回滚认领 */
   private int remind(String category, LocalDateTime now, LocalDateTime due) {
     List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, level, title_zh, title_en, body_zh, body_en, created_at, mail_route FROM mt_alert WHERE category = ? AND status = 'OPEN'"
         + " AND mail_route IS NOT NULL AND mailed_at IS NOT NULL AND COALESCE(reminded_at, mailed_at) <= ? ORDER BY id", category, due);
@@ -361,7 +383,10 @@ class KeyedAlerts implements MtAlerts {
     }
     int n = mailer.alertList(TemplateKey.MONITOR_ALERT, new ArrayList<>(to), MailVars.of().put("level", high ? "高级" : "普通", high ? "High" : "Normal")
         .put("what", whatZh, whatEn).put("detail", zh.toString().strip(), en.toString().strip()));
-    if (n == 0) log.error("没确认提醒的再提醒（{}）没有收件人，邮件没发出去", category);
+    if (n == 0) {
+      log.error("没确认提醒的再提醒（{}）没有收件人，邮件没发出去；再提醒时刻不更新，下一轮再试", category);
+      return -1;
+    }
     log.info("没确认的提醒再提醒：{} 类 {} 条合成一封", category, claimed.size());
     return 1;
   }
