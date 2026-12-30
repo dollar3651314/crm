@@ -140,6 +140,26 @@ public class CustomerProfileService {
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
       Boolean unassigned, Boolean verified, String span, String from, String to, Integer size, String after) {
+    return list(ctx, q, status, tagId, hasFollowUp, salesId, unassigned, verified, span, from, to, null, size, after);
+  }
+
+  /** 客户列表的新筛选（crm-proto-gap-2 H6，原型 customers）：来源（注册来源 ref_source）、国家（两位代码）、上级 IB（客户号，精确） */
+  public record MoreFilter(String source, String country, String parentIb) {}
+
+  /** 注册来源的取值（{@link app.crm.customer.api.Customers} 的 REF_*） */
+  static final java.util.Set<String> SOURCES = java.util.Set.of(app.crm.customer.api.Customers.REF_LINK, app.crm.customer.api.Customers.REF_CODE,
+      app.crm.customer.api.Customers.REF_NATURAL, app.crm.customer.api.Customers.REF_INVITE);
+
+  /** 入金到账（和资金记录、出金风险标记"近 24 小时入金"同一口径：DEPOSIT 的 RECEIVED / DONE；已冲正的不算） */
+  static final String FUNDED = "EXISTS (SELECT 1 FROM fund_tx d WHERE d.customer_id = c.id AND d.type = 'DEPOSIT' AND d.status IN ('RECEIVED','DONE'))";
+
+  /**
+   * crm-proto-gap-2 H6（原型 customers）：再加 来源 / 国家 / 上级 IB 三个筛选；统计卡加 今日新增（注册在服务器今天）、已入金（有到账入金的人数）、
+   * 钱包余额合计（主钱包）；行里加 MT5 账号数、钱包余额（主钱包）。统计和总数一样：按筛完的全部行算、不受翻页影响、只算数据范围里的（销售只算名下）。
+   * 坏值（来源不认识、国家不是两位字母、上级 IB 客户号超过 32 个字）回 400 {@code BAD_FILTER}。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
+      Boolean unassigned, Boolean verified, String span, String from, String to, MoreFilter extra, Integer size, String after) {
     app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     Long before = p.after() == null ? null : p.after().id();
@@ -182,6 +202,7 @@ public class CustomerProfileService {
     // AC-35-05：按"已认证"筛（kyc_verified_at 不空；false = 还没认证）
     if (Boolean.TRUE.equals(verified)) where.append(" AND c.kyc_verified_at IS NOT NULL");
     else if (Boolean.FALSE.equals(verified)) where.append(" AND c.kyc_verified_at IS NULL");
+    moreFilterSql(extra, where, args);
     // 总数、统计卡不受游标影响：游标条件最后拼、只进取这一页的查询（原来带着游标数，第 2 页的"共 N 条"会变少）
     List<Object> countArgs = new ArrayList<>(args);
     String countWhere = where.toString();
@@ -192,6 +213,16 @@ public class CustomerProfileService {
     Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + countWhere, Integer.class, countArgs.toArray());
     Integer verifiedCnt = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + countWhere + " AND c.kyc_verified_at IS NOT NULL", Integer.class,
         countArgs.toArray());
+    // H6：今日新增（注册时间落在服务器今天）、已入金人数、主钱包余额合计，和总数同一个筛选
+    java.time.Instant now = clock.instant();
+    java.time.LocalDate today = app.crm.common.time.ServerTime.serverDay(now);
+    List<Object> statArgs = new ArrayList<>();
+    statArgs.add(LocalDateTime.ofInstant(app.crm.common.time.ServerTime.dayStartUtc(today), java.time.ZoneOffset.UTC));
+    statArgs.add(LocalDateTime.ofInstant(app.crm.common.time.ServerTime.dayEndUtc(today), java.time.ZoneOffset.UTC));
+    statArgs.addAll(countArgs);
+    Map<String, Object> agg = jdbc.queryForMap("SELECT COALESCE(SUM(c.created_at >= ? AND c.created_at < ?), 0) AS today_new, COALESCE(SUM(" + FUNDED + "), 0) AS funded,"
+        + " COALESCE(SUM((SELECT w.balance FROM wallet w WHERE w.customer_id = c.id AND w.kind = 'MAIN')), 0) AS wallet_sum FROM customer c" + countWhere,
+        statArgs.toArray());
     List<Object> pageArgs = new ArrayList<>(args);
     pageArgs.add(p.size() + 1);
     List<Map<String, Object>> items = jdbc.query(
@@ -199,7 +230,9 @@ public class CustomerProfileService {
             + " c.ref_source, c.kyc_verified_at, c.last_login_at, s.name AS sales_name, pc.name AS parent_ib_name, pc.customer_no AS parent_ib_no,"
             + " (SELECT GROUP_CONCAT(t.name ORDER BY t.name) FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = c.id) AS tags,"
             + " (SELECT f.content FROM customer_follow_up f WHERE f.customer_id = c.id ORDER BY f.created_at DESC, f.id DESC LIMIT 1) AS last_fu,"
-            + " (SELECT MAX(f.created_at) FROM customer_follow_up f WHERE f.customer_id = c.id) AS last_fu_at"
+            + " (SELECT MAX(f.created_at) FROM customer_follow_up f WHERE f.customer_id = c.id) AS last_fu_at,"
+            + " (SELECT COUNT(*) FROM mt_account a WHERE a.customer_id = c.id) AS mt_accounts,"
+            + " (SELECT w.balance FROM wallet w WHERE w.customer_id = c.id AND w.kind = 'MAIN') AS wallet_balance"
             + " FROM customer c LEFT JOIN staff s ON s.id = c.sales_id LEFT JOIN customer pc ON pc.id = c.parent_ib_id" + where + " ORDER BY c.id DESC LIMIT ?",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -220,6 +253,9 @@ public class CustomerProfileService {
           m.put("lastLoginAt", time(rs.getTimestamp("last_login_at")));
           m.put("lastFollowUp", rs.getString("last_fu"));
           m.put("lastFollowUpAt", time(rs.getTimestamp("last_fu_at")));
+          m.put("mtAccounts", rs.getLong("mt_accounts"));
+          java.math.BigDecimal bal = rs.getBigDecimal("wallet_balance");
+          m.put("walletBalance", (bal == null ? java.math.BigDecimal.ZERO : bal).setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString());
           return m;
         }, pageArgs.toArray());
     boolean more = items.size() > p.size();
@@ -231,12 +267,44 @@ public class CustomerProfileService {
     }
     Map<String, Object> stats = new LinkedHashMap<>();
     stats.put("verified", verifiedCnt == null ? 0 : verifiedCnt);
+    stats.put("todayNew", ((Number) agg.get("today_new")).longValue());
+    stats.put("funded", ((Number) agg.get("funded")).longValue());
+    stats.put("walletSum", new java.math.BigDecimal(String.valueOf(agg.get("wallet_sum"))).setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString());
     // B6-9：按时间段查时回实际的服务器日起止，页面写"x 至 y（服务器日期）"
     if (range != null) {
       stats.put("from", range.from() == null ? null : range.from().toString());
       stats.put("to", range.to().toString());
     }
     return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, stats);
+  }
+
+  /** H6 的三个筛选拼进 where（参数追加进 args）；坏值 400 BAD_FILTER */
+  /**
+   * 上级 IB 筛选：上级是这个客户号的客户。customer.parent_ib_id 存的是上级的<b>客户 id</b>（不是 ib_node.id），所以和 customer.id 比；
+   * 写成一整句（不拼在 AND 后面）让 ParentIbIdSpaceTest 解析得了、核得到两边是同一种 id
+   */
+  static final String BY_PARENT_IB_NO = "SELECT k.id FROM customer k JOIN customer x ON x.id = k.parent_ib_id WHERE x.customer_no = ?";
+
+  static void moreFilterSql(MoreFilter f, StringBuilder where, List<Object> args) {
+    if (f == null) return;
+    String src = f.source() == null ? "" : f.source().strip();
+    if (!src.isEmpty()) {
+      if (!SOURCES.contains(src)) throw new app.crm.common.error.BizException(400, "BAD_FILTER", "来源只能是推广链接、推广码、自然流量、IB 邀请");
+      where.append(" AND c.ref_source = ?");
+      args.add(src);
+    }
+    String cc = f.country() == null ? "" : f.country().strip();
+    if (!cc.isEmpty()) {
+      if (!cc.matches("[A-Za-z]{2}")) throw new app.crm.common.error.BizException(400, "BAD_FILTER", "国家填两位字母代码，例如 TH");
+      where.append(" AND c.country_code = ?");
+      args.add(cc.toUpperCase(java.util.Locale.ROOT));
+    }
+    String ib = f.parentIb() == null ? "" : f.parentIb().strip();
+    if (!ib.isEmpty()) {
+      if (ib.length() > 32) throw new app.crm.common.error.BizException(400, "BAD_FILTER", "上级 IB 填客户号");
+      where.append(" AND c.id IN (").append(BY_PARENT_IB_NO).append(")");
+      args.add(ib);
+    }
   }
 
   /** 待分配池人数（首页待办 SALES_POOL 用）：和列表 unassigned=true 同一个条件、同一个数据范围 */

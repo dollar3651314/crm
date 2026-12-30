@@ -80,8 +80,9 @@ public class AdminCommissionController {
   @NoDataScope("佣金明细是返佣财务口径（FY-05 给运营、财务看全部 IB 的佣金和日结），不按销售归属分；要不要按销售范围分已列给产品定")
   public Paging.Page<Map<String, Object>> items(@RequestParam(required = false) String span, @RequestParam(required = false) String from,
       @RequestParam(required = false) String to, @RequestParam(required = false) Long login, @RequestParam(required = false) Long deal,
-      @RequestParam(required = false) String ibNo, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
-    return query.items(new CommissionQuery.Filter(span, from, to, login, deal, ibNo), size, after);
+      @RequestParam(required = false) String ibNo, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
+      @RequestParam(required = false) Boolean unconfigured) {
+    return query.items(new CommissionQuery.Filter(span, from, to, login, deal, ibNo, Boolean.TRUE.equals(unconfigured)), size, after);
   }
 
   @GetMapping("/settlements")
