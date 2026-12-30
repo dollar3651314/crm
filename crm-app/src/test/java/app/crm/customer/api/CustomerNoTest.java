@@ -96,6 +96,9 @@ class CustomerNoTest {
     assertThat(no).isEqualTo("C8M3QZ7KD2X6");
     assertThat(CustomerNo.normalize("c8m3 qz7k d2x6")).contains(no);
     assertThat(CustomerNo.normalize(" C8M3-QZ7K-D2X6 ")).contains(no);
+    // crm-regression-fix-b#1 第 5 项：全角字母数字、全角空格、全角连字符
+    assertThat(CustomerNo.normalize("Ｃ８Ｍ３　ＱＺ７Ｋ－Ｄ２Ｘ６")).contains(no);
+    assertThat(CustomerNo.normalize("ｃ８ｍ３ｑｚ７ｋｄ２ｘ６")).contains(no);
     assertThat(CustomerNo.normalize("C8M3\tQZ7K D2X6")).contains(no);
     String withZeroOne = "C" + "01ABCDEFGH" + CustomerNo.checkChar("01ABCDEFGH");
     assertThat(CustomerNo.normalize(withZeroOne.replace('0', 'O').replace('1', 'l'))).contains(withZeroOne);

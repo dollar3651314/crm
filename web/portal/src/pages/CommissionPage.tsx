@@ -242,7 +242,7 @@ export function CommissionPage() {
       <Table<ItemRow> rowKey="k" size="small" dataSource={rows} columns={cols} pagination={false} loading={loading} data-testid="c-items"
         scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={t('commission.empty')} onClear={clearAll} /> }} />
       {rows.some((r) => r.unconfigured) && <p className="muted" data-testid="c-unconfigured-note">{t('commission.unconfiguredNote')}</p>}
-      {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading}>{t('commission.more')}</Button>}
+      {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading} disabled={loading}>{t('commission.more')}</Button>}
     </>
   );
 }

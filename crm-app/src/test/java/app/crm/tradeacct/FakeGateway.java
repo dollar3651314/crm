@@ -53,6 +53,9 @@ final class FakeGateway {
   final AtomicReference<String> updateMode = new AtomicReference<>("DONE");
   /** user/update 按顺序先答这些（用完再按 {@link #updateMode}）：R-15-06 第一次超时、重发成功这类用例用 */
   final java.util.Queue<String> updateQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+  /** 设了就让 user/update 在回答前等它放开（最多 30 秒）：模拟"MT5 正在改"那一段；进来一次 {@link #updateEntered} 加 1（不靠睡） */
+  final AtomicReference<java.util.concurrent.CountDownLatch> updateHold = new AtomicReference<>();
+  final java.util.concurrent.Semaphore updateEntered = new java.util.concurrent.Semaphore(0);
   /** user/change_password 怎么答：DONE / REJECTED（参数错 3）/ UNKNOWN */
   final AtomicReference<String> passwordMode = new AtomicReference<>("DONE");
   /** user/get 查不查得到 */
@@ -63,6 +66,8 @@ final class FakeGateway {
   final AtomicBoolean connected = new AtomicBoolean(true);
   /** user/account/get 回的净值、position/get_total 回的持仓数 */
   final AtomicReference<String> equity = new AtomicReference<>("0.00");
+  /** user/account/get 回的 Balance；null = 不回这个字段（crm-regression-fix-b#1 第 6 项） */
+  final AtomicReference<String> balance = new AtomicReference<>(null);
   final AtomicInteger positions = new AtomicInteger(0);
   /** 收到的每次调用：命令 + 参数 */
   final List<Map<String, Object>> calls = new CopyOnWriteArrayList<>();
@@ -94,11 +99,14 @@ final class FakeGateway {
     addMode.set("DONE");
     updateMode.set("DONE");
     updateQueue.clear();
+    updateHold.set(null);
+    updateEntered.drainPermits();
     passwordMode.set("DONE");
     exists.set(false);
     leverage.set(0);
     connected.set(true);
     equity.set("0.00");
+    balance.set(null);
     positions.set(0);
     calls.clear();
     badParams.clear();
@@ -143,6 +151,15 @@ final class FakeGateway {
       call.put("command", command);
       call.put("params", params);
       calls.add(call);
+      java.util.concurrent.CountDownLatch hold = "user/update".equals(command) ? updateHold.get() : null;
+      if (hold != null) {
+        updateEntered.release();
+        try {
+          hold.await(30, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
       String problem = problem(command, params);
       String out;
       if (problem != null) {
@@ -168,7 +185,7 @@ final class FakeGateway {
             case "UNKNOWN" -> result("UNKNOWN", "", "{}");
             default -> result("DONE", "0", "{}");
           };
-          case "user/account/get" -> result("DONE", "0", "{\"Login\":" + params.get("login") + ",\"Equity\":" + equity.get() + "}");
+          case "user/account/get" -> result("DONE", "0", "{\"Login\":" + params.get("login") + ",\"Equity\":" + equity.get() + (balance.get() == null ? "" : ",\"Balance\":" + balance.get()) + "}");
           case "position/get_total" -> result("DONE", "0", "{\"total\":" + positions.get() + "}");
           default -> result("FAILED", "3 Invalid parameters", "{}");
         };

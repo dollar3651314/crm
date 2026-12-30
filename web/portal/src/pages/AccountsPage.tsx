@@ -132,7 +132,7 @@ function Verified() {
           {t('acc.count', { used, limit: limitOf(view) })}
         </span>
         <span className="acc-bar-btns">
-          <Button onClick={() => void reload()} loading={loading} data-testid="acc-refresh">
+          <Button onClick={() => void reload()} loading={loading} disabled={loading} data-testid="acc-refresh">
             {t('acc.refresh')}
           </Button>
           <Button type="primary" disabled={openBlocked} onClick={() => setOpening(true)} data-testid="acc-open">
@@ -423,7 +423,7 @@ function WithdrawLeverage({ o, onDone }: { o: LeverageOrder; onDone: () => void 
     });
   return (
     <span className="acc-withdraw">
-      <Button size="small" loading={busy} onClick={go} data-testid="lev-withdraw">
+      <Button size="small" loading={busy} disabled={busy} onClick={go} data-testid="lev-withdraw">
         {t('acc.withdraw')}
       </Button>
     </span>
@@ -478,7 +478,7 @@ function OpenModal({
         <Button key="c" onClick={onClose} disabled={busy}>
           {t('acc.cancel')}
         </Button>,
-        <Button key="o" type="primary" loading={busy} disabled={!type || lev === undefined} onClick={() => void submit()} data-testid="open-submit">
+        <Button key="o" type="primary" loading={busy} disabled={busy || (!type || lev === undefined)} onClick={() => void submit()} data-testid="open-submit">
           {t('acc.openSubmit')}
         </Button>,
       ]}
@@ -581,7 +581,7 @@ function LeverageModal({ a, types, onClose, onDone }: { a: Account; types: Accou
         <Button key="c" onClick={onClose} disabled={busy}>
           {t('acc.cancel')}
         </Button>,
-        <Button key="o" type="primary" loading={busy} disabled={!to || Boolean(bad)} onClick={confirmThenSubmit} data-testid="lev-submit">
+        <Button key="o" type="primary" loading={busy} disabled={busy || (!to || Boolean(bad))} onClick={confirmThenSubmit} data-testid="lev-submit">
           {t('acc.confirm')}
         </Button>,
       ]}
@@ -688,7 +688,7 @@ function PasswordForm({ login, fixedType, onDone }: { login: number; fixedType?:
         <Input.Password id={`pwd2-${login}`} autoComplete="new-password" value={p2} onChange={(e) => setP2(e.target.value)} maxLength={64} />
       </Form.Item>
       {err && <Alert type="error" showIcon message={err} className="acc-alert" data-testid="pwd-error" />}
-      <Button type="primary" htmlType="submit" loading={busy} data-testid="pwd-submit">
+      <Button type="primary" htmlType="submit" loading={busy} disabled={busy} data-testid="pwd-submit">
         {t('acc.pwdSubmit')}
       </Button>
       <p className="acct-muted acc-pwd-note">{t('acc.pwdNote')}</p>

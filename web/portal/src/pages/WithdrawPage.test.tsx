@@ -222,7 +222,10 @@ test('#263 审查 🟡2：出金提交限次 429 提示讲清每分钟几次、�
   await userEvent.type(screen.getByTestId('wd-amount'), '100');
   await userEvent.type(screen.getByTestId('wd-code'), '123456');
   await userEvent.click(screen.getByTestId('wd-submit'));
-  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('每分钟最多提交 3 次出金，填错被拒的也算一次。请 1 分钟后再试');
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('每分钟最多提交 3 次出金，被金额、地址等规则拒绝的提交也算一次。请 1 分钟后再试');
+  // #267 审查 🟡1：验证码填错先被核码拦下、不计次数；码可能在这 1 分钟里过期，不能说"不用重新发"
+  expect(screen.getByTestId('wd-notice')).not.toHaveTextContent('填错');
+  expect(screen.getByTestId('wd-notice')).not.toHaveTextContent('不用重新发');
 });
 
 test('#263 审查 🟡4：金额按校验过的原文规范成两位小数发出，不经 Number 转换', async () => {

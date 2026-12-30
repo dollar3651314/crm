@@ -5,6 +5,7 @@
 <!-- split-index：这一行以下是原文 -->
 | 症状 | 原因 | 现在的做法 |
 |---|---|---|
+| crm-regression-fix-b#1（测试经理 M 第 2 轮 🟡12）：IB 被禁用期间后台 IB 列表仍显示"正常"（推广码已失效、会话已踢） | 列表状态只看 `ib_node.status`，客户禁用改的是 `customer.status` | 列表 / 详情状态：IB 正常但客户禁用显示 `CUSTOMER_DISABLED`（"已停用（客户已禁用）"），筛"正常"不含、"已停用"含（`IbListService.shownStatus`，`IbListStatusDbTest`） |
 | #122 第 3 轮 CI（7273c31）：`SensitiveExitScanTest` 报 op 缺 KH-05 在 IB 申请列表看到"审核时刻"哨兵（**新症状**） | 新插的 IB 申请单 `created_at` 用了拨过的钟，和 KYC 审核时刻同一秒，列表的"申请时间"撞上哨兵值（列表只回 `created_at`，不是泄露）；本机没红，原因未查清 | 自造数据的时刻和哨兵错开，并在造数后自检"自造申请单的时刻不等于审核时刻哨兵"；哨兵撞值不用 allow 盖 |
 | B5-5 变异 M7（重新计算不进点的那天）一开始没被抓到（**B5-3 那行第 2 次**，同一家族：本机测试库跨运行复用的 `day_gate`） | 成交那天的 `day_gate` 被以前的运行关成 `CLOSED`，算佣本来就会把明细放进写明细那天，进"点的那天"的逻辑删掉也一样绿 | 测试开头用迁移账号删掉这笔成交那天的 `day_gate`，变异 M7 变红；`CommissionMainPathTest` 同样补了（B201）。测试用到 `day_gate` / 日结的，开头先清自己的日子（PR B5-5） |
 | B5-6 并发用例：通过 IB 申请和同子树"更换方案"同时 → 两边都成功（**第 4 次**"RR 快照早于加锁"：B5-1 契约 H 也中过） | `IbTreeRepo.lockTops` 的递归 CTE 是一致性读，在 `FOR UPDATE` 等锁之前就定了读视图；等锁期间别人提交的新节点，之后的普通读看不到 | 事务第一句先用不带 CTE 的语句只按主键锁顶级（`IbTrees.lockTop`），快照定在拿到锁之后，原来的结构核对（`shape`）就能看到新下级、回 409 `STRUCTURE_BUSY`；同一事务里第一次普通读才定快照，带 CTE 的加锁语句等锁前已定；`RebateService` 其余路径同类问题进待统一修复清单（研发 B5-6）。**第 4 次 → 已升机器检查**：`LockOrder` 规则 13（事务第一句加锁读不能带 CTE / 子查询 / JOIN，没有豁免名单），同类排查改了 `RebateService.submit` / `submitQuota`（并发用例 ⑤ ⑥ + 变异）和规则 13 初跑查出的存量 `StaffAuthRepo.roleForUpdate`（子查询）、`byIdForUpdate`（JOIN） |

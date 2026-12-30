@@ -116,7 +116,7 @@ export function InvitePage() {
         </label>
         <p className="hint">{t('invite.rule')}</p>
         {error && <Alert type="error" role="alert" data-testid="invite-error" message={error} style={{ marginBottom: 12 }} />}
-        <Button type="primary" htmlType="submit" loading={busy} block>
+        <Button type="primary" htmlType="submit" loading={busy} disabled={busy} block>
           {t('login.next')}
         </Button>
       </form>
@@ -136,7 +136,7 @@ export function InvitePage() {
           <Input inputMode="numeric" maxLength={6} placeholder="123456" value={code} onChange={(e) => setCode(e.target.value.trim())} />
         </label>
         {error && <Alert type="error" role="alert" data-testid="invite-error" message={error} style={{ marginBottom: 12 }} />}
-        <Button type="primary" htmlType="submit" loading={busy} block>
+        <Button type="primary" htmlType="submit" loading={busy} disabled={busy} block>
           {t('login.bind')}
         </Button>
       </form>

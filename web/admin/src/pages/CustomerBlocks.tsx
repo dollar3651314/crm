@@ -3,6 +3,7 @@ import { Alert, Button, Empty, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { actionLabel, categoryLabel, objectTypeLabel } from './auditText';
+import { actorLabel } from './AuditPage';
 
 /**
  * 客户档案的两块（B6-11a，流程 20 客户档案；原型 内部后台.html 第 1399、1403 行）：
@@ -52,7 +53,7 @@ function usePaged<T>(key: string, fetchPage: (after: string | null) => Promise<P
 function More({ p }: { p: { next: string | null; loading: boolean; more: () => unknown } }) {
   const { t } = useTranslation();
   if (!p.next) return null;
-  return <Button size="small" loading={p.loading} onClick={() => p.more()} style={{ marginTop: 8 }}>{t('cust.blocks.more')}</Button>;
+  return <Button size="small" loading={p.loading} disabled={p.loading} onClick={() => p.more()} style={{ marginTop: 8 }}>{t('cust.blocks.more')}</Button>;
 }
 
 interface LoginRow {
@@ -96,6 +97,8 @@ interface ActivityRow {
   at: string;
   source: 'AUDIT' | 'FUND';
   actorName: string | null;
+  /** 经办人类型（审计那半有；资金流水那半 null） */
+  actorType?: string | null;
   category: string;
   action: string | null;
   objectType: string | null;
@@ -126,7 +129,8 @@ export function ActivityCard({ customerId }: { customerId: number }) {
         <Table<ActivityRow> size="small" rowKey={(r, i) => `${r.at}-${i}`} pagination={false} loading={p.loading} dataSource={p.items} scroll={{ x: 'max-content' }}
           columns={[
             { title: t('cust.blocks.at'), dataIndex: 'at' },
-            { title: t('cust.blocks.actor'), dataIndex: 'actorName', render: (v: string | null, r) => v ?? (r.source === 'FUND' ? t('cust.blocks.system') : '—') },
+            { title: t('cust.blocks.actor'), dataIndex: 'actorName', render: (v: string | null, r) =>
+              v == null ? (r.source === 'FUND' ? t('cust.blocks.system') : '—') : r.actorType ? actorLabel(t, i18n.language, { actorType: r.actorType, actorName: v }) : v },
             { title: t('cust.blocks.category'), dataIndex: 'category', render: (v: string) => categoryLabel(i18n.language, v).text },
             { title: t('cust.blocks.what'), key: 'what', render: (_: unknown, r) => <bdi>{what(r)}</bdi> },
           ]} />

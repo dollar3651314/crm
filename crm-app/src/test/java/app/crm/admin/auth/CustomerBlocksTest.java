@@ -164,6 +164,9 @@ class CustomerBlocksTest extends ApprovalTestSupport {
     for (JsonNode it : a.get("items")) if ("FUND".equals(it.get("source").asString())) fundRow = it;
     assertThat(fundRow.get("txNo").asString()).isEqualTo(no);
     assertThat(fundRow.get("amount").decimalValue()).isEqualByComparingTo("12.34");
+    // crm-regression-fix-b#1 第 17 项：带经办人类型（页面按类型翻"系统 · 定时器"）；资金流水那半是 null
+    assertThat(fundRow.get("actorType").isNull()).isTrue();
+    for (JsonNode it : a.get("items")) if ("AUDIT".equals(it.get("source").asString())) assertThat(it.get("actorType").asString()).isEqualTo("STAFF");
     assertThat(a.get("items").get(a.get("items").size() - 1).get("source").asString()).as("按时间倒序：半小时前的资金单在最后").isEqualTo("FUND");
     assertThat(a.toString()).as("不回改前改后、IP、原因").doesNotContain(OFFICE_IP).doesNotContain("\"before\"");
   }

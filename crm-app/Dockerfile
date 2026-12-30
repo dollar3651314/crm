@@ -7,6 +7,9 @@ RUN useradd --system --uid 10001 --user-group crm \
     && chown crm:crm /var/lib/crm/kyc \
     && chmod 700 /var/lib/crm/kyc
 COPY target/crm-app-0.1.0-SNAPSHOT.jar /app/app.jar
+# 当前版本（crm-regression-fix-b：超管在后台顶栏看得到跑的是哪个提交）：CI 构建镜像时传 --build-arg REVISION=<完整提交号>；本机、e2e 构建不传，后台显示"版本未知"
+ARG REVISION=
+ENV CRM_REVISION=${REVISION}
 USER crm
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]
