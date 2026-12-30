@@ -4,6 +4,10 @@
 //   权限点编号（两个大写字母 - 两位数字，如 ZJ-01、XT-05）是员工在角色页看得到的东西，照常写；MT5、TRC20 这类行业名词也照常写（ALLOW）。
 // 另扫后端 crm-app/src/main/java 里像句子的字符串字面量（带中文或空格）：告警邮件、资金单说明、权限点名称、报错提示都从这里出（crm-regression-fix-b 🟡15 第 2 处：
 //   安全提醒邮件"TG-1 前人工核对后退回出金"、管理员单人完成提醒"按 Amos 12-23 的决定"）；注释行、注解行（@DisplayName 等）、日志行（log. / LOG.）、程序内部错误（new IllegalStateException，只进日志、给用户的是 500）不算。
+// **拦不了（只能靠审查；#272 复审 🟡2）**：
+//   - 编号单独成一个字符串再拼进句子（"安全提醒（" + "N13" + "）"）："N13" 这一段不带中文、不带空格，不当句子扫；
+//   - 整行带 log. / LOG. / logger. 或 new IllegalStateException( 的行整行跳过，同一行里别的给人看的字符串也一起漏了；
+//   - 不在双引号里的文字（Java 文本块 """…"""、字符常量）、前端 .tsx 里直接写的中文（不经 i18n 的）。
 // 读 JSON 用 JSON.parse；正则只用来在文案里认编号的样子（见 check-checks.mjs 的 HAND_SCAN）。
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';

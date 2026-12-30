@@ -12,7 +12,9 @@
 //   拦了（反例在 .test.mjs）：没写 disabled、disabled 里没有同一个表达式、antd Button 改名引进来、整包 import * as antd、loading 和 disabled 用不同的变量名（busy / sending）、
 //     disabled={!X}、disabled={X && false}、disabled={XOther}（文字包含但不是同一个表达式）、没 import antd Button 的文件里的 okButtonProps。
 //   拦不了（只能靠审查）：Modal 的 confirmLoading（只转圈，不查）；okButtonProps 写成变量传进去；不用 antd Button 的自制按钮、从 antd/es/button 这类子路径引进来的 Button；
-//     {...props} 展开传进去的 loading / disabled；X 和 disabled 里那一段是同一个名字但指向不同的值（遮蔽）；X 本身在提交时没置 true（e2e 慢网用例管门户划转那一处）。
+//     {...props} 展开传进去的 loading / disabled；默认导入 import antd from 'antd' 再写 <antd.Button>（只认命名导入和 import * as，漏报；#272 复审 🟡3）；X 和 disabled 里那一段是同一个名字但指向不同的值（遮蔽）；X 本身在提交时没置 true（e2e 慢网用例管门户划转那一处）。
+//   会误报的：loading 本身是 a || b、disabled 写成 a || b || c——disabled 按 || 拆成 a、b、c 三段，没有一段等于 a || b，会报（实际是置灰的）；
+//     遇到就把 loading 的条件先取个名字（const busy = a || b），loading={busy} disabled={busy || c}（#272 复审 🟡3）。
 // 用法：node scripts/check-button-busy.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';

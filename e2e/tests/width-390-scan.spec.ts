@@ -45,7 +45,8 @@ const PORTAL_DATA: Record<string, unknown> = {
 
 /** 超管：后端给全部权限点（页面按权限点显示按钮、卡片，如离职交接要 XS-07） */
 const ALL_PERMS = 'FK-01 FK-02 FY-01 FY-02 FY-03 FY-04 FY-05 FY-06 FY-07 IB-01 IB-02 KH-01 KH-02 KH-03 KH-04 KH-05 KH-06 KH-07 KH-08 KH-09 KH-10 KH-11 KH-12 KH-13 KH-14 KH-15 KH-17 KH-18 MT-01 MT-02 MT-03 SP-01 SP-02 SP-03 SP-04 SP-07 SP-08 SP-09 XS-01 XS-02 XS-03 XS-04 XS-05 XS-06 XS-07 XT-01 XT-02 XT-03 XT-04 XT-05 XT-06 XT-07 XT-08 XT-09 ZJ-01 ZJ-02 ZJ-03 ZJ-04 ZJ-05 ZJ-06 ZJ-07 ZJ-09'.split(' ');
-const SA = { staffId: 1, name: LONG, superAdmin: true, testAdmin: false, dataScope: 'ALL', perms: ALL_PERMS, simMailbox: true, simConsole: true, version: '441a30c9' };
+// 登录员工名不用 LONG：外壳一直显示它，下面“长数据那一行画出来了”的断言会被它骗过（#272 复审 🟡1）
+const SA = { staffId: 1, name: 'Staff Self-Name', superAdmin: true, testAdmin: false, dataScope: 'ALL', perms: ALL_PERMS, simMailbox: true, simConsole: true, version: '441a30c9' };
 /** 后台：有一行数据的接口（别的回空列表） */
 const ADMIN_DATA: Record<string, unknown> = {
   '/api/admin/me': SA,
@@ -156,10 +157,10 @@ for (const lang of ['zh-CN', 'en'] as const) {
     }
     // 资金记录、交易账号带长数据（#272 审查 🟡1）：那一行真的画出来了
     await page.goto('/records');
-    await expect(page.getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/).first(), `门户 /records（${lang}）：长数据那一行没画出来`).toBeAttached();
+    await expect(page.locator('main').getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/).first(), `门户 /records（${lang}）：长数据那一行没画出来`).toBeAttached();
     await pageWidth(page, `门户 /records 带长数据（${lang}）`);
     await page.goto('/accounts');
-    await expect(page.getByText(/5100232/).first(), `门户 /accounts（${lang}）：账号卡片没画出来`).toBeAttached();
+    await expect(page.locator('main').getByText(/5100232/).first(), `门户 /accounts（${lang}）：账号卡片没画出来`).toBeAttached();
     await pageWidth(page, `门户 /accounts 带数据（${lang}）`);
     // 出金页：哈希折行显示完整
     await page.goto('/withdraw');
@@ -184,7 +185,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
     // 带了长数据的页（#272 审查 🟡1）：长名字真的显示出来了（接口形状对不上、页面没画行，整页宽量过也不算数）
     for (const p of ['/approvals', '/customers', '/funds?tab=withdraw', '/risk', '/audit']) {
       await page.goto(`/admin${p}`);
-      await expect(page.getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/).first(), `后台 ${p}（${lang}）：长数据那一行没画出来`).toBeAttached();
+      // 只在页面主体里找（#272 复审 🟡1：外壳上的员工名不算）
+      await expect(page.locator('main').getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/).first(), `后台 ${p}（${lang}）：长数据那一行没画出来`).toBeAttached();
       await pageWidth(page, `后台 ${p} 带长数据（${lang}）`);
     }
     // 客户档案的出金钱包地址表（🟡5）：两行都出来了，整页不横滑（表格自己横滑）
