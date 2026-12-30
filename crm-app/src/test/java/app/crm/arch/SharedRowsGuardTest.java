@@ -49,6 +49,26 @@ class SharedRowsGuardTest {
   }
 
   @Test
+  @DisplayName("crm-sysparam-fix#1：sys_param 只有 version（写过几次的计数）变了不报；param_value 变了照样报（设了库地址时实际连库核）")
+  void sysParamVersionOnly() throws Exception {
+    if (System.getenv("CRM_DB_URL") == null) return; // 没起库只跑单元测试时不核；CI 的 backend job 有库
+    try (var c = SharedRowsGuard.connect(); var st = c.createStatement()) {
+      st.executeUpdate("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES ('srg.ver', 'a', '2026-12-01 00:00:00', 1)");
+      try {
+        SharedRowsGuard.Snapshot before = SharedRowsGuard.take();
+        st.executeUpdate("UPDATE sys_param SET version = version + 2 WHERE param_key = 'srg.ver'");
+        assertThat(SharedRowsGuard.diff(before, SharedRowsGuard.take())).noneMatch(x -> x.contains("srg.ver"));
+        st.executeUpdate("UPDATE sys_param SET param_value = 'b', version = version + 1 WHERE param_key = 'srg.ver'");
+        assertThat(SharedRowsGuard.diff(before, SharedRowsGuard.take())).anySatisfy(x -> assertThat(x).contains("srg.ver").contains("param_value"));
+        // 别的共用表不按这一条放过 version 这类列：只对 sys_param
+        assertThat(SharedRowsGuard.TABLE_META_COLUMNS).containsOnlyKeys("sys_param");
+      } finally {
+        st.executeUpdate("DELETE FROM sys_param WHERE param_key = 'srg.ver'");
+      }
+    }
+  }
+
+  @Test
   @DisplayName("@RestoresSharedRows 的改回：多出来的行删掉、改过的值改回去、删掉的行插回来（设了库地址时实际连库核）")
   void restoreUndoesAddChangeRemove() throws Exception {
     if (System.getenv("CRM_DB_URL") == null) return; // 没起库只跑单元测试时不核；CI 的 backend job 有库

@@ -30,6 +30,8 @@ class IbPromoDbTest {
   @Autowired
   PromoCodes promoCodes;
   @Autowired
+  app.crm.ib.api.IbTrees trees;
+  @Autowired
   JdbcTemplate jdbc;
 
   long ibNodeId;
@@ -71,6 +73,19 @@ class IbPromoDbTest {
 
   private AdminContext ctx() {
     return new AdminContext(1, "tester", "t@example.test", "sa", Set.of(), "127.0.0.1", "hash", false);
+  }
+
+  @Test
+  @DisplayName("crm-sysparam-fix#1 第 3 项：IB 的客户没有姓名（空、全是空格）时，IB 树的名字用客户号，不是 null（返佣审批摘要\"应用到 null\"、链路名、页面搜索都拿它拼）")
+  void 没有姓名的IB名字用客户号() {
+    for (String blank : new String[] {null, "   "}) {
+      jdbc.update("UPDATE customer SET name = ? WHERE id = ?", blank, ibCustomer);
+      assertThat(trees.node(ibNodeId).name()).as(String.valueOf(blank)).isEqualTo("KH-IB-0001");
+      assertThat(trees.nodes(java.util.List.of(ibNodeId)).get(ibNodeId).name()).isEqualTo("KH-IB-0001");
+      assertThat(trees.tops()).filteredOn(n -> n.id() == ibNodeId).singleElement().extracting(app.crm.ib.api.IbTrees.Node::name).isEqualTo("KH-IB-0001");
+    }
+    jdbc.update("UPDATE customer SET name = '张三' WHERE id = ?", ibCustomer);
+    assertThat(trees.node(ibNodeId).name()).isEqualTo("张三");
   }
 
   @Test

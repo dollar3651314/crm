@@ -2,6 +2,7 @@ package app.crm.common.param;
 
 import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
+import app.crm.common.guard.ProductionGuard;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
@@ -20,6 +21,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -40,6 +43,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>改：要原因，按参数做范围校验（账号上限 1～20、金额大于 0、每档整数、国家按 ISO 3166-1 两位，认不出的拒绝），写高危审计"改系统参数"（改前改后）。
  * 读有 1 秒的进程内缓存（审批列表每行都要判领取过期，不每行查一次库）；本实例改了、导入了立刻作废。
+ *
+ * <p><b>防两个人互相覆盖</b>（crm-sysparam-fix#1，测试经理回归 R4）：页面每行带版本号 {@code version}（0 = 还没有这一行），保存时必须带回；
+ * 写用带条件的 UPDATE（版本号还是读到的那个才改），改不到回 409 {@code PARAM_STALE}"已被别人改过，请刷新"。审计的"改前"在事务里直接读库（不走缓存），
+ * 版本号对得上才写，所以就是保存那一刻的真实值。
+ * <p><b>不接受的国家可以设成空</b>（同一派工第 2 项）：和 .env 的规矩一致——非生产允许空（= 不排除任何国家，要 {@code confirmEmpty} 二次确认、照记高危审计），
+ * 生产必须至少 1 个（{@link ProductionGuard} 对 {@code CRM_EXCLUDED_COUNTRIES} 的要求），后台也拒绝空。后台存的空串在非生产读出来就是"不排除"，
+ * 在生产按读不懂处理、退回 .env（生产的 .env 一定非空）。
  */
 @Component
 public class SystemParams {
@@ -73,7 +83,11 @@ public class SystemParams {
   public enum Source { ADMIN, ENV, DEFAULT }
 
   /** 页面上的一行：键、现在生效的值（规范写法）、来源、最后改的时刻（UTC，没有行为 null）、改的人（系统导入为 null） */
-  public record Item(String key, String value, Source source, LocalDateTime updatedAt, Long updatedBy) {}
+  public record Item(String key, String value, Source source, LocalDateTime updatedAt, Long updatedBy, long version) {}
+
+  /** 不接受的国家设成空时，没带二次确认 / 在生产：400 PARAM_INVALID 带的 reason（前端按它取文案） */
+  public static final String EMPTY_NEEDS_CONFIRM = "EMPTY_NEEDS_CONFIRM";
+  public static final String EMPTY_IN_PRODUCTION = "EMPTY_IN_PRODUCTION";
 
   private final SysParams params;
   private final Audit audit;
@@ -81,6 +95,8 @@ public class SystemParams {
   private final String envCountries;
   private final int envClaimMinutes;
   private final boolean importEnv;
+  /** 不接受的国家能不能是空：非生产 profile 才行（和 ProductionGuard 对 CRM_EXCLUDED_COUNTRIES 的要求一致） */
+  private final boolean allowEmptyCountries;
   private volatile Cached cached;
 
   private record Cached(long at, Map<String, SysParams.Row> rows) {}
@@ -89,7 +105,12 @@ public class SystemParams {
   public SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm,
       @Value("${crm.registration.excluded-countries:}") String envCountries,
       @Value("${crm.approval.claim-minutes:30}") int envClaimMinutes,
-      @Value("${crm.params.import-env:true}") boolean importEnv) {
+      @Value("${crm.params.import-env:true}") boolean importEnv, Environment env) {
+    this(params, audit, txm, envCountries, envClaimMinutes, importEnv, env != null && env.acceptsProfiles(Profiles.of(ProductionGuard.NON_PROD)));
+  }
+
+  SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, boolean importEnv,
+      boolean allowEmptyCountries) {
     if (envClaimMinutes < CLAIM_MINUTES_MIN) throw new IllegalStateException("crm.approval.claim-minutes 至少 1 分钟");
     this.params = params;
     this.audit = audit;
@@ -97,14 +118,20 @@ public class SystemParams {
     this.envCountries = envCountries == null ? "" : envCountries;
     this.envClaimMinutes = envClaimMinutes;
     this.importEnv = importEnv;
+    this.allowEmptyCountries = allowEmptyCountries;
   }
 
   /** 单元测试用：不连库，全部是 .env / 默认值 */
   public static SystemParams fixed(String countries, int claimMinutes) {
-    return new SystemParams(null, null, null, countries, claimMinutes, false);
+    return new SystemParams(null, null, null, countries, claimMinutes, false, true);
   }
 
   // ---------- 读（后台为准，没有退回 .env / 默认） ----------
+
+  /** 不接受的国家能不能设成空（非生产）；页面按它决定给不给"不排除任何国家" */
+  public boolean allowEmptyCountries() {
+    return allowEmptyCountries;
+  }
 
   public Set<String> excludedCountries() {
     String v = admin(EXCLUDED_COUNTRIES);
@@ -138,20 +165,13 @@ public class SystemParams {
     for (String k : KEYS) {
       SysParams.Row r = rows.get(k);
       boolean ok = r != null && valid(k, r.value());
-      out.add(new Item(k, current(k), ok ? Source.ADMIN : fallbackSource(k), r == null ? null : r.updatedAt(), r == null ? null : r.updatedBy()));
+      out.add(new Item(k, current(k), ok ? Source.ADMIN : fallbackSource(k), r == null ? null : r.updatedAt(), r == null ? null : r.updatedBy(),
+          r == null ? 0 : r.version()));
     }
     return out;
   }
 
   // ---------- 改 ----------
-
-  /**
-   * 后台改一个参数：校验 → 写 → 高危审计（改前改后、原因）。值和现在一样也照写一条（有人有意确认过），返回改后的这一行。
-   * 调用方已按 XT-03 鉴权。
-   */
-  public Item update(String key, String raw, String reason, long staffId, String staffName, String ip) {
-    return update(key, raw, reason, staffId, staffName, ip, null);
-  }
 
   /** 改了之后（值真的变了）在同一事务里要做的事：#225 审查 🟡1，大额门槛、每档、不接受国家改了发安全提醒（发信在 admin.auth，这里不依赖 notify） */
   @FunctionalInterface
@@ -159,26 +179,62 @@ public class SystemParams {
     void changed(String key, String before, String after, String reason);
   }
 
-  public Item update(String key, String raw, String reason, long staffId, String staffName, String ip, OnChanged onChanged) {
+  /**
+   * 后台改一个参数：校验 → 比对版本号写 → 高危审计（改前改后、原因）。值和现在一样也照写一条（有人有意确认过），返回改后的这一行。
+   * 调用方已按 XT-03 鉴权。{@code version} 是页面读到的版本号（0 = 当时还没有这一行），对不上回 409 PARAM_STALE；
+   * {@code confirmEmpty}：把不接受的国家设成空（不排除任何国家）时的二次确认。
+   */
+  public Item update(String key, String raw, String reason, long version, boolean confirmEmpty, long staffId, String staffName, String ip, OnChanged onChanged) {
     if (!KEYS.contains(key)) throw new BizException(404, "PARAM_NOT_FOUND", "没有这个系统参数");
     String why = reason == null ? "" : reason.strip();
     if (why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "请填写修改原因");
     if (why.length() > REASON_MAX) throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + REASON_MAX + " 个字");
-    String value = normalize(key, raw);
+    String value = emptyCountries(key, raw) ? checkEmpty(confirmEmpty) : normalize(key, raw);
     tx.executeWithoutResult(s -> {
-      String before = current(key);
-      Source from = list().stream().filter(i -> i.key().equals(key)).findFirst().map(Item::source).orElse(Source.DEFAULT);
-      params.set(key, value, staffId);
+      // 事务里直接读库（不走 1 秒缓存）：版本号对得上才写，读到的就是保存那一刻的真实值，审计的"改前"用它
+      SysParams.Row r = params.getAll(List.of(key)).get(key);
+      long now = r == null ? 0 : r.version();
+      if (now != version) throw stale(key, version, now);
+      boolean ok = r != null && valid(key, r.value());
+      String before = ok ? normalizeQuiet(key, r.value()) : fallback(key);
+      Source from = ok ? Source.ADMIN : fallbackSource(key);
+      boolean written = r == null ? params.insertIfAbsent(key, value, staffId) : params.setIfVersion(key, value, staffId, version);
+      if (!written) throw stale(key, version, -1);
       invalidate();
       Map<String, Object> b = new LinkedHashMap<>();
       b.put("value", before);
       b.put("source", from.name());
-      audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统", "sys_param", key, "改系统参数", b, Map.of("value", value),
+      Map<String, Object> after = new LinkedHashMap<>();
+      after.put("value", value);
+      if (value.isEmpty()) after.put("meaning", "不排除任何国家");
+      audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统", "sys_param", key, "改系统参数", b, after,
           Map.of("reason", why), ip, why, true));
       if (onChanged != null && !value.equals(before)) onChanged.changed(key, before, value, why);
     });
     invalidate();
     return list().stream().filter(i -> i.key().equals(key)).findFirst().orElseThrow();
+  }
+
+  /** 是不是要把不接受的国家设成空（不排除任何国家） */
+  private static boolean emptyCountries(String key, String raw) {
+    return EXCLUDED_COUNTRIES.equals(key) && parseCountries(raw).isEmpty();
+  }
+
+  /** 设成空：生产拒绝（和 .env 的要求一致），没带二次确认拒绝；通过返回空串 */
+  private String checkEmpty(boolean confirmEmpty) {
+    if (!allowEmptyCountries) {
+      throw invalid(EXCLUDED_COUNTRIES, "生产环境不接受的国家 / 地区至少填 1 个（和 CRM_EXCLUDED_COUNTRIES 的要求一样）", Map.of("reason", EMPTY_IN_PRODUCTION));
+    }
+    if (!confirmEmpty) throw invalid(EXCLUDED_COUNTRIES, "清单为空表示不排除任何国家 / 地区，要再确认一次", Map.of("reason", EMPTY_NEEDS_CONFIRM));
+    return "";
+  }
+
+  private static BizException stale(String key, long expected, long now) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("key", key);
+    m.put("expected", expected);
+    if (now >= 0) m.put("current", now);
+    return new BizException(409, "PARAM_STALE", "这个参数已被别人改过，请刷新后再改", m);
   }
 
   /** 校验并规范写法；不合格抛 400 PARAM_INVALID（带 key，国家认不出时带 unknown） */
@@ -281,7 +337,8 @@ public class SystemParams {
     };
   }
 
-  private static boolean valid(String key, String v) {
+  private boolean valid(String key, String v) {
+    if (EXCLUDED_COUNTRIES.equals(key) && v != null && v.isEmpty()) return allowEmptyCountries; // 后台明确设成"不排除任何国家"
     try {
       normalize(key, v);
       return true;
@@ -290,8 +347,8 @@ public class SystemParams {
     }
   }
 
-  private static String normalizeQuiet(String key, String v) {
-    return normalize(key, v);
+  private String normalizeQuiet(String key, String v) {
+    return EXCLUDED_COUNTRIES.equals(key) && v.isEmpty() ? "" : normalize(key, v);
   }
 
   private Map<String, SysParams.Row> rows(boolean fresh) {
