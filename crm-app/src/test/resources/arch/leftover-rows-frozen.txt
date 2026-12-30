@@ -70,6 +70,7 @@ app.crm.funds.contract.FundsListRangeDbTest customer=5 staff=5 fund_tx=30
 app.crm.funds.contract.RestoreConfirmDbTest customer=17 staff=38 fund_tx=21
 app.crm.funds.contract.RestoreGateTransferDbTest customer=8 staff=3 fund_tx=17 fund_tx_active=7
 app.crm.funds.contract.RestoreGateWithdrawDbTest customer=15 staff=16 fund_tx=17 fund_tx_active=15
+app.crm.funds.contract.TransferChildManualDbTest customer=8
 app.crm.funds.contract.TransferReconDbTest customer=12 fund_tx=12
 app.crm.funds.contract.WalletClawConcurrencyDbTest customer=5
 app.crm.funds.contract.WalletOpsConcurrencyContractTest customer=15

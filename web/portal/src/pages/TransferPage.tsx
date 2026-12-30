@@ -20,6 +20,8 @@ interface TransferRow {
   amount: string | number;
   createdAt: string;
   updatedAt: string;
+  /** crm-transfer-child-manual#1：互转第二段财务标失败、钱还冻着等日对账（父单"处理中"）时为 true */
+  checking?: boolean;
 }
 
 interface MaxView {
@@ -227,6 +229,7 @@ export function TransferPage() {
                 <span>{t('tr.login', { login: r.login ?? '—' })}</span>
                 {r.toLogin != null && <span>{t('tr.toLogin', { login: r.toLogin })}</span>}
                 <Typography.Text type="secondary">{when(r.updatedAt || r.createdAt)}</Typography.Text>
+                {r.checking && <Typography.Text type="warning" data-testid="tr-checking">{t('tr.checking')}</Typography.Text>}
               </Space>
             </Card>
           ))}

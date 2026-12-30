@@ -69,6 +69,7 @@ class SameNoDealsDbTest {
   @Autowired app.crm.common.param.SysParams sysParams;
   @Autowired app.crm.risk.api.Restrictions restrictions;
   @Autowired Templates templates;
+  @Autowired app.crm.mtsync.api.MtAlerts mtAlerts;
 
   static final AtomicInteger SEQ = new AtomicInteger(900);
 
@@ -86,8 +87,8 @@ class SameNoDealsDbTest {
     gateway.onlyListed = true;
     transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, mailer, restoreGate, sysParams,
         restrictions);
-    accountTransfers = new AccountTransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, transfers, clock, txm);
-    recon = new TransferReconService(jdbc, transfers, funds, wallets, gateway, customers, templates, audit, clock, txm);
+    accountTransfers = new AccountTransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, transfers, clock, txm, audit, mtAlerts);
+    recon = new TransferReconService(jdbc, transfers, accountTransfers, funds, wallets, gateway, customers, templates, audit, clock, txm);
     to = "dup-unk-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
     jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('UNK', ?, UTC_TIMESTAMP(3))", to);
   }
@@ -272,5 +273,26 @@ class SameNoDealsDbTest {
     assertThat(j.why()).startsWith("MT5 同单号多笔").contains("D-" + id + "-1").contains("D-" + id + "-2");
     assertThat(tx(id).status()).as("不改判完成").isEqualTo(FundTxStatus.FAILED);
     assertThat(jdbc.queryForObject("SELECT unfrozen_at_utc FROM fund_tx WHERE id = ?", LocalDateTime.class, id)).as("不解冻").isNull();
+    assertThat(dupMails(id)).as("crm-transfer-child-manual#2：日对账查到多笔也发一封高级提醒").isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("crm-transfer-child-manual#2：互转第二段标失败、钱还冻着 → 日对账实时查到同单号 2 笔：子单不改判完成、不解冻（继续冻结，结果写明多笔）、"
+      + "父单不推进、发 1 封高级提醒（不调 reconcileSecond）")
+  void reconChildFailedFrozenDuplicateKept() {
+    long c = customer();
+    long parent = order(c, "TRANSFER_PARENT", null, null, "PROCESSING", "100.00");
+    long child = order(c, "TRANSFER_CHILD", 2, parent, "FAILED", "100.00");
+    mt5Has(child, "100.00", "100.00");
+    LocalDate day = ServerTime.serverDay(clock.instant());
+    TransferRecon.Day d = recon.reconcile(day);
+    TransferRecon.Judged j = d.judged().stream().filter(x -> x.txNo().equals(tx(child).txNo())).findFirst().orElseThrow();
+    assertThat(j.outcome()).isEqualTo("KEPT");
+    assertThat(j.why()).startsWith("MT5 同单号多笔").contains("D-" + child + "-1").contains("D-" + child + "-2");
+    assertThat(tx(child).status()).as("子单不改判完成").isEqualTo(FundTxStatus.FAILED);
+    assertThat(tx(child).mt5Deal()).isNull();
+    assertThat(jdbc.queryForObject("SELECT unfrozen_at_utc FROM fund_tx WHERE id = ?", LocalDateTime.class, child)).as("不解冻、继续冻结").isNull();
+    assertThat(tx(parent).status()).as("父单不推进").isEqualTo(FundTxStatus.PROCESSING);
+    assertThat(dupMails(child)).as("发高级提醒").isEqualTo(1);
   }
 }
