@@ -357,12 +357,17 @@ class SystemParamsTest extends AdminTestSupport {
     assertThat(String.valueOf(rows.get(0).get("after_json"))).contains("\"3\"");
     assertThat(String.valueOf(rows.get(1).get("before_json"))).as("改前是保存那一刻的真实值").contains("\"3\"").doesNotContain("\"5\"");
     assertThat(String.valueOf(rows.get(1).get("after_json"))).contains("\"4\"");
-    // 拿着更旧的版本号也不行；不带版本号 400
+    // 拿着更旧的版本号也不行；不带版本号 400；被拒都不改值、不记审计
+    long n2 = auditCount();
+    String r2 = row(SystemParams.ACCOUNT_LIMIT);
     save(SystemParams.ACCOUNT_LIMIT, "6", "旧版本", v2, null, c).andExpect(status().isConflict());
+    assertThat(auditCount()).isEqualTo(n2);
+    assertThat(row(SystemParams.ACCOUNT_LIMIT)).isEqualTo(r2);
     JsonNode nv = body(save(SystemParams.ACCOUNT_LIMIT, "6", "不带版本号", null, null, c).andExpect(status().isBadRequest()));
+    assertThat(auditCount()).isEqualTo(n2);
+    assertThat(row(SystemParams.ACCOUNT_LIMIT)).isEqualTo(r2);
     assertThat(nv.get("code").asString()).isEqualTo("VERSION_REQUIRED");
     assertThat(params.accountLimit()).isEqualTo(4);
-    assertThat(audits("改系统参数")).hasSize(2);
   }
 
   @Test
