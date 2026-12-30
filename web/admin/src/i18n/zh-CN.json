@@ -1950,15 +1950,15 @@
     "added": "已加限制",
     "released": "已解除限制",
     "empty": "没有限制记录",
+    "cards": {
+      "active": "生效中"
+    },
     "older": "另有 {{n}} 条生效中的限制早于所选时间段（按加的时间）",
     "olderAll": "看全部",
     "total": "共 {{n}} 条",
     "more": "加载更多",
     "onlyWithdrawal": "本批只做限制出金",
-    "customerPlaceholder": "例如 C000001",
-    "kpiActive": "生效中",
-    "kpiWithdrawal": "限制出金",
-    "kpiFreeze": "冻结佣金"
+    "customerPlaceholder": "例如 C000001"
   },
   "perf": {
     "day": "服务器日",

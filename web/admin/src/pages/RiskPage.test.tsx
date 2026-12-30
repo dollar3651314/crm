@@ -150,6 +150,35 @@ describe('B4-2 风控客户限制', () => {
   });
 });
 
+describe('crm-regression-fix-a#2 风控统计卡（#269 审查 🟡5，N1.8 / N3.9）', () => {
+  it('4 张卡：生效中、限制出金、冻结佣金、禁开新账号，数字照后端；只有 FY-06 的只看生效中和冻结佣金；出错不留旧数字', async () => {
+    const cards = { active: 6, WITHDRAWAL: 3, COMMISSION_FREEZE: 1, OPEN_ACCOUNT_BAN: 2 };
+    loggedIn({ [A30]: () => json(page([row()], { from: '2026-11-10', to: '2026-12-09', olderActive: 0, cards })) }, ME);
+    const v = renderAt('/risk');
+    expect(await screen.findByTestId('kpi-active', {}, LONG)).toHaveTextContent('生效中6');
+    expect(screen.getByTestId('kpi-withdrawal')).toHaveTextContent('限制出金3');
+    expect(screen.getByTestId('kpi-freeze')).toHaveTextContent('冻结佣金1');
+    expect(screen.getByTestId('kpi-ban')).toHaveTextContent('禁开新账号2');
+    v.unmount();
+    clearListState();
+
+    loggedIn({ [A30]: () => json(page([], { from: '2026-11-10', to: '2026-12-09', olderActive: 0, cards: { ...cards, active: 1, WITHDRAWAL: 0, OPEN_ACCOUNT_BAN: 0 } })) },
+      { ...ME, name: '财务 F1', perms: ['FY-06'] });
+    const v2 = renderAt('/risk');
+    expect(await screen.findByTestId('kpi-active', {}, LONG)).toHaveTextContent('生效中1');
+    expect(screen.getByTestId('kpi-freeze')).toHaveTextContent('冻结佣金1');
+    expect(screen.queryByTestId('kpi-withdrawal')).toBeNull();
+    expect(screen.queryByTestId('kpi-ban')).toBeNull();
+    v2.unmount();
+    clearListState();
+
+    loggedIn({ [A30]: () => apiError(500, 'INTERNAL') }, ME);
+    renderAt('/risk');
+    await screen.findByRole('alert', {}, LONG);
+    expect(screen.queryByTestId('kpi-active')).toBeNull();
+  });
+});
+
 describe('B6-9g L14 风控限制时间段', () => {
   const A7 = '/api/admin/risk/restrictions?size=20&span=7d&status=ACTIVE';
   const ALL = '/api/admin/risk/restrictions?size=20&span=all&status=ACTIVE';
@@ -220,33 +249,5 @@ describe('B6-9g L14 风控限制时间段', () => {
     expect(await screen.findByText(/C000003/, {}, LONG)).toBeInTheDocument();
     expect(lists(f)).toContain(ALL);
     expect(screen.queryByTestId('older-active')).toBeNull();
-  });
-});
-
-describe('crm-proto-gap-2 H13 风控统计卡', () => {
-  it('生效中 / 限制出金 / 冻结佣金照后端按当前筛选算的全部（不是本页行数）；切到已解除后跟着变；后端没给统计数不显示卡片', async () => {
-    const user = setupUser();
-    const R = '/api/admin/risk/restrictions?size=20&span=30d&status=RELEASED';
-    loggedIn({
-      [A30]: () => json(page([row()], { from: '2026-11-10', to: '2026-12-09', active: 12, withdrawal: 9, commissionFreeze: 3, openAccountBan: 0 })),
-      [R]: () => json(page([row({ id: 3, status: 'RELEASED' })], { from: '2026-11-10', to: '2026-12-09', active: 0, withdrawal: 0, commissionFreeze: 0, openAccountBan: 0 })),
-    }, ME);
-    renderAt('/risk');
-    expect(await screen.findByTestId('kpi-risk-active', {}, LONG)).toHaveTextContent('生效中12');
-    expect(screen.getByTestId('kpi-risk-withdrawal')).toHaveTextContent('限制出金9');
-    expect(screen.getByTestId('kpi-risk-freeze')).toHaveTextContent('冻结佣金3');
-    // 禁开新账号还没有入口（crm-regression-fix-a 做），卡片先不出
-    expect(screen.queryByTestId('kpi-risk-ban')).toBeNull();
-    await user.click(screen.getByRole('combobox', { name: '状态' }));
-    await user.click(await screen.findByTitle('已解除', {}, LONG));
-    await waitFor(() => expect(screen.getByTestId('kpi-risk-active')).toHaveTextContent('生效中0'), LONG);
-    expect(screen.getByTestId('kpi-risk-withdrawal')).toHaveTextContent('限制出金0');
-  });
-
-  it('后端只给时间范围（没有统计数）：不显示统计卡', async () => {
-    loggedIn({ [A30]: () => json(page([row()])) }, ME);
-    renderAt('/risk');
-    expect(await screen.findByText('C000009 · Budi', {}, LONG)).toBeInTheDocument();
-    expect(screen.queryByTestId('kpi-risk-active')).toBeNull();
   });
 });

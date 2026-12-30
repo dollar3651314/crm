@@ -1950,15 +1950,15 @@
     "added": "Restriction added",
     "released": "Restriction released",
     "empty": "No restrictions",
+    "cards": {
+      "active": "Active"
+    },
     "older": "{{n}} more active restrictions are older than the selected period (by time added)",
     "olderAll": "Show all",
     "total": "{{n}} total",
     "more": "Load more",
     "onlyWithdrawal": "Only withdrawal restrictions in this batch",
-    "customerPlaceholder": "e.g. C000001",
-    "kpiActive": "Active",
-    "kpiWithdrawal": "Withdrawal blocked",
-    "kpiFreeze": "Commission frozen"
+    "customerPlaceholder": "e.g. C000001"
   },
   "perf": {
     "day": "Server day",
