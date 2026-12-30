@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Empty, Input, Skeleton, Space, Tag, Typography } from 'antd';
+import { LoadingOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { useMe } from '../auth/me';
@@ -52,23 +53,36 @@ export function SimMailboxPage() {
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  // crm-simmail-click#1：查询中再点"查看"（或回车）= 取消上一次、按新条件再查。以前按钮带 antd 的 loading，加载中点击被 antd 直接丢掉，
+  // 进页面自动查的那次还没回来时输邮箱点"查看"什么都不发生（e2e sim-mailbox.spec.ts 偶发红就是这个）。只认最后一次的结果
+  const inflight = useRef<AbortController | null>(null);
   const load = useCallback(
     async (addr: string) => {
+      inflight.current?.abort();
+      const ctl = new AbortController();
+      inflight.current = ctl;
       setLoading(true);
       setErr(null);
       try {
         const q = new URLSearchParams({ to: addr.trim() });
-        setView(await api<SimMailboxView>(`/api/admin/sim-mailbox?${q}`));
+        const v = await api<SimMailboxView>(`/api/admin/sim-mailbox?${q}`, undefined, undefined, ctl.signal);
+        if (inflight.current !== ctl) return;
+        setView(v);
         setNow(Date.now());
       } catch (e) {
+        if (inflight.current !== ctl) return; // 被新的一次取消了：不动页面
         setView(null);
         setErr(errorText(t, e));
       } finally {
-        setLoading(false);
+        if (inflight.current === ctl) {
+          inflight.current = null;
+          setLoading(false);
+        }
       }
     },
     [t],
   );
+  useEffect(() => () => inflight.current?.abort(), []);
 
   const allowed = !!me?.simMailbox;
   useEffect(() => {
@@ -92,7 +106,8 @@ export function SimMailboxPage() {
           onChange={(e) => setInput(e.target.value)}
           onPressEnter={() => void load(input)}
         />
-        <Button type="primary" loading={loading} data-testid="sim-mail-search" onClick={() => void load(input)}>
+        {/* 不用 loading 属性（加载中 antd 会吞掉点击）：只换图标、标 aria-busy，点了照样取消上一次再查 */}
+        <Button type="primary" icon={loading ? <LoadingOutlined /> : undefined} aria-busy={loading} data-testid="sim-mail-search" onClick={() => void load(input)}>
           {t('simMail.search')}
         </Button>
       </Space.Compact>
