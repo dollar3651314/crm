@@ -52,6 +52,9 @@ public interface Customers {
   /** 按小写邮箱找；没有返回 null */
   Customer byEmailLc(String emailLc);
 
+  /** 按客户号（库里存的形式，先用 {@link CustomerNo#normalize} 规范化）找；没有返回 null。普通读，不加锁（crm-sim-console#2：测试环境页造成交前查目标） */
+  Customer byNo(String customerNo);
+
   /** 按客户号找；没有抛 404 */
   Customer get(long id);
 

@@ -4418,7 +4418,7 @@ test('crm-demo-env#1 crm topup-sim deposit：进 mt5-sim 容器调 /sim/topup/de
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /✗ 已发到账回调，crm-app 回 422/);
   assert.deepEqual(d.execIn(), [{ customerId: 'C11Z7T0BQ488', amount: '10', chain: 'ERC20' }], '只发了这一笔');
-  for (const args of [['topup-sim'], ['topup-sim', 'deposit', 'C1'], ['topup-sim', 'deposit', 'C 1', '10'], ['topup-sim', 'deposit', 'C1', '-5'], ['topup-sim', 'deposit', 'C1', '1.1234567'],
+  for (const args of [['topup-sim'], ['topup-sim', 'deposit', 'C1'], ['topup-sim', 'deposit', 'C 1', '10'], ['topup-sim', 'deposit', 'C1', '-5'], ['topup-sim', 'deposit', 'C1', '1.1234567'], ['topup-sim', 'deposit', 'C1', '0'], ['topup-sim', 'deposit', 'C1', '0.000000'], ['topup-sim', 'deposit', 'C1', '00.0'],
     ['topup-sim', 'deposit', 'C1', '10', 'TRC20', 'x'], ['topup-sim', 'refund', 'C1', '10'], ['topup-sim', 'status', 'x']]) {
     d = fakeDocker();
     r = restoreRun(args, sys(), d, '', { env: { CRM_HOME: demoHome() } });
