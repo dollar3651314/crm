@@ -48,8 +48,14 @@ abstract class ApprovalTestSupport extends ConcurrencySupport {
     return new Who(w.s(), login(w.s(), OFFICE_IP));
   }
 
+  @Autowired
+  app.crm.common.dispatch.AfterCommitDispatcher dispatcher;
+
+  /** crm-async-dispatch#1：审批通过后发 TopUP / MT5 交给了发送线程，请求返回后等它做完再看结果（只等、不改断言） */
   ResultActions post(String path, Who by, Map<String, ?> body) throws Exception {
-    return postJson(path, OFFICE_IP, body, by.c());
+    ResultActions r = postJson(path, OFFICE_IP, body, by.c());
+    app.crm.testsupport.DispatchIdle.await(dispatcher);
+    return r;
   }
 
   ResultActions post(String path, Who by) throws Exception {
