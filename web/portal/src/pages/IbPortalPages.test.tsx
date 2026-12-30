@@ -131,3 +131,35 @@ describe('B6-9g L17 名下客户时间段', () => {
     expect(within(screen.getByRole('table')).queryByText('R**')).toBeNull();
   }, 90_000);
 });
+
+// crm-proto-gap-2 H2：名下客户的"用户组"（账号类型名）、"本月手数"列和统计，来源 / 用户组筛选发参数（后端筛、统计跟着变）
+describe('crm-proto-gap-2 H2 名下客户本月手数、筛选', () => {
+  const withLots = {
+    items: [
+      { ...CLIENTS.items[0], typeCode: 'STD', lots: '2.75' },
+      { ...CLIENTS.items[1], typeCode: 'STD', lots: '0.00' },
+      { ...CLIENTS.items[2], lots: null },
+    ],
+    stats: { accounts: 2, direct: 2, viaSub: 1, lots: '2.75' },
+    types: [{ code: 'STD', zh: '标准账户', en: 'Standard' }],
+  };
+  test('列：用户组、本月手数（没开户写 —）；统计写本月手数；按来源、用户组筛发参数，统计跟着后端回的', async () => {
+    const calls = backend(true, {
+      'GET /api/portal/ib/customers': { body: withLots },
+      'GET /api/portal/ib/customers?source=SUB': { body: { items: [withLots.items[1]], stats: { accounts: 1, direct: 0, viaSub: 1, lots: '0.00' }, types: withLots.types } },
+      'GET /api/portal/ib/customers?source=SUB&type=STD': { body: { items: [withLots.items[1]], stats: { accounts: 1, direct: 0, viaSub: 1, lots: '0.00' }, types: withLots.types } },
+    });
+    renderAt('/ib/clients');
+    const table = await screen.findByRole('table');
+    expect(within(table).getAllByRole('columnheader').map((el) => el.textContent)).toEqual(expect.arrayContaining(['用户组', '本月手数']));
+    expect(within(table).queryByText('账号类型')).toBeNull();
+    expect(within(table).getAllByTestId('ib-client-lots').map((el) => el.textContent)).toEqual(['2.75', '0.00']);
+    expect(screen.getByTestId('ib-clients-stats')).toHaveTextContent('交易账号 2 · 直属 2 · 经下级 1 · 本月手数 2.75');
+    await userEvent.click(screen.getByRole('combobox', { name: '来源' }));
+    await userEvent.click(await screen.findByTitle('经下级'));
+    await waitFor(() => expect(screen.getByTestId('ib-clients-stats')).toHaveTextContent('交易账号 1 · 直属 0 · 经下级 1 · 本月手数 0.00'));
+    await userEvent.click(screen.getByRole('combobox', { name: '用户组' }));
+    await userEvent.click(await screen.findByTitle('标准账户'));
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/portal/ib/customers?source=SUB&type=STD')).toBe(true));
+  });
+});

@@ -17,6 +17,9 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -52,7 +55,15 @@ public class IbApplyNotices {
 
   private final StaffDirectory staffDir;
 
-  public IbApplyNotices(Customers customers, IbTrees trees, Notices notices, TemplateMailer mailer, StaffDirectory staffDir) {
+  /**
+   * 提交后回调里直接写的（站内信、发件箱）各自另开事务（#273 审查 🟡2，crm-regression-fix-a#3）：监听器在提交后、清理前跑，线程上还挂着刚提交完的连接，
+   * 不开事务直接写会落进那条连接、回调全部跑完清理时才提交（arch/AfterCommitTxGuard 查）
+   */
+  private final TransactionTemplate own;
+
+  public IbApplyNotices(Customers customers, IbTrees trees, Notices notices, TemplateMailer mailer, StaffDirectory staffDir, PlatformTransactionManager txm) {
+    this.own = new TransactionTemplate(txm);
+    this.own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.staffDir = staffDir;
     this.customers = customers;
     this.trees = trees;
@@ -69,7 +80,7 @@ public class IbApplyNotices {
     try {
       for (long id : staffDir.activeWithPerm(REVIEW_PERM)) {
         try {
-          notices.add(id, "APPROVAL", "E-21", params, OBJ, e.no(), "E-21:" + e.no() + ":" + id);
+          own.executeWithoutResult(s -> notices.add(id, "APPROVAL", "E-21", params, OBJ, e.no(), "E-21:" + e.no() + ":" + id));
         } catch (RuntimeException ex) {
           log.warn("{} E-21 站内信没发出去：{}", e.no(), id, ex);
         }
@@ -109,7 +120,9 @@ public class IbApplyNotices {
         log.warn("{} 客户站内信没发出去", e.no(), ex);
       }
       try {
-        if (c.email() != null && !c.email().isBlank()) mailer.send(TemplateKey.CUST_IB_APPROVED, c.email(), MailVars.of().put("promoCode", e.promoCode()));
+        if (c.email() != null && !c.email().isBlank()) {
+          own.executeWithoutResult(s -> mailer.send(TemplateKey.CUST_IB_APPROVED, c.email(), MailVars.of().put("promoCode", e.promoCode())));
+        }
       } catch (RuntimeException ex) {
         log.warn("{} 客户邮件没发出去", e.no(), ex);
       }
@@ -150,7 +163,7 @@ public class IbApplyNotices {
     if (sales != null) to.add(sales);
     for (Long id : to) {
       try {
-        notices.add(id, "APPROVAL", event, params, OBJ, no, event + ":" + no + ":" + id);
+        own.executeWithoutResult(s -> notices.add(id, "APPROVAL", event, params, OBJ, no, event + ":" + no + ":" + id));
       } catch (RuntimeException ex) {
         log.warn("{} {} 员工站内信没发出去：{}", no, event, id, ex);
       }

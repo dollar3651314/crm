@@ -45,7 +45,8 @@
     "settleDay": "进哪天的日结",
     "statuses": {
       "PENDING": "待结算",
-      "SETTLED": "已结算"
+      "SETTLED": "已结算",
+      "UNCONFIGURED": "未配返佣·记 0"
     },
     "empty": "还没有佣金",
     "more": "加载更多",
@@ -79,7 +80,21 @@
         "AMOUNT_INVALID": "金额要大于 0、最多两位小数",
         "REQUEST_ID_USED": "这次提交和上一次不一致，请刷新页面后重新提交"
       }
-    }
+    },
+    "rule": "按哪版规则",
+    "ruleText": "{{plan}} v{{pv}} · 链路额度 v{{cv}}",
+    "ruleNoChain": "{{plan}} v{{pv}}",
+    "ruleUnconfigured": "未配置",
+    "statDeals": "成交笔数",
+    "statLots": "计佣手数",
+    "statAmount": "我拿合计",
+    "statsHint": "下面三项按当前筛选的全部明细算（不只这一页）。",
+    "dealPh": "搜成交号",
+    "allStatuses": "全部状态",
+    "allSymbols": "全部产品",
+    "statusLabel": "状态",
+    "symbolLabel": "产品",
+    "unconfiguredNote": "\"未配返佣·记 0\"：成交时这个用户组 / 产品还没配返佣，记 0；之后配好只对新成交生效，这笔不补发。"
   },
   "common": {
     "retry": "重试"
@@ -118,7 +133,8 @@
     "DOC_EXPIRED": "证件已过期",
     "PHONE_INVALID": "手机号格式不对",
     "DOC_NO_INVALID": "请填正确的证件号",
-    "AGREEMENT_REQUIRED": "请先阅读并勾选条款和风险揭示"
+    "AGREEMENT_REQUIRED": "请先阅读并勾选条款和风险揭示",
+    "BAD_FILTER": "筛选条件不对，请检查后再试：成交号只能填数字，搜索最多 128 个字，其余请从下拉里选。"
   },
   "reg": {
     "paused": "注册暂时关闭，已有账户照常登录",
@@ -211,8 +227,6 @@
     "ruleChain": "只转 {{coin}}-{{chain}}；转错币种或网络可能无法退回",
     "ruleAmount": "不用提前填金额，转多少按多少入账",
     "ruleNetwork": "到账时间由网络确认数决定，通常几分钟到几十分钟",
-    "waitTitle": "等待到账",
-    "waitHint": "转账发起后，收到链上确认状态才会更新；请勿重复转账。",
     "recentTitle": "最近入金",
     "recentEmpty": "还没有入金记录",
     "recentAll": "查看全部",
@@ -229,7 +243,9 @@
       "TRC20": "TRC20（波场）",
       "ERC20": "ERC20（以太坊）",
       "BSC": "BSC（币安智能链）"
-    }
+    },
+    "inTransitTitle": "有入金正在确认",
+    "inTransitHint": "有 {{n}} 笔入金已经到账、正在核对，核对完会入账并通知你；请不要重复转账。"
   },
   "kyc": {
     "title": "身份认证",
@@ -582,7 +598,7 @@
     "clientsSub": "按交易账号列，返佣看每个账号的上级。",
     "clientsEmpty": "还没有客户。客户用你的推广链接注册后出现在这里。",
     "clientsNote": "新开的账号自动跟客户当时的上级；运营单独改过的账号标\"单独挂到你名下\"。",
-    "stats": "交易账号 {{accounts}} · 直属 {{direct}} · 经下级 {{viaSub}}",
+    "stats": "交易账号 {{accounts}} · 直属 {{direct}} · 经下级 {{viaSub}} · 本月手数 {{lots}}",
     "account": "交易账号",
     "noAccount": "还没有账号",
     "client": "客户",
@@ -607,7 +623,19 @@
     "direct": "直属客户",
     "via": "经 {{via}} 的客户",
     "notSet": "未配置，成交记 0",
-    "ratesEmpty": "还没有配置每手拿多少"
+    "ratesEmpty": "还没有配置每手拿多少",
+    "group": "用户组",
+    "lots": "本月手数",
+    "allSources": "全部来源",
+    "allGroups": "全部用户组",
+    "sourceLabel": "来源",
+    "groupLabel": "用户组",
+    "lotsNote": "本月手数：这个账号本月（服务器时间 1 号起）平仓的手数，和算佣同一个口径。",
+    "sourceOpts": {
+      "DIRECT": "直属",
+      "MOVED": "单独挂到你名下",
+      "SUB": "经下级"
+    }
   },
   "invite": {
     "title": "推广链接",
@@ -695,7 +723,10 @@
     "detail": "说明",
     "loginTo": "{{from}} → {{to}}",
     "toMt5": "转入 MT5 {{login}}",
-    "fromMt5": "从 MT5 {{login}} 转出"
+    "fromMt5": "从 MT5 {{login}} 转出",
+    "searchPh": "搜交易哈希、MT5 账号",
+    "searchLabel": "搜索",
+    "txHash": "交易哈希 {{hash}}"
   },
   "money": {
     "title": "资金",
