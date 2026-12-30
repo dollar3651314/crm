@@ -902,6 +902,39 @@ test('B6-11c #148 审查：有更早的处理中单时上方提示"另有 N 条"
   expect(within(card).queryByTestId('xf-older')).toBeNull();
 });
 
+test('crm-proto-gap-2 H6 客户列表：统计卡今日新增 / 已入金 / 钱包余额合计是后端按当前筛选算的（不是本页数）；每行 MT5 账号数、钱包余额；按来源、国家、上级 IB 筛按名字发', async () => {
+  const f = loggedIn({
+    [LIST]: () => json(page([row(1, { mtAccounts: 2, walletBalance: '1250.00' }), row(2, { mtAccounts: 0, walletBalance: '0.00' })],
+      { total: 40, stats: { verified: 1, todayNew: 7, funded: 23, walletSum: '98765.43' } })),
+    [`${LIST}&source=PROMO_CODE`]: () => json(page([row(3)], { stats: { verified: 0, todayNew: 1, funded: 0, walletSum: '0.00' } })),
+    [`${LIST}&source=PROMO_CODE&country=TH`]: () => json(page([row(4)], { stats: { verified: 0, todayNew: 0, funded: 0, walletSum: '0.00' } })),
+    [`${LIST}&source=PROMO_CODE&country=TH&parentIb=C8M3QZ7KD2X6`]: () => json(page([], { stats: { verified: 0, todayNew: 0, funded: 0, walletSum: '0.00' } })),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, OP);
+  renderAt('/customers');
+  expect(await screen.findByTestId('kpi-today-new', {}, LONG)).toHaveTextContent('7');
+  expect(screen.getByTestId('kpi-today-new')).toHaveTextContent('今日新增');
+  expect(screen.getByTestId('kpi-funded')).toHaveTextContent('已入金23');
+  expect(screen.getByTestId('kpi-wallet-sum')).toHaveTextContent('98,765.43');
+  const table = await screen.findByRole('table', {}, LONG);
+  const r1 = (await within(table).findByText('客户1', {}, LONG)).closest('tr') as HTMLElement;
+  expect(within(r1).getByTestId('cust-mt-accounts')).toHaveTextContent('2');
+  expect(within(r1).getByTestId('cust-wallet')).toHaveTextContent('1,250.00');
+  const r2 = within(table).getByText('客户2').closest('tr') as HTMLElement;
+  expect(within(r2).getByTestId('cust-mt-accounts')).toHaveTextContent('0');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '来源' }));
+  await user.click(await screen.findByTitle('推广码', {}, LONG));
+  await screen.findByText('客户3', {}, LONG);
+  expect(screen.getByTestId('kpi-today-new')).toHaveTextContent('1');
+  await user.type(screen.getByLabelText('国家代码'), ' TH {Enter}');
+  await screen.findByText('客户4', {}, LONG);
+  await user.type(screen.getByLabelText('上级 IB 客户号'), 'C8M3QZ7KD2X6{Enter}');
+  await screen.findByTestId('empty-filtered', {}, LONG);
+  expect(calls(f)).toContain(`${LIST}&source=PROMO_CODE&country=TH&parentIb=C8M3QZ7KD2X6`);
+});
+
 test('crm-regression-fix-b 🟡16：客户没填姓名时列表不把客户号写两遍（名字位置写"（未填姓名）"，客户号只在下一行）', async () => {
   loggedIn({ [LIST]: () => json(page([row(1, { name: null })])), [TAGS]: tags }, SL);
   renderAt('/customers');

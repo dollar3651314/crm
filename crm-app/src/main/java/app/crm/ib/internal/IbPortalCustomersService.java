@@ -32,13 +32,18 @@ public class IbPortalCustomersService {
   private final IbTrees trees;
   private final IbInviteService invites;
   private final java.time.Clock clock;
+  private final app.crm.rebate.api.TradedLots lots;
 
-  public IbPortalCustomersService(JdbcTemplate jdbc, IbTrees trees, IbInviteService invites, java.time.Clock clock) {
+  public IbPortalCustomersService(JdbcTemplate jdbc, IbTrees trees, IbInviteService invites, java.time.Clock clock, app.crm.rebate.api.TradedLots lots) {
     this.jdbc = jdbc;
     this.trees = trees;
     this.invites = invites;
     this.clock = clock;
+    this.lots = lots;
   }
+
+  /** 来源筛选认的值 */
+  public static final Set<String> SOURCES = Set.of("DIRECT", "MOVED", "SUB");
 
   public Map<String, Object> customers(long customerId) {
     return customers(customerId, null, null, null);
@@ -51,6 +56,18 @@ public class IbPortalCustomersService {
    * 列表本来就整批取出在内存里排序，时间段也在内存里筛，SQL 不变。
    */
   public Map<String, Object> customers(long customerId, String span, String from, String to) {
+    return customers(customerId, span, from, to, null, null);
+  }
+
+  /**
+   * 同上，再按来源（{@link #SOURCES}）、用户组（我方账号类型码；门户不给 MT5 组名，"用户组"列显示的是账号类型名）筛（crm-proto-gap-2 H2，原型 ibclients）。
+   * 每行加"本月手数" {@code lots}（{@link app.crm.rebate.api.TradedLots}，没开户的行为空）；统计加本月手数合计 {@code lots}，和其余统计一样按筛完的行算；
+   * 另回 {@code types}（时间段内出现过的账号类型，给"用户组"下拉用，不受来源、用户组筛选影响）。来源、用户组不认识回 400 BAD_FILTER。
+   */
+  public Map<String, Object> customers(long customerId, String span, String from, String to, String sourceFilter, String type) {
+    String src = sourceFilter == null ? "" : sourceFilter.strip();
+    String typ = type == null ? "" : type.strip();
+    if (!src.isEmpty() && !SOURCES.contains(src)) throw new BizException(400, "BAD_FILTER", "来源只能是直属、单独挂到你名下、经下级");
     boolean timed = !(span == null || span.isBlank()) || !(from == null || from.isBlank()) || !(to == null || to.isBlank());
     app.crm.common.web.DayRange range = timed ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock) : null;
     Long me = invites.activeNode(customerId);
@@ -120,13 +137,36 @@ public class IbPortalCustomersService {
         }, custIds);
     rows.sort(Comparator.comparing((Map<String, Object> r) -> r.get("account") == null ? 1 : 0)
         .thenComparing(r -> String.valueOf(r.get("openedAt")), Comparator.reverseOrder()));
+    // 用户组下拉的选项：按时间段筛完、来源 / 用户组筛之前的行里出现过的类型
+    Map<String, Map<String, Object>> typeOptions = new LinkedHashMap<>();
+    for (Map<String, Object> r : rows) {
+      if (r.get("typeCode") == null || typeOptions.containsKey((String) r.get("typeCode"))) continue;
+      Map<String, Object> o = new LinkedHashMap<>();
+      o.put("code", r.get("typeCode"));
+      o.put("zh", r.get("typeZh"));
+      o.put("en", r.get("typeEn"));
+      typeOptions.put((String) r.get("typeCode"), o);
+    }
+    if (!src.isEmpty()) rows.removeIf(r -> !src.equals(r.get("source")));
+    if (!typ.isEmpty()) rows.removeIf(r -> !typ.equals(r.get("typeCode")));
+    List<Long> logins = rows.stream().map(r -> (Long) r.get("account")).filter(java.util.Objects::nonNull).toList();
+    Map<Long, String> month = lots.thisMonth(logins);
+    java.math.BigDecimal lotSum = java.math.BigDecimal.ZERO.setScale(2);
+    for (Map<String, Object> r : rows) {
+      Long login = (Long) r.get("account");
+      String v = login == null ? null : month.getOrDefault(login, "0.00");
+      r.put("lots", v);
+      if (v != null) lotSum = lotSum.add(new java.math.BigDecimal(v));
+    }
     long direct = rows.stream().filter(r -> !"SUB".equals(r.get("source"))).count();
     Map<String, Object> stats = new LinkedHashMap<>();
     stats.put("accounts", rows.stream().filter(r -> r.get("account") != null).count());
     stats.put("direct", direct);
     stats.put("viaSub", rows.size() - direct);
+    stats.put("lots", lotSum.toPlainString());
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("items", rows);
+    out.put("types", List.copyOf(typeOptions.values()));
     out.put("stats", app.crm.common.web.DayRange.withRange(stats, range));
     return out;
   }

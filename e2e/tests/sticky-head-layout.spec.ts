@@ -73,9 +73,9 @@ for (const width of [1440, 390]) {
     await toBottom(page, label);
     const b = await pinnedBelow(page, '[data-testid="sub-nav"]', '.topbar', label);
     if (width < 500) {
-      // 手机：一行（高度不到屏幕的 1/8），四个选项都在同一行（横向放不下就横滑，不换行）
+      // 手机：一行（高度不到屏幕的 1/8），五个选项都在同一行（横向放不下就横滑，不换行）；crm-proto-gap-2 H10 加了"未配返佣"，4 → 5
       expect(b.height, `${label}：二级菜单高 ${Math.round(b.height)}，占屏太多`).toBeLessThanOrEqual(800 / 8);
-      await expect(nav.locator('.ant-segmented-item')).toHaveCount(4);
+      await expect(nav.locator('.ant-segmented-item')).toHaveCount(5);
       const ys = await nav.locator('.ant-segmented-item').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
       expect(new Set(ys).size, `${label}：二级菜单换行了（${ys.join(',')}）`).toBe(1);
     }

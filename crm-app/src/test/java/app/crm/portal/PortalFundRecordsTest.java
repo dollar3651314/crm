@@ -122,4 +122,68 @@ class PortalFundRecordsTest extends PortalTestSupport {
         .andExpect(jsonPath("$.code").value("RANGE_TOO_LONG"));
     getAs("/api/portal/fund-records").andExpect(status().isUnauthorized());
   }
+
+  private void callback(long customer, String txid, String handle, String finance, LocalDateTime at) {
+    Long fund = jdbc.queryForObject("SELECT MAX(id) FROM fund_tx WHERE customer_id = ? AND type = 'DEPOSIT'", Long.class, customer);
+    jdbc.update("INSERT INTO provider_callback (provider, event_id, callback_type, verify_result, handle_result, fund_tx_id, customer_id, chain, txid,"
+        + " raw_body, received_at_utc, finance_status) VALUES ('TOPUP', ?, 'deposit', 'VALID', ?, ?, ?, 'TRC20', ?, '{}', ?, ?)",
+        "rec-q-" + NO.incrementAndGet(), handle, "ACCEPTED".equals(handle) ? fund : null, customer, txid, at, finance);
+  }
+
+  @Test
+  @DisplayName("crm-proto-gap-2 H1 门户资金记录搜索：按交易哈希（入金 txid、出金付款哈希，包含、不分大小写）或 MT5 账号（整号）；统计卡按搜到的行算；别人的搜不到；太长 400；入金在途笔数")
+  void search() throws Exception {
+    String email = uniqueEmail("l16q");
+    long me = seedVerifiedCustomer(email, PASSWORD, "SG", now().minusDays(60));
+    long other = seedVerifiedCustomer(uniqueEmail("l16q-other"), PASSWORD, "SG", now().minusDays(60));
+    LocalDateTime t = now().minusHours(1);
+    String depHash = "ab12CD34ef" + NO.incrementAndGet();
+    String wdHash = "0x77aa" + NO.incrementAndGet();
+    tx(me, "DEPOSIT", "RECEIVED", "100.00", "to_chain", t, "TRC20");
+    callback(me, depHash, "ACCEPTED", "NONE", t);
+    tx(me, "DEPOSIT", "RECEIVED", "60.00", "to_chain", t.minusMinutes(1), "TRC20");
+    tx(me, "WITHDRAW", "DONE", "30.00", "to_chain, paid_raw", t.minusMinutes(2), "TRC20", wdHash);
+    tx(me, "WALLET_TO_MT5", "DONE", "40.00", "login", t.minusMinutes(3), 5100031L);
+    tx(me, "TRANSFER_PARENT", "DONE", "25.00", "login, to_login", t.minusMinutes(4), 5100032L, 5100031L);
+    tx(other, "DEPOSIT", "RECEIVED", "999.00", "to_chain", t, "TRC20");
+    callback(other, depHash + "x", "ACCEPTED", "NONE", t);
+    Cookie s = login(email);
+
+    JsonNode all = body(getAs("/api/portal/fund-records", s).andExpect(status().isOk()));
+    assertThat(all.get("total").asInt()).isEqualTo(5);
+    assertThat(all.get("items").get(0).get("txHash").asString()).as("入金带 TopUP 回调的 txid").isEqualTo(depHash);
+    assertThat(all.get("items").get(1).has("txHash")).as("没有回调的入金不给哈希").isFalse();
+    assertThat(all.get("items").get(2).get("txHash").asString()).as("出金带付款的交易哈希").isEqualTo(wdHash);
+    assertThat(all.get("items").get(3).has("txHash")).as("划转没有哈希").isFalse();
+
+    JsonNode dep = body(getAs("/api/portal/fund-records?q=" + depHash.substring(2, 8).toLowerCase(), s).andExpect(status().isOk()));
+    assertThat(dep.get("total").asInt()).as("入金哈希的一段，不分大小写：只搜到自己那笔（别人 txid 也含这段，不出现）").isEqualTo(1);
+    assertThat(dep.get("items").get(0).get("amount").asString()).isEqualTo("100.00");
+    assertThat(dep.get("stats").get("count").asInt()).as("统计卡按搜到的行算").isEqualTo(1);
+    assertThat(dep.get("stats").get("depositSum").asString()).isEqualTo("100.00");
+    assertThat(dep.get("stats").get("net").asString()).isEqualTo("100.00");
+    getAs("/api/portal/fund-records?q=" + wdHash.toUpperCase(), s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+        .andExpect(jsonPath("$.items[0].type").value("WITHDRAW")).andExpect(jsonPath("$.stats.withdrawSum").value("30.00"))
+        .andExpect(jsonPath("$.stats.depositSum").value("0.00"));
+    getAs("/api/portal/fund-records?q=5100031", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2))
+        .andExpect(jsonPath("$.stats.count").value(2));
+    getAs("/api/portal/fund-records?q=5100032", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+    getAs("/api/portal/fund-records?q=510003", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0))
+        .andExpect(jsonPath("$.stats.count").value(0));
+    getAs("/api/portal/fund-records?q=null", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+    getAs("/api/portal/fund-records?q=  ", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(5));
+    getAs("/api/portal/fund-records?kind=DEPOSIT&q=" + wdHash, s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+    getAs("/api/portal/fund-records?q=" + "z".repeat(129), s).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_FILTER"));
+    getAs("/api/portal/fund-records?q=" + "z".repeat(128), s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+
+    // 新 14：入金在途（同号不同额进了财务待办、还没处理完）才有数；已处理完的、别人的不算
+    getAs("/api/portal/deposit/in-transit", s).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
+    callback(me, depHash, "DIFFERENT_AMOUNT", "NOT_CREDITED", t);
+    callback(other, depHash + "x", "DIFFERENT_AMOUNT", "PENDING", t);
+    getAs("/api/portal/deposit/in-transit", s).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
+    callback(me, depHash, "DIFFERENT_AMOUNT", "PENDING", t);
+    callback(me, depHash, "DIFFERENT_AMOUNT", "CLAIMED", t);
+    getAs("/api/portal/deposit/in-transit", s).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(2));
+    getAs("/api/portal/deposit/in-transit").andExpect(status().isUnauthorized());
+  }
 }

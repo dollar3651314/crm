@@ -115,17 +115,39 @@ public class AdminMtController {
     List<Object> args = new java.util.ArrayList<>();
     if (from != null) args.add(from);
     args.add(sz + 1);
-    List<Map<String, Object>> rows = jdbc.query("SELECT symbol, description, path, digits FROM mt_symbol"
-        + (from == null ? "" : " WHERE symbol > ?") + " ORDER BY symbol LIMIT ?", (rs, i) -> {
+    // crm-proto-gap-2 H16（原型 mt5 › 产品）：加合约大小列；"新增" = 近 30 天第一次同步进来的，"有变化" = 近 30 天同步发现说明 / 路径 / 小数位 / 合约大小变过的
+    LocalDateTime since = ClockConfig.utc(clock).minusDays(RECENT_DAYS);
+    List<Object> rowArgs = new java.util.ArrayList<>();
+    rowArgs.add(since);
+    rowArgs.add(since);
+    rowArgs.addAll(args);
+    List<Map<String, Object>> rows = jdbc.query("SELECT symbol, description, path, digits, contract_size, first_seen_at >= ? AS is_new, changed_at >= ? AS changed"
+        + " FROM mt_symbol" + (from == null ? "" : " WHERE symbol > ?") + " ORDER BY symbol LIMIT ?", (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("symbol", rs.getString(1));
       m.put("description", rs.getString(2));
       m.put("path", rs.getString(3));
       m.put("digits", (Integer) rs.getObject(4));
+      java.math.BigDecimal cs = rs.getBigDecimal(5);
+      m.put("contractSize", cs == null ? null : cs.stripTrailingZeros().toPlainString());
+      m.put("isNew", rs.getBoolean(6));
+      m.put("changed", rs.getBoolean(7));
       return m;
-    }, args.toArray());
-    return byName(rows, sz, "symbol", count("SELECT COUNT(*) FROM mt_symbol"));
+    }, rowArgs.toArray());
+    Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS total, COALESCE(SUM(first_seen_at >= ?), 0) AS fresh, COALESCE(SUM(changed_at >= ?), 0) AS changed"
+        + " FROM mt_symbol", since, since);
+    long total = ((Number) agg.get("total")).longValue();
+    Paging.Page<Map<String, Object>> page = byName(rows, sz, "symbol", total);
+    Map<String, Object> stats = new LinkedHashMap<>();
+    stats.put("total", total);
+    stats.put("fresh", ((Number) agg.get("fresh")).longValue());
+    stats.put("changed", ((Number) agg.get("changed")).longValue());
+    stats.put("recentDays", RECENT_DAYS);
+    return new Paging.Page<>(page.items(), page.total(), page.size(), page.next(), stats);
   }
+
+  /** H16：产品"新增 / 有变化"看最近几天 */
+  static final int RECENT_DAYS = 30;
 
   /**
    * 产品组（#46 偏离第 4 条，原型的"产品组"标签）：产品组 = 品种所在的最末一级路径，直接来自 MT5（FL-Q14），crm 不建。

@@ -11,7 +11,12 @@ import java.util.List;
 public interface MtDirectory {
   record Group(String name, String currency) {}
 
-  record Symbol(String symbol, String description, String path, Integer digits) {}
+  /** contractSize：MT5 的 ContractSize（crm-proto-gap-2 H16）；读不到为空 */
+  record Symbol(String symbol, String description, String path, Integer digits, java.math.BigDecimal contractSize) {
+    public Symbol(String symbol, String description, String path, Integer digits) {
+      this(symbol, description, path, digits, null);
+    }
+  }
 
   /** 账号快照。余额、信用是 MT5 口径（美元两位小数）；openedAt 是 MT5 注册时间（UTC，可能为空） */
   record Account(long login, String group, Integer leverage, BigDecimal balance, BigDecimal credit, LocalDateTime openedAt) {}

@@ -364,3 +364,80 @@ describe.each([
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
 });
+
+describe('crm-proto-gap-2 H10 佣金与日结', () => {
+  it('统计卡：成交笔数、手数合计、佣金合计、未配返佣都照后端给的当前筛选合计（不是本页行数）；"未配返佣"标签发 unconfigured=true，只列未配返佣，标题换成"未配返佣的成交"', async () => {
+    const user = setupUser();
+    const items = [row(3, 3, '6.00'), row(2, 2, '3.00')];
+    const nr = [row(1, 1, '0.00', { reason: 'UNCONFIGURED', deal: 5002 })];
+    const f = loggedIn({
+      '/api/admin/commission/items?size=20&span=30d': () => json({ items, total: 40, size: 20, next: 'x', stats: { items: 40, deals: 25, amount: '312.00', lots: '37.50', unconfigured: 4 } }),
+      '/api/admin/commission/items?size=20&span=30d&unconfigured=true': () => json({ items: nr, total: 4, size: 20, next: null, stats: { items: 4, deals: 4, amount: '0.00', lots: '6.25', unconfigured: 4 } }),
+    }, ME);
+    renderAt('/commission');
+    const stats = await screen.findByTestId('comm-stats', {}, LONG);
+    await waitFor(() => expect(stats).toHaveTextContent('成交笔数：25'), LONG);
+    expect(screen.getByTestId('comm-stat-lots')).toHaveTextContent('手数合计：37.50');
+    expect(stats).toHaveTextContent('佣金合计 USDT：312.00');
+    expect(screen.getByTestId('comm-stat-norule')).toHaveTextContent('未配返佣：4');
+    await user.click(screen.getByText('未配返佣', { selector: '.ant-segmented-item-label' }));
+    expect(await screen.findByRole('heading', { name: '未配返佣的成交' }, LONG)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('comm-stat-lots')).toHaveTextContent('手数合计：6.25'), LONG);
+    expect(screen.getByTestId('comm-stats')).toHaveTextContent('成交笔数：4');
+    expect(f.mock.calls.map(([u]) => String(u))).toContain('/api/admin/commission/items?size=20&span=30d&unconfigured=true');
+  });
+
+  it('打开 /commission?tab=norule 直接是未配返佣标签；后端没回 lots / unconfigured（旧版本）显示 0', async () => {
+    loggedIn({
+      '/api/admin/commission/items?size=20&span=30d&unconfigured=true': () => json({ items: [], total: 0, size: 20, next: null, stats: { items: 0, deals: 0, amount: '0.00' } }),
+    }, ME);
+    renderAt('/commission?tab=norule');
+    expect(await screen.findByRole('heading', { name: '未配返佣的成交' }, LONG)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('comm-stat-lots')).toHaveTextContent('手数合计：0.00'), LONG);
+    expect(screen.getByTestId('comm-stat-norule')).toHaveTextContent('未配返佣：0');
+    expect(await screen.findByText('没有未配返佣的成交', {}, LONG)).toBeInTheDocument();
+  });
+});
+
+// #270 CI commission.spec 第 1 次：一进页面的第一页（不带筛选）比按成交号查的回来得晚，把筛选结果盖掉了
+test('一进页面的请求比按成交号查的回来得晚：只认最后一次请求，筛选结果不被盖掉', async () => {
+  const user = setupUser();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const I30 = '/api/admin/commission/items?size=20&span=30d';
+  const pg = (items: object[]) => json({ items, total: items.length, size: 20, next: null, stats: { items: items.length, deals: items.length, amount: '0.00' } });
+  loggedIn({
+    [I30]: () => gate.then(() => pg([1, 2, 3, 4, 5, 6, 7, 8].map((i) => row(i, 1, '1.00', { deal: 7000 + i })))),
+    [`${I30}&deal=5001`]: () => pg([row(1, 1, '1.00'), row(2, 2, '3.00'), row(3, 3, '6.00')]),
+  }, { ...ME, perms: ['FY-05'] });
+  renderAt('/commission');
+  const box = await screen.findByLabelText('MT5 成交号', {}, LONG);
+  await user.type(box, '5001');
+  await user.click(screen.getByRole('button', { name: /^查\s?询$/ }));
+  expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+  const rows = screen.getAllByRole('row').filter((r) => r.closest('tbody'));
+  expect(rows).toHaveLength(3);
+  expect(screen.queryByText('C000008 · IB8')).toBeNull();
+});
+
+// #268 CI e2e：未配返佣标签 1440 宽"层""手数"被挤窄——时间只到秒、这个标签里不重复打"未配返佣"
+test('成交时刻只到秒（后端带毫秒）；"未配返佣"标签页状态列不重复打"未配返佣"，"佣金明细"标签页照打', async () => {
+  const U = '/api/admin/commission/items?size=20&span=30d';
+  const items = [row(3, 1, '0.00', { reason: 'UNCONFIGURED', timeUtc: '2027-01-05T09:56:07.486' })];
+  const pg = () => json({ items, total: 1, size: 20, next: null, stats: { items: 1, deals: 1, amount: '0.00' } });
+  loggedIn({ [`${U}&unconfigured=true`]: pg, [U]: pg }, ME);
+  const first = renderAt('/commission?tab=norule');
+  expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+  let table = screen.getByRole('table');
+  expect(within(table).getByText('2027-01-05 09:56:07')).toBeInTheDocument();
+  expect(within(table).queryByText(/\.486/)).toBeNull();
+  expect(within(table).getByText('待结算')).toBeInTheDocument();
+  expect(within(table).queryByText('未配返佣')).toBeNull();
+  first.unmount();
+  renderAt('/commission');
+  expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+  table = screen.getByRole('table');
+  expect(within(table).getByText('未配返佣')).toBeInTheDocument();
+});

@@ -823,3 +823,29 @@ test('#234 复审 🔴1 b 同步记录：已确认的新基线，超管有"取�
   expect(within(card2).getByTestId('mt-baseline-latest')).toHaveTextContent('已确认');
   expect(within(card2).queryByTestId('mt-baseline-cancel')).toBeNull();
 });
+
+test('crm-proto-gap-2 H16 产品：统计卡 产品 / 新增 / 有变化照后端给的全部（不是本页行数），写"近 30 天"；每行合约大小（没有写 —），近期新增、有变化的在代码旁标出来', async () => {
+  loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    '/api/admin/mt/symbols?size=20': () => json(page([
+      { symbol: 'EURUSD', description: 'Euro vs USD', path: 'Forex\\Major', digits: 5, contractSize: '100000', isNew: false, changed: true },
+      { symbol: 'BTCUSD', description: 'Bitcoin', path: 'Crypto', digits: 2, contractSize: '1', isNew: true, changed: false },
+      { symbol: 'XAUUSD', description: 'Gold', path: 'Metals', digits: 2, contractSize: null, isNew: false, changed: false },
+    ], { total: 120, next: 'n', stats: { total: 120, fresh: 6, changed: 9, recentDays: 30 } })),
+  }, OP);
+  renderAt('/mt5/symbols');
+  expect(await screen.findByTestId('kpi-total', {}, LONG)).toHaveTextContent('120');
+  expect(screen.getByTestId('kpi-sym-new')).toHaveTextContent('新增6');
+  expect(screen.getByTestId('kpi-sym-new')).toHaveTextContent('近 30 天');
+  expect(screen.getByTestId('kpi-sym-changed')).toHaveTextContent('有变化9');
+  const table = await screen.findByRole('table', {}, LONG);
+  const tr = (s: string) => within(table).getByText(s, { exact: false, selector: 'td span' }).closest('tr') as HTMLElement;
+  await within(table).findByText('Bitcoin', {}, LONG);
+  expect(within(tr('EURUSD')).getByTestId('sym-contract')).toHaveTextContent('100000');
+  expect(within(tr('EURUSD')).getByTestId('sym-changed')).toHaveTextContent('有变化');
+  expect(within(tr('EURUSD')).queryByTestId('sym-new')).toBeNull();
+  expect(within(tr('BTCUSD')).getByTestId('sym-new')).toHaveTextContent('新增');
+  expect(within(tr('XAUUSD')).getByTestId('sym-contract')).toHaveTextContent('—');
+  expect(within(tr('XAUUSD')).queryByTestId('sym-new')).toBeNull();
+  expect(within(tr('XAUUSD')).queryByTestId('sym-changed')).toBeNull();
+});

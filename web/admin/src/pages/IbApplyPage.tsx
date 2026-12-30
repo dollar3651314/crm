@@ -7,6 +7,7 @@ import { can, useMe, type Me } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { PageHead } from '../components/PageHead';
+import { Kpis } from '../components/ListBits';
 
 /**
  * IB 申请（第 5 批 B5-6；说明书 07 ⑦-1～⑦-18，原型 截图-后台-升级为IB / 销售发起升级 / IB邀请申请单）：
@@ -535,7 +536,8 @@ interface Page<T> {
   items: T[];
   total: number;
   next: string | null;
-  stats?: { from?: string | null; to?: string };
+  /** crm-proto-gap-2 H11：申请 / 待审 / 已通过 / 已驳回 / 已撤回，按当前筛选的全部（不只这一页） */
+  stats?: { from?: string | null; to?: string; total?: number; pending?: number; approved?: number; rejected?: number; withdrawn?: number };
 }
 
 function StatusTag({ r }: { r: Pick<ListRow, 'status' | 'approvalStatus'> }) {
@@ -557,10 +559,11 @@ export function IbAppsPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
+  const [stats, setStats] = useState<Page<ListRow>['stats'] | null>(null);
   // 第 6 批 B6-9d LB-2（AC-35-06 L8）：按发起时间，默认近 30 天、前端显式发（后端不带时间参数不筛）；记 sessionStorage（LB-6）
   const [span, setSpan] = useSpanState('ibapps');
   const tooLong = rangeTooLong(span);
-  const clearRows = () => { setRows([]); setNext(null); setTotal(0); setRange(null); };
+  const clearRows = () => { setRows([]); setNext(null); setTotal(0); setRange(null); setStats(null); };
   const load = useCallback(async (after?: string) => {
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
     if (tooLong) {
@@ -585,6 +588,7 @@ export function IbAppsPage() {
       setNext(p.next);
       setTotal(p.total);
       setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
+      setStats(p.stats ?? null);
     } catch (e) {
       // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
       if (!after) clearRows();
@@ -626,6 +630,15 @@ export function IbAppsPage() {
       </Space>
       {tooLong && <RangeTooLong />}
       {range && !tooLong && <RangeHint {...range} />}
+      {stats && stats.total !== undefined && !tooLong && (
+        <Kpis items={[
+          { id: 'ia-total', k: t('ibapp.kpiTotal'), v: stats.total ?? 0 },
+          { id: 'ia-pending', k: t('ibapp.kpiPending'), v: stats.pending ?? 0 },
+          { id: 'ia-approved', k: t('ibapp.st.APPROVED'), v: stats.approved ?? 0 },
+          { id: 'ia-rejected', k: t('ibapp.st.REJECTED'), v: stats.rejected ?? 0, d: t('ibapp.kpiRejectedD') },
+          { id: 'ia-withdrawn', k: t('ibapp.st.WITHDRAWN'), v: stats.withdrawn ?? 0 },
+        ]} />
+      )}
       {error && <Alert type="error" showIcon message={error} />}
       <Table<ListRow>
         rowKey="no"

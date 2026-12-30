@@ -579,7 +579,13 @@ public class IbApplyService {
       where.append(" AND x.source = ?");
       args.add(s);
     }
-    Long total = jdbc.queryForObject("SELECT COUNT(*) FROM ib_application x" + where, Long.class, args.toArray());
+    // crm-proto-gap-2 H11（原型 ibapps）：统计卡 申请 / 待审 / 已通过 / 已驳回 / 已撤回，和总数同一个筛选、不受翻页影响
+    Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS total, COALESCE(SUM(x.status = 'PENDING'), 0) AS pending,"
+        + " COALESCE(SUM(x.status = 'APPROVED'), 0) AS approved, COALESCE(SUM(x.status = 'REJECTED'), 0) AS rejected,"
+        + " COALESCE(SUM(x.status = 'WITHDRAWN'), 0) AS withdrawn FROM ib_application x" + where, args.toArray());
+    Long total = ((Number) agg.get("total")).longValue();
+    Map<String, Object> stats = new LinkedHashMap<>();
+    for (String k : List.of("total", "pending", "approved", "rejected", "withdrawn")) stats.put(k, ((Number) agg.get(k)).longValue());
     List<Object> pageArgs = new ArrayList<>(args);
     String keyset = pg.keyset(CURSOR, false, pageArgs);
     pageArgs.add(pg.fetch());
@@ -620,6 +626,6 @@ public class IbApplyService {
       m.remove("id");
       items.add(m);
     }
-    return new Paging.Page<>(items, total == null ? 0 : total, pg.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
+    return new Paging.Page<>(items, total, pg.size(), next, app.crm.common.web.DayRange.withRange(stats, range));
   }
 }

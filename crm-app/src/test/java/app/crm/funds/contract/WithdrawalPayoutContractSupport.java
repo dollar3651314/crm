@@ -18,7 +18,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +37,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -209,12 +215,30 @@ abstract class WithdrawalPayoutContractSupport {
     long aid = ops.approvalId(v.id());
     Reviewer r = reviewer();
     tx(() -> center.claim(r, aid));
+    long id = v.id();
+    AtomicReference<Object> seen = new AtomicReference<>();
     tx(() -> {
       center.approve(r, aid);
+      // crm-regression-fix-a#3（#273 审查 🟡5）：登记在发 TopUP 的回调之后，同一个提交后阶段排在它后面跑（外层事务的连接这时还绑在线程上）；
+      // 另一个线程从连接池另拿一条连接读，只看得到已经提交的 → 回调还没跑完时付款编号就该落库了（以前跟着刚提交完的连接，回调全部跑完才落库）
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void afterCommit() {
+          ExecutorService other = Executors.newSingleThreadExecutor();
+          try {
+            seen.set(other.submit(() -> jdbc.queryForList("SELECT payout_no FROM fund_tx WHERE id=?", String.class, id)).get(20, TimeUnit.SECONDS));
+          } catch (Exception e) {
+            seen.set(e);
+          } finally {
+            other.shutdownNow();
+          }
+        }
+      });
       return null;
     });
     v = ops.get(v.id());
     assertThat(v.status()).as("通过后：付款中").isEqualTo(WithdrawalPayoutOps.PAYING);
+    assertThat(seen.get()).as("提交后回调还在跑时，别的连接已经看得到付款编号").isEqualTo(java.util.Arrays.asList(v.payoutNo()));
     assertThat(v.payoutNo()).as("通过的事务提交后同一线程已发 TopUP、记了付款编号").isNotNull();
     FakeTopUp.Withdrawal w = TOPUP.withdrawals.get(v.payoutNo());
     assertThat(w).as("TopUP 那边有这一笔（付款编号对得上）").isNotNull();

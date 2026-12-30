@@ -51,7 +51,8 @@ class GatewayMtDirectory implements MtDirectory {
       JsonNode n = call("symbol/next", Map.of("index", i));
       String s = text(n, "Symbol", "symbol");
       if (s == null) continue;
-      out.add(new Symbol(s, text(n, "Description", "description"), text(n, "Path", "path"), integer(n, "Digits", "digits")));
+      out.add(new Symbol(s, text(n, "Description", "description"), text(n, "Path", "path"), integer(n, "Digits", "digits"),
+          optionalDecimal(n, "ContractSize", "contractSize")));
     }
     return out;
   }
@@ -115,6 +116,15 @@ class GatewayMtDirectory implements MtDirectory {
       if (v != null && v.isNumber()) return v.decimalValue();
     }
     return BigDecimal.ZERO;
+  }
+
+  /** 同 {@link #decimal}，读不到回空（合约大小没有就是没有，不当 0） */
+  static BigDecimal optionalDecimal(JsonNode n, String... keys) {
+    for (String k : keys) {
+      JsonNode v = n.get(k);
+      if (v != null && v.isNumber()) return v.decimalValue();
+    }
+    return null;
   }
 
   static int intOf(JsonNode n, String key) {
