@@ -8,6 +8,9 @@ import java.math.BigDecimal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -31,7 +34,15 @@ public class CommissionWithdrawalNotices {
   private final Customers customers;
   private final TemplateMailer mailer;
 
-  public CommissionWithdrawalNotices(Customers customers, TemplateMailer mailer) {
+  /**
+   * 提交后回调里直接写的（站内信、发件箱）各自另开事务（#273 审查 🟡2，crm-regression-fix-a#3）：监听器在提交后、清理前跑，线程上还挂着刚提交完的连接，
+   * 不开事务直接写会落进那条连接、回调全部跑完清理时才提交（arch/AfterCommitTxGuard 查）
+   */
+  private final TransactionTemplate own;
+
+  public CommissionWithdrawalNotices(Customers customers, TemplateMailer mailer, PlatformTransactionManager txm) {
+    this.own = new TransactionTemplate(txm);
+    this.own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.customers = customers;
     this.mailer = mailer;
   }
@@ -54,8 +65,8 @@ public class CommissionWithdrawalNotices {
           customers.inOwnTxLocked(e.customerId(), () -> customers.addNotice(e.customerId(), "E-29", "提佣已驳回", "Commission withdrawal rejected",
               "你的提佣申请（" + amount + " USDT）已驳回：" + why + "。金额已退回佣金钱包。",
               "Your commission withdrawal of " + amount + " USDT was rejected: " + why + ". The amount has been returned to your commission wallet."));
-          mailer.send(TemplateKey.CUST_CWD_REJECTED, customers.get(e.customerId()).email(),
-              MailVars.of().put("amount", amount).put("reason", why));
+          own.executeWithoutResult(s -> mailer.send(TemplateKey.CUST_CWD_REJECTED, customers.get(e.customerId()).email(),
+              MailVars.of().put("amount", amount).put("reason", why)));
         }
         case WITHDRAWN -> { }
       }

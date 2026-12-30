@@ -13,6 +13,9 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -40,7 +43,15 @@ public class RebateNotices {
   private final Notices notices;
   private final PlanRepo plans;
 
-  public RebateNotices(IbTrees trees, Customers customers, Notices notices, PlanRepo plans) {
+  /**
+   * 提交后回调里直接写的（站内信、发件箱）各自另开事务（#273 审查 🟡2，crm-regression-fix-a#3）：监听器在提交后、清理前跑，线程上还挂着刚提交完的连接，
+   * 不开事务直接写会落进那条连接、回调全部跑完清理时才提交（arch/AfterCommitTxGuard 查）
+   */
+  private final TransactionTemplate own;
+
+  public RebateNotices(IbTrees trees, Customers customers, Notices notices, PlanRepo plans, PlatformTransactionManager txm) {
+    this.own = new TransactionTemplate(txm);
+    this.own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.trees = trees;
     this.customers = customers;
     this.notices = notices;
@@ -66,7 +77,8 @@ public class RebateNotices {
         params.put("plan", p == null ? String.valueOf(e.planId()) : p.name());
         params.put("cells", String.join("、", e.addedCells()));
         params.put("chains", String.valueOf(e.unfilledChains()));
-        notices.add(e.initiatorId(), "REBATE", UNFILLED_EVENT, params, RebateService.OBJ_PLAN, String.valueOf(e.planId()), UNFILLED_EVENT + ":" + e.approvalNo());
+        own.executeWithoutResult(s -> notices.add(e.initiatorId(), "REBATE", UNFILLED_EVENT, params, RebateService.OBJ_PLAN, String.valueOf(e.planId()),
+            UNFILLED_EVENT + ":" + e.approvalNo()));
       } catch (RuntimeException ex) {
         log.warn("{} 新加格子汇总提醒没发出去", e.approvalNo(), ex);
       }
