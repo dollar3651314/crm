@@ -1119,8 +1119,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private void notifyRejected(long customerId, BigDecimal amount, String reason) {
     try {
       String why = reason == null ? "请联系客服" : reason;
-      customers.addNotice(customerId, "E-14", "出金未通过", "Withdrawal rejected",
-          "你的出金申请未通过：" + why + "。冻结金额已退回钱包。",
+      // #265 审查 🟡5（主会话定）：驳回统一说"已驳回"，和门户出金记录、资金记录同一套
+      customers.addNotice(customerId, "E-14", "出金已驳回", "Withdrawal rejected",
+          "你的出金申请已驳回：" + why + "。冻结金额已退回钱包。",
           "Your withdrawal was rejected: " + (reason == null ? "please contact support" : reason) + ". The frozen amount has been returned to your wallet.");
       Customers.Customer c = customers.get(customerId);
       mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()

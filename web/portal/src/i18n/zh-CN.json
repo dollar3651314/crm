@@ -569,6 +569,9 @@
       "WAIT_PAYMENT": "付款处理中",
       "REFUNDED": "付款失败，已退回钱包",
       "WITHDRAWN": "已撤回",
+      "FAILED": "失败",
+      "FAILED_VOID": "失败",
+      "PENDING_FIN_CONFIRM": "付款处理中",
       "REJECTED": "已驳回"
     },
     "unknown": "出金结果不明，请勿重复提交，稍后查看。"

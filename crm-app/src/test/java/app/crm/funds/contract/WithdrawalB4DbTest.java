@@ -105,6 +105,9 @@ class WithdrawalB4DbTest extends WithdrawalPayoutContractSupport {
     tx(() -> { center.reject(r1, aid, "资料需要补充"); return null; });
     assertThat(ops.get(a.id()).status()).isEqualTo("REJECTED");
     assertWallet(c, "1000.00", "0.00");
+    // #265 审查 🟡5：驳回站内信统一说"已驳回"，不写"未通过"
+    assertThat(jdbc.queryForObject("SELECT CONCAT(title_zh, '|', body_zh) FROM customer_notice WHERE customer_id=? AND event='E-14' ORDER BY id DESC LIMIT 1",
+        String.class, c)).isEqualTo("出金已驳回|你的出金申请已驳回：资料需要补充。冻结金额已退回钱包。");
 
     WithdrawalPayoutOps.View b = ops.submit(c, "TRC20", TRON_ADDRESS, new BigDecimal("100.00"), rid());
     tx(() -> { center.withdrawByCustomer(WithdrawalApprovalHandler.TYPE, String.valueOf(b.id()), c,
