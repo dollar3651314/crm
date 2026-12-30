@@ -137,7 +137,7 @@ export function NoteCard({ customerId }: { customerId: number }) {
         <Input.TextArea rows={2} maxLength={500} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('cust.b.notePh')} data-testid="note-in" />
       </label>
       {saveError && <Alert type="error" showIcon message={saveError} />}
-      <Button type="primary" loading={busy} onClick={() => void save()} data-testid="note-save">{t('cust.b.noteSave')}</Button>
+      <Button type="primary" loading={busy} disabled={busy} onClick={() => void save()} data-testid="note-save">{t('cust.b.noteSave')}</Button>
     </div>
   );
 }

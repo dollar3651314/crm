@@ -182,6 +182,19 @@ test('crm-proto-gap#1 看板接上日报：4 张卡今天的数（千分位两�
   const hits = within(chart).getAllByTestId('dash-day');
   expect(hits).toHaveLength(7);
   expect(hits[6].querySelector('title')?.textContent).toBe('2026-12-12：入金 12,500.50 · 出金 3,000.00 · 净入金 9,500.50（USD）');
+  // crm-regression-fix-b#1 第 7 项：手机上 title 不弹，点按某天在图下提示条显示当天数字；点另一天换、再点同一天取消
+  const tip = within(chart).getByTestId('dash-tip');
+  expect(tip).toHaveAttribute('aria-live', 'polite');
+  expect(tip).toHaveTextContent('点图上某一天，看当天的入金、出金、净入金');
+  const user = setupUser();
+  await user.click(hits[6]);
+  expect(tip).toHaveTextContent('2026-12-12：入金 12,500.50 · 出金 3,000.00 · 净入金 9,500.50（USD）');
+  expect(hits[6]).toHaveClass('on');
+  await user.click(hits[0]);
+  expect(tip).toHaveTextContent('2026-12-06：');
+  expect(hits[6]).not.toHaveClass('on');
+  await user.click(hits[0]);
+  expect(tip).toHaveTextContent('点图上某一天');
   expect(chart).toHaveTextContent('12-06');
   expect(chart).toHaveTextContent('12-12');
   expect(chart).toHaveTextContent('15k');

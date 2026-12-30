@@ -63,6 +63,8 @@ final class FakeGateway {
   final AtomicBoolean connected = new AtomicBoolean(true);
   /** user/account/get 回的净值、position/get_total 回的持仓数 */
   final AtomicReference<String> equity = new AtomicReference<>("0.00");
+  /** user/account/get 回的 Balance；null = 不回这个字段（crm-regression-fix-b#1 第 6 项） */
+  final AtomicReference<String> balance = new AtomicReference<>(null);
   final AtomicInteger positions = new AtomicInteger(0);
   /** 收到的每次调用：命令 + 参数 */
   final List<Map<String, Object>> calls = new CopyOnWriteArrayList<>();
@@ -99,6 +101,7 @@ final class FakeGateway {
     leverage.set(0);
     connected.set(true);
     equity.set("0.00");
+    balance.set(null);
     positions.set(0);
     calls.clear();
     badParams.clear();
@@ -168,7 +171,7 @@ final class FakeGateway {
             case "UNKNOWN" -> result("UNKNOWN", "", "{}");
             default -> result("DONE", "0", "{}");
           };
-          case "user/account/get" -> result("DONE", "0", "{\"Login\":" + params.get("login") + ",\"Equity\":" + equity.get() + "}");
+          case "user/account/get" -> result("DONE", "0", "{\"Login\":" + params.get("login") + ",\"Equity\":" + equity.get() + (balance.get() == null ? "" : ",\"Balance\":" + balance.get()) + "}");
           case "position/get_total" -> result("DONE", "0", "{\"total\":" + positions.get() + "}");
           default -> result("FAILED", "3 Invalid parameters", "{}");
         };

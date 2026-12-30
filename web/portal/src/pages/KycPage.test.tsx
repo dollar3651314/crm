@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
 import { ME, mockApi, type Reply } from '../test/mockApi';
@@ -150,6 +150,64 @@ test('AC-02-01 新提交：资料 → 协议 → 4 个证件位 → 确认，一
   const pending = await screen.findByTestId('kyc-pending');
   expect(pending).toHaveTextContent('已提交 2026-12-10 08:00');
   expect(pending).toHaveTextContent('审核中');
+});
+
+/** 浏览器后退 / 前进：在路由里拿 navigate，用例调 hist.go(-1) / hist.go(1)；顺便记下当前地址 */
+const hist: { go: (n: number) => void; path: string } = { go: () => {}, path: '' };
+function HistoryProbe() {
+  const nav = useNavigate();
+  const loc = useLocation();
+  hist.go = (n) => nav(n);
+  hist.path = loc.pathname;
+  return null;
+}
+
+test('crm-regression-fix-b#1 第 9 项：KYC 步骤进浏览器历史——后退回上一步、资料还在，不离开 /kyc；前进回到后一步；回前面改了内容不能前进跳过校验；填过就挂离开提醒', async () => {
+  backend({ body: NONE });
+  render(
+    <Providers>
+      <MemoryRouter initialEntries={['/home', '/kyc']} initialIndex={1}>
+        <HistoryProbe />
+        <AppRoutes />
+      </MemoryRouter>
+    </Providers>,
+  );
+  const add = vi.spyOn(window, 'addEventListener');
+  await fillProfile();
+  expect(add.mock.calls.some(([type]) => type === 'beforeunload')).toBe(true);
+  await next();
+  await screen.findByTestId('step-agree');
+  await act(async () => hist.go(-1));
+  expect(await screen.findByTestId('step-profile')).toBeInTheDocument();
+  expect(hist.path).toBe('/kyc');
+  expect(screen.getByLabelText('姓名')).toHaveValue('Rina Test');
+  expect(screen.getByLabelText('证件号')).toHaveValue('AB123456789');
+  await act(async () => hist.go(1));
+  expect(await screen.findByTestId('step-agree')).toBeInTheDocument();
+  // 页面上的"上一步"也是回上一条历史
+  await userEvent.click(screen.getByRole('button', { name: '上一步' }));
+  expect(await screen.findByTestId('step-profile')).toBeInTheDocument();
+  // 回前面把姓名清空：浏览器"前进"不能跳到协议步，留在资料步；点下一步照常校验
+  fireEvent.change(screen.getByLabelText('姓名'), { target: { value: '' } });
+  await act(async () => hist.go(1));
+  expect(screen.getByTestId('step-profile')).toBeInTheDocument();
+  expect(screen.queryByTestId('step-agree')).toBeNull();
+  await next();
+  expect(screen.getByTestId('step-profile')).toBeInTheDocument();
+  add.mockRestore();
+});
+
+test('crm-regression-fix-b#1 第 9 项：打开时历史里停在后面的步骤（刷新后资料没了）从第 1 步开始', async () => {
+  backend({ body: NONE });
+  render(
+    <Providers>
+      <MemoryRouter initialEntries={[{ pathname: '/kyc', state: { kycStep: 2 } }]}>
+        <AppRoutes />
+      </MemoryRouter>
+    </Providers>,
+  );
+  expect(await screen.findByTestId('step-profile')).toBeInTheDocument();
+  expect(screen.queryByTestId('step-files')).toBeNull();
 });
 
 test('AC-02-01 被驳回：写出驳回原因和"已通过不用重传"的项，只开放自拍；补件只传自拍，不带资料和协议', async () => {

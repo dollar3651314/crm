@@ -20,15 +20,18 @@ import org.springframework.stereotype.Service;
  * 只读不写，不记任何东西。
  */
 @Service
-public class MtLiveService {
+public class MtLiveService implements app.crm.tradeacct.api.LiveCache {
   private static final Logger log = LoggerFactory.getLogger(MtLiveService.class);
   /** 同一个登录号多久内不重复取 */
   static final int CACHE_SECONDS = 10;
   /** 缓存最多放多少个登录号（满了整个清掉重来，免得无限长） */
   static final int CACHE_MAX = 5000;
 
-  /** 一个账号的实时数：equity 净值（美元两位小数）、positions 持仓笔数、at 取数时刻（UTC） */
-  public record Live(BigDecimal equity, Integer positions, LocalDateTime at) {}
+  /**
+   * 一个账号的实时数：equity 净值（美元两位小数）、positions 持仓笔数、at 取数时刻（UTC）；
+   * balance 余额（同一条 user/account/get 的 Balance，两位小数；MT5 没给是 null，页面退回同步来的余额）——crm-regression-fix-b#1 第 6 项
+   */
+  public record Live(BigDecimal equity, Integer positions, LocalDateTime at, BigDecimal balance) {}
 
   private final MtGatewayClient gateway;
   private final Clock clock;
@@ -54,7 +57,9 @@ public class MtLiveService {
       tools.jackson.databind.JsonNode t = pos.answer().path("total");
       Integer total = t.isNumber() ? t.asInt() : t.isString() ? Integer.valueOf(t.asString().strip()) : null;
       if (eq == null || total == null) return null;
-      Live l = new Live(eq.setScale(2, java.math.RoundingMode.HALF_UP), total, now);
+      tools.jackson.databind.JsonNode b = acc.answer().path("Balance");
+      BigDecimal bal = b.isNumber() ? b.decimalValue() : b.isString() ? new BigDecimal(b.asString().strip()) : null;
+      Live l = new Live(eq.setScale(2, java.math.RoundingMode.HALF_UP), total, now, bal == null ? null : bal.setScale(2, java.math.RoundingMode.HALF_UP));
       if (cache.size() >= CACHE_MAX) cache.clear();
       cache.put(login, l);
       return l;
@@ -62,6 +67,11 @@ public class MtLiveService {
       log.warn("取 MT5 {} 的净值 / 持仓失败：{}", login, e.getMessage());
       return null;
     }
+  }
+
+  @Override
+  public void forget(long login) {
+    cache.remove(login);
   }
 
   /** 测试用：清缓存 */

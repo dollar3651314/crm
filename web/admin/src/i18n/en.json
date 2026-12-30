@@ -114,6 +114,8 @@
     "notFound": "Page not found",
     "logout": "Sign out",
     "testAdmin": "Test admin",
+    "version": "Version {{v}}",
+    "versionUnknown": "Version unknown (local build)",
     "permChanged": "Your permissions have changed. Menus and buttons now follow the new permissions.",
     "gotIt": "Got it",
     "approvalsBadge": "Approvals: {{n}} to claim"
@@ -679,6 +681,7 @@
     "chartWithdrawal": "Withdrawals",
     "chartAria": "Line chart of deposits and withdrawals over the last 7 days",
     "chartTip": "{{day}}: deposits {{d}} · withdrawals {{w}} · net {{n}} (USD)",
+    "chartTapHint": "Tap a day on the chart to see its deposits, withdrawals and net",
     "unitUsd": "USD",
     "unitPeople": "people"
   },
@@ -2214,7 +2217,8 @@
     "status": "Status",
     "st": {
       "ACTIVE": "Active",
-      "SUSPENDED": "Suspended"
+      "SUSPENDED": "Suspended",
+      "CUSTOMER_DISABLED": "Suspended (customer disabled)"
     },
     "ib": "IB",
     "parent": "Upline",

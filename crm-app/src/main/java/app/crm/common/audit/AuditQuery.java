@@ -250,9 +250,9 @@ public class AuditQuery {
         + " OR (a.object_type = 'restriction' AND a.object_id IN (SELECT CAST(r.id AS CHAR) FROM restriction r WHERE r.customer_id = ?))"
         + " OR (a.object_type = 'approval' AND a.object_id IN (SELECT CAST(ap.id AS CHAR) FROM approval ap WHERE ap.initiator_type = 'CUSTOMER' AND ap.initiator_id = ?"
         + (kycReview ? "" : " AND ap.type <> 'KYC'") + "))";
-    String union = "SELECT a.at_utc AS at, a.id * 2 AS sid, 'AUDIT' AS src, a.actor_name AS actor, a.category AS category, a.action AS action,"
+    String union = "SELECT a.at_utc AS at, a.id * 2 AS sid, 'AUDIT' AS src, a.actor_name AS actor, a.actor_type AS actor_type, a.category AS category, a.action AS action,"
         + " a.object_type AS object_type, a.object_id AS object_id, NULL AS tx_no, NULL AS tx_type, NULL AS amount, NULL AS status FROM audit_log a WHERE (" + rel + ") AND a.category <> '" + DENIED + "'"
-        + " UNION ALL SELECT f.created_at, f.id * 2 + 1, 'FUND', NULL, '" + FUNDS + "', NULL, 'fund_tx', CAST(f.id AS CHAR), f.tx_no, f.type, f.amount, f.status"
+        + " UNION ALL SELECT f.created_at, f.id * 2 + 1, 'FUND', NULL, NULL, '" + FUNDS + "', NULL, 'fund_tx', CAST(f.id AS CHAR), f.tx_no, f.type, f.amount, f.status"
         + " FROM fund_tx f WHERE f.customer_id = ?";
     // 参数顺序：客户本人（字符串，object_id 是字符串列）、资金单子查询的客户号、撤销认证（字符串）、五个子查询的客户号、资金流水的客户号
     List<Object> base = new ArrayList<>(List.of(cid, customerId, cid, customerId, customerId, customerId, customerId, customerId, customerId));
@@ -273,6 +273,8 @@ public class AuditQuery {
       m.put("at", wall(rs.getTimestamp("at").toLocalDateTime()));
       m.put("source", rs.getString("src"));
       m.put("actorName", rs.getString("actor"));
+      // 经办人类型（STAFF / SYSTEM / …）：页面按类型翻"系统 · 定时器"这类名字（crm-regression-fix-b#1 第 17 项：英文模式客户档案操作记录写"系统"）；资金流水那半是 null
+      m.put("actorType", rs.getString("actor_type"));
       m.put("category", rs.getString("category"));
       m.put("action", rs.getString("action"));
       m.put("objectType", rs.getString("object_type"));

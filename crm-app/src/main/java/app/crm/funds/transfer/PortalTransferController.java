@@ -22,10 +22,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class PortalTransferController {
   private final TransferService service;
   private final AccountTransferService accountTransfers;
+  private final app.crm.tradeacct.api.LiveCache live;
 
-  public PortalTransferController(TransferService service, AccountTransferService accountTransfers) {
+  public PortalTransferController(TransferService service, AccountTransferService accountTransfers, app.crm.tradeacct.api.LiveCache live) {
     this.service = service;
     this.accountTransfers = accountTransfers;
+    this.live = live;
   }
 
   public record TransferReq(Long login, String amount, String requestId) {}
@@ -52,6 +54,7 @@ public class PortalTransferController {
   public Map<String, Object> walletToMt5(@RequestBody(required = false) TransferReq body) {
     require(body);
     FundTx f = service.walletToMt5(PortalCustomerId.current(), body.login(), amount(body.amount()), body.requestId());
+    live.forget(body.login()); // 交易账号页马上取新的余额、净值（crm-regression-fix-b#1 第 6 项）
     return result(f);
   }
 
@@ -59,6 +62,7 @@ public class PortalTransferController {
   public Map<String, Object> mt5ToWallet(@RequestBody(required = false) TransferReq body) {
     require(body);
     FundTx f = service.mt5ToWallet(PortalCustomerId.current(), body.login(), amount(body.amount()), body.requestId());
+    live.forget(body.login());
     return result(f);
   }
 
@@ -69,6 +73,8 @@ public class PortalTransferController {
     }
     AccountTransferService.View v = accountTransfers.submit(PortalCustomerId.current(), body.fromLogin(),
         body.toLogin(), amount(body.amount()), body.requestId());
+    live.forget(body.fromLogin());
+    live.forget(body.toLogin());
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("type", "TRANSFER_PARENT");
     out.put("status", v.parent().status().name());

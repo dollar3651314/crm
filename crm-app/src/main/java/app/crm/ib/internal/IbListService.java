@@ -36,12 +36,21 @@ public class IbListService {
     this.clock = clock;
   }
 
-  private static final String ROW = "SELECT n.id, n.created_at, c.customer_no, c.name, n.level, n.status, n.promo_code, pc.customer_no AS parent_no,"
+  private static final String ROW = "SELECT n.id, n.created_at, c.customer_no, c.name, n.level, n.status, c.status AS customer_status, n.promo_code, pc.customer_no AS parent_no,"
       + " pc.name AS parent_name, p.name AS plan_name, s.name AS sales_name,"
       + " (SELECT COUNT(*) FROM customer d WHERE d.parent_ib_id = n.customer_id AND NOT EXISTS (SELECT 1 FROM ib_node k WHERE k.customer_id = d.id)) AS customers,"
       + " (SELECT COUNT(*) FROM ib_node k WHERE k.parent_ib_id = n.id) AS sub_ibs"
       + " FROM ib_node n JOIN customer c ON c.id = n.customer_id LEFT JOIN ib_node pn ON pn.id = n.parent_ib_id LEFT JOIN customer pc ON pc.id = pn.customer_id"
       + " LEFT JOIN rebate_plan p ON p.id = n.plan_id LEFT JOIN staff s ON s.id = c.sales_id";
+
+  /** 客户被禁用期间这个 IB 实际停着（推广码失效、门户登不上，crm-regression-fix-b#1 第 10 项）：列表显示真实状态，不显示 ib_node 上的"正常" */
+  static final String CUSTOMER_DISABLED = "CUSTOMER_DISABLED";
+
+  /** 列表上的状态：IB 本身停用 → SUSPENDED；IB 正常但客户被禁用 → CUSTOMER_DISABLED；其余照 ib_node */
+  static String shownStatus(String node, String customer) {
+    if ("SUSPENDED".equals(node)) return node;
+    return app.crm.customer.api.Customers.DISABLED.equals(customer) ? CUSTOMER_DISABLED : node;
+  }
 
   private static Map<String, Object> row(java.sql.ResultSet rs) throws java.sql.SQLException {
     Map<String, Object> m = new LinkedHashMap<>();
@@ -50,7 +59,7 @@ public class IbListService {
     m.put("ibNo", rs.getString("customer_no"));
     m.put("name", rs.getString("name"));
     m.put("level", rs.getInt("level"));
-    m.put("status", rs.getString("status"));
+    m.put("status", shownStatus(rs.getString("status"), rs.getString("customer_status")));
     m.put("promoCode", rs.getString("promo_code"));
     m.put("parentNo", rs.getString("parent_no"));
     m.put("parentName", rs.getString("parent_name"));
@@ -126,8 +135,9 @@ public class IbListService {
     if (status != null && !status.isBlank()) {
       String s = status.strip().toUpperCase(Locale.ROOT);
       if (!Set.of("ACTIVE", "SUSPENDED").contains(s)) throw new BizException(400, "BAD_STATUS", "状态不对");
-      w.append(" AND n.status = ?");
-      args.add(s);
+      // 筛"正常"不含客户被禁用的；筛"已停用"连客户被禁用的一起（和列表显示的状态一致）
+      if ("ACTIVE".equals(s)) w.append(" AND n.status = 'ACTIVE' AND c.status <> 'DISABLED'");
+      else w.append(" AND (n.status = 'SUSPENDED' OR c.status = 'DISABLED')");
     }
     if (range != null) {
       w.append(range.sql("n.became_ib_at_utc"));

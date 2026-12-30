@@ -426,7 +426,7 @@ export function FollowUpModal({ open, customer, onClose, onSaved }: { open: bool
   };
   return (
     <Modal open={open} title={t('cust.fuTitle', { name: customer.name || customer.customerNo })} onCancel={onClose} onOk={() => void save()} okText={t('cust.fuSave')}
-      okButtonProps={{ loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+      okButtonProps={{ loading: busy, disabled: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <label className="field">
         <span className="field-label">{t('cust.fuContent')}</span>
         <Input.TextArea rows={3} aria-label={t('cust.fuContent')} maxLength={2000} showCount value={text} onChange={(e) => setText(e.target.value)} placeholder={t('cust.fuPh')} />
@@ -631,7 +631,7 @@ function KycCard({ me, customer, onChanged }: { me: Me | null; customer: Custome
                   <span className="mono" data-testid="kyc-docno">{full ?? maskedDocNo(k.last4)}</span>{' '}
                   {full !== null && <Tag color="blue" data-testid="kyc-docno-audited">{t('cust.kyc.audited')}</Tag>}
                   {full === null && can(me, 'KH-03') && (
-                    <Button size="small" loading={busy} onClick={() => void showFull()} data-testid="kyc-docno-show">{t('cust.kyc.showFull')}</Button>
+                    <Button size="small" loading={busy} disabled={busy} onClick={() => void showFull()} data-testid="kyc-docno-show">{t('cust.kyc.showFull')}</Button>
                   )}
                 </span>
               )}
@@ -662,7 +662,7 @@ function KycCard({ me, customer, onChanged }: { me: Me | null; customer: Custome
         </>
       )}
       <Modal open={modal === 'reset'} title={t('cust.kyc.resetTitle', { name: customer.name || customer.customerNo })} onCancel={() => setModal(null)} onOk={() => void resetDo()}
-        okText={t('cust.kyc.reset')} okButtonProps={{ loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+        okText={t('cust.kyc.reset')} okButtonProps={{ loading: busy, disabled: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
         <p>{t('cust.kyc.resetWarn')}</p>
         {err && <Alert type="error" role="alert" data-testid="modal-error" message={err} />}
       </Modal>

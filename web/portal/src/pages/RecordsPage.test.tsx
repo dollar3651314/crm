@@ -124,3 +124,16 @@ test('crm-usdt-wording#1 入金实付和入账不一样：说明栏附"实付 10
   await i18n.changeLanguage('en');
   expect(await screen.findByText('TRC20 · Paid 100.004 USDT (credited to 2 decimals)')).toBeInTheDocument();
 });
+
+test('crm-regression-fix-b#1 第 3 项：英文界面调账的系统说明（"调账审批通过"）翻成英文；员工手写的原因原样', async () => {
+  backend({ 'GET /api/portal/fund-records': { body: { ...PAGE, items: [
+    rec({ kind: 'ADJUSTMENT', type: 'ADJUSTMENT', status: 'DONE', amount: '5.00', chain: null, note: '调账审批通过' }),
+    rec({ kind: 'ADJUSTMENT', type: 'ADJUSTMENT', status: 'DONE', amount: '-3.00', chain: null, note: '扣回多加的余额', createdAt: '2026-12-15T07:00:00' }),
+  ], total: 2 } } });
+  await i18n.changeLanguage('en');
+  renderAt('/records');
+  const rows = within(await screen.findByTestId('rec-table')).getAllByRole('row').slice(1);
+  expect(rows[0]).toHaveTextContent('Adjustment approved');
+  expect(rows[0]).not.toHaveTextContent('调账审批通过');
+  expect(rows[1]).toHaveTextContent('扣回多加的余额');
+});

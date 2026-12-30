@@ -77,7 +77,7 @@ export function ForgotPage() {
         <Form.Item label={t('login.email')}>
           <div className="code-row">
             <Input type="email" value={email} maxLength={EMAIL_MAX} onChange={(e) => setEmail(e.target.value)} aria-label={t('login.email')} />
-            <Button onClick={send} disabled={left > 0} loading={busy && !sent}>
+            <Button onClick={send} disabled={(busy && !sent) || left > 0} loading={busy && !sent}>
               {left > 0 ? t('reg.resendIn', { s: left }) : sent ? t('reg.resend') : t('reg.sendCode')}
             </Button>
           </div>
@@ -102,7 +102,7 @@ export function ForgotPage() {
         {error && <Alert type="error" showIcon message={error} data-testid="forgot-error" />}
         {sent && (
           <div className="sticky-actions">
-            <Button type="primary" htmlType="submit" block loading={busy}>
+            <Button type="primary" htmlType="submit" block loading={busy} disabled={busy}>
               {t('forgot.submit')}
             </Button>
           </div>

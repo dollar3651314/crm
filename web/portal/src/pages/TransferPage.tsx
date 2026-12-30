@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Card, Form, InputNumber, Segmented, Select, Skeleton, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, errorText } from '../api';
-import { useAccounts, type Account } from '../accounts';
+import { typeName, useAccounts, type Account } from '../accounts';
 import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
 import { LoadError } from './common';
@@ -54,7 +54,8 @@ function when(v: string | null | undefined): string {
 }
 
 export function TransferPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = !i18n.language.toLowerCase().startsWith('en');
   const { state: session } = useSession();
   const { view: kyc, error: kycError, reload: reloadKyc } = useKyc();
   const accounts = useAccounts();
@@ -169,7 +170,7 @@ export function TransferPage() {
                 value={login ?? undefined}
                 onChange={setLogin}
                 placeholder={t('tr.accountPlaceholder')}
-                options={active.map((a: Account) => ({ value: a.login, label: `${a.login}${a.typeNameZh || a.typeNameEn ? ` · ${a.typeNameZh || a.typeNameEn}` : ''}` }))}
+                options={active.map((a: Account) => ({ value: a.login, label: accountLabel(a, zh) }))}
                 data-testid="tr-account"
               />
             </Form.Item>
@@ -179,7 +180,7 @@ export function TransferPage() {
                   value={toLogin ?? undefined}
                   onChange={setToLogin}
                   placeholder={t('tr.toAccountPlaceholder')}
-                  options={active.filter((a) => a.login !== login).map((a: Account) => ({ value: a.login, label: `${a.login}${a.typeNameZh || a.typeNameEn ? ` · ${a.typeNameZh || a.typeNameEn}` : ''}` }))}
+                  options={active.filter((a) => a.login !== login).map((a: Account) => ({ value: a.login, label: accountLabel(a, zh) }))}
                   data-testid="tr-to-account"
                 />
               </Form.Item>
@@ -206,7 +207,7 @@ export function TransferPage() {
             </Form.Item>
           </Form>
           <Space>
-            <Button type="primary" loading={busy} disabled={!selected || accounts.view.paused} onClick={() => void submit()} data-testid="tr-submit">
+            <Button type="primary" loading={busy} disabled={busy || (!selected || accounts.view.paused)} onClick={() => void submit()} data-testid="tr-submit">
               {t('tr.submit')}
             </Button>
             <Typography.Text type="secondary">{t('tr.requestHint')}</Typography.Text>
@@ -238,4 +239,10 @@ export function TransferPage() {
       )}
     </div>
   );
+}
+
+/** 账号下拉的文字：登录号 · 账户类型（按界面语言取中文 / 英文名，crm-regression-fix-b#1 第 17 项：英文模式还写"标准账户"）；没类型只写登录号 */
+function accountLabel(a: Account, zh: boolean): string {
+  const name = a.type || a.typeNameZh || a.typeNameEn ? typeName({ type: a.type, typeNameZh: a.typeNameZh, typeNameEn: a.typeNameEn }, zh) : '';
+  return name ? `${a.login} · ${name}` : String(a.login);
 }

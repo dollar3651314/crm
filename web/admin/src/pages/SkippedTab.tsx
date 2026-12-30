@@ -131,10 +131,10 @@ export function SkippedTab() {
         locale={{ emptyText: t('skip.empty') }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('comm.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('comm.more')}</Button>}
       </div>
       <Modal open={target !== null} title={t('skip.modalTitle', { deal: target?.deal ?? '' })} onCancel={() => setTarget(null)} onOk={() => void submit()}
-        okText={t('skip.recalc')} okButtonProps={{ danger: true, loading: saving }} destroyOnHidden>
+        okText={t('skip.recalc')} okButtonProps={{ danger: true, loading: saving, disabled: saving }} destroyOnHidden>
         <p>{t('skip.modalBody')}</p>
         <Input.TextArea aria-label={t('skip.reason')} placeholder={t('skip.reason')} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
         <Checkbox style={{ marginTop: 8 }} checked={confirm} onChange={(e) => setConfirm(e.target.checked)}>{t('skip.confirm')}</Checkbox>

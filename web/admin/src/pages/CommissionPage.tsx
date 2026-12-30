@@ -198,7 +198,7 @@ function ItemsTab() {
         scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={t('comm.empty')} desc="" onClear={clearFilters} timed /> }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('comm.more')}</Button>}
+        {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('comm.more')}</Button>}
       </div>
     </>
   );

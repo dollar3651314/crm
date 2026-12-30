@@ -664,7 +664,7 @@ function TemplateEdit() {
         ) : (
           <Space>
             <Link to="/settings/templates">{t('staff.cancel')}</Link>
-            <Button type="primary" loading={busy} onClick={() => void save()} data-testid="save">
+            <Button type="primary" loading={busy} disabled={busy} onClick={() => void save()} data-testid="save">
               {t('staff.save')}
             </Button>
           </Space>

@@ -174,7 +174,7 @@ export function CommissionPage() {
       {listError ? <LoadError error={listError} onRetry={() => void loadItems()} /> : null}
       <Table<ItemRow> rowKey="k" size="small" dataSource={rows} columns={cols} pagination={false} loading={loading}
         scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={!!span.span && span.span !== FALLBACK} title={t('commission.empty')} onClear={() => setSpan({})} /> }} />
-      {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading}>{t('commission.more')}</Button>}
+      {next && <Button style={{ marginTop: 12 }} onClick={() => void more()} loading={loading} disabled={loading}>{t('commission.more')}</Button>}
     </>
   );
 }

@@ -1,10 +1,10 @@
-// 外部门户：外壳（顶栏：经纪商品牌、导航、服务器时区标记、语言切换）+ 路由（第 2 批 F1）。客户看到的是经纪商品牌（names.portalBrand），
+// 外部门户：外壳（顶栏：经纪商品牌、导航、服务器时区标记、语言切换）+ 路由（第 2 批 F1）。客户看到的是经纪商品牌（names.portalBrand，英文界面 portalBrandEn），
 // 不显示内部叫法"外部门户"（PR #6 产品 🟡4）。名字只在 web/names.json 写一次。
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Button, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import names from '../../names.json';
+import { portalName } from './config/names';
 import { UNAUTHORIZED_EVENT, api } from './api';
 import { setLanguage } from './i18n';
 import { ServerTimeTag } from './ServerTimeTag';
@@ -169,7 +169,7 @@ function Shell({ children }: { children: ReactNode }) {
       <header className="ptop" ref={topRef}>
         <Link to="/" className="brand">
           <span className="lg">LOGO</span>
-          <span className="brand-name">{names.portalBrand}</span>
+          <span className="brand-name">{portalName(i18n.language)}</span>
         </Link>
         {signedIn && (
           <nav className="pnav" aria-label={t('nav.label')}>
