@@ -16,3 +16,10 @@
 | 🟡5 | :has() 在 Firefox 114～120 不支持 | `.main:has(.sub-nav) .page-head` 在这些版本里不生效：有二级菜单的页页头和二级菜单都会贴顶（不会坏、只是占屏多一点） |
 | 🟡6 | 没有单测 | `PageHead.tsx`（switchesTab、keepNavAtTop、useTallHead）只有 e2e 和变异覆盖 |
 | 🟡7 | 两份 PageHead 重复 | `web/admin` 和 `web/portal` 各一份，改一处要同步另一处；可以挪到 `web/shell` 共用 |
+
+### crm-sticky-tabs#3 全站固定区域复查（只列不改）
+| # | 固定区域 | 现在 |
+|---|---|---|
+| 1 | 门户手机底部导航 `.tabbar` | **已处理**（#PRNUM）：`--tab-bg` 实底、去掉 backdrop-filter |
+| 2 | 后台登录页右上角语言 / 主题 `.prefs-bar`（position:fixed） | 容器本身没有背景（透明），里面的两个下拉框是实底；登录卡片很短、页面基本不滚，内容滚到它下面时只有按钮之间的缝透出来。要不要加底色等定 |
+| 3 | 其余：后台顶栏、侧栏 `.side`（`--side-bg`）、页头 / 二级菜单、后台和门户的 `.sticky-actions`（`--bg` / `--s1`）、门户顶栏 | 都是实底，不用改 |
