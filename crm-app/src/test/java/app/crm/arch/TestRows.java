@@ -22,19 +22,34 @@ import java.util.List;
  * @BeforeAll static void markRows() { marks = TestRows.mark(); }
  * @AfterAll static void deleteRows() { TestRows.deleteSince(marks); }
  * }</pre>
- * 表还没建（第一个起上下文的类）时 {@link #mark()} 返回 null、{@link #deleteSince} 什么都不做（不按 0 删：迁移自带的行也会被删）；
- * 守卫那时按 0 记、照样核（{@link LeftoverRowsGuard#beforeMigration}）。
+ * 表还没建（全新库，第一个起上下文的类）时 {@link #mark()} 按全 0 记，类结束照样删掉本类造的行，和守卫的口径一致（{@link LeftoverRowsGuard#beforeMigration}）；
+ * 这 4 张表迁移不插行（{@code LeftoverRowsGuardTest} 核对），按 0 删不会删到迁移自带的行。
  */
 public final class TestRows {
   private TestRows() {}
 
-  /** 记下每张表现在的 MAX(id)；连不上库、表还没建返回 null */
+  /** 记下每张表现在的 MAX(id)；表还没建（库还没迁移）按全 0 记（{@link #beforeMigration}）；别的连不上库的情况返回 null */
   public static LeftoverRowsGuard.Marks mark() {
     try (Connection c = connectMigrate()) {
       return LeftoverRowsGuard.marks(c);
     } catch (SQLException e) {
-      return null;
+      return beforeMigration(e);
     }
+  }
+
+  /** MySQL：表不存在 */
+  static final int NO_SUCH_TABLE = 1146;
+
+  /**
+   * 迁移账号连得上、但表还没建（全新库，第一个起上下文的类开始时还没跑迁移）：开始值按全 0 记，和 {@link LeftoverRowsGuard#beforeMigration} 口径一致——
+   * 以前返回 null，类结束时 {@link #deleteSince} 什么都不删，守卫却按 0 记，排第一的类造的行就被判"留下了"（#145"排第一的类量成 0"第 2 次，#256 审查 🟡5）。
+   * 这 4 张表迁移不插行，按 0 删不会删到迁移自带的行。别的错（连不上库、没权限）返回 null，什么都不删。
+   */
+  static LeftoverRowsGuard.Marks beforeMigration(SQLException e) {
+    if (e.getErrorCode() != NO_SUCH_TABLE) return null;
+    java.util.Map<String, Long> m = new java.util.LinkedHashMap<>();
+    for (String t : LeftoverRowsGuard.TABLES) m.put(t, 0L);
+    return new LeftoverRowsGuard.Marks(m);
   }
 
   /**

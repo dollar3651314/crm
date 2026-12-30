@@ -237,6 +237,54 @@ class LeftoverRowsGuardTest {
   }
 
   @Test
+  @DisplayName("#256 审查 🟡5：TestRows.mark 在表还没建（1146）时也按全 0 记，和守卫口径一致（排第一的类结束时照样删掉自己造的行）；别的错返回 null、不删")
+  void testRowsMarkBeforeMigration() {
+    LeftoverRowsGuard.Marks m = TestRows.beforeMigration(new java.sql.SQLException("Table 'crm_test.customer' doesn't exist", "42S02", 1146));
+    assertThat(m).isNotNull();
+    assertThat(m.maxIds()).containsExactly(Map.entry("customer", 0L), Map.entry("staff", 0L), Map.entry("fund_tx", 0L), Map.entry("review_scope", 0L));
+    assertThat(TestRows.beforeMigration(new java.sql.SQLException("Communications link failure", "08S01", 0))).isNull();
+    assertThat(TestRows.beforeMigration(new java.sql.SQLException("Access denied", "28000", 1045))).isNull();
+  }
+
+  /** 目录里往守卫那 4 张表插行的迁移脚本（文件名：语句） */
+  static List<String> seedHits(java.nio.file.Path dir) throws java.io.IOException {
+    List<String> hits = new java.util.ArrayList<>();
+    try (var st = java.nio.file.Files.list(dir)) {
+      for (java.nio.file.Path f : st.filter(x -> x.getFileName().toString().endsWith(".sql")).sorted().toList()) {
+        // 不用正则（读生产代码的测试不用正则）：换行、制表、反引号都换成空格，再把连续空格并成一个
+        String sql = java.nio.file.Files.readString(f).toLowerCase(java.util.Locale.ROOT).replace('`', ' ').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
+        while (sql.contains("  ")) sql = sql.replace("  ", " ");
+        for (String t : LeftoverRowsGuard.TABLES) {
+          for (String verb : new String[] {"insert into ", "insert ignore into ", "replace into "}) {
+            if (sql.contains(verb + t + " ") || sql.contains(verb + t + "(")) hits.add(f.getFileName() + "：" + verb + t);
+          }
+        }
+      }
+    }
+    return hits;
+  }
+
+  @Test
+  @DisplayName("按 0 删的前提：迁移脚本不往 customer、staff、fund_tx、review_scope 插行（插了的话，排第一的类按 0 删会删掉迁移自带的行）")
+  void migrationsSeedNoGuardedRows() throws java.io.IOException {
+    java.nio.file.Path dir = java.nio.file.Path.of("src/main/resources/db/migration");
+    try (var st = java.nio.file.Files.list(dir)) {
+      assertThat(st.filter(x -> x.getFileName().toString().endsWith(".sql")).count()).as("找到迁移脚本").isGreaterThan(60);
+    }
+    assertThat(seedHits(dir)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("绕过：换行、反引号、大小写、INSERT IGNORE / REPLACE、表名后直接跟括号都认得出；别的表（customer_tag、staff_role）不算")
+  void seedHitsBypass(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws java.io.IOException {
+    java.nio.file.Files.writeString(dir.resolve("V1__a.sql"), "INSERT INTO\n  `staff` (id) VALUES (1);");
+    java.nio.file.Files.writeString(dir.resolve("V2__b.sql"), "insert ignore into customer(id) values (1);");
+    java.nio.file.Files.writeString(dir.resolve("V3__c.sql"), "REPLACE\tINTO fund_tx (id) VALUES (1);");
+    java.nio.file.Files.writeString(dir.resolve("V4__d.sql"), "INSERT INTO customer_tag (id) VALUES (1); INSERT INTO staff_role (id) VALUES (1);");
+    assertThat(seedHits(dir)).containsExactly("V1__a.sql：insert into staff", "V2__b.sql：insert ignore into customer", "V3__c.sql：replace into fund_tx");
+  }
+
+  @Test
   @DisplayName("crm-app 的 surefire 按类名字母序跑（按 id 区间归属留行，顺序要固定）")
   void runOrderFixed() throws Exception {
     String pom = java.nio.file.Files.readString(java.nio.file.Path.of("pom.xml"));
