@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
@@ -907,4 +907,31 @@ test('crm-proto-gap-2 H6 客户列表：统计卡今日新增 / 已入金 / 钱�
   await user.type(screen.getByLabelText('上级 IB 客户号'), 'C8M3QZ7KD2X6{Enter}');
   await screen.findByTestId('empty-filtered', {}, LONG);
   expect(calls(f)).toContain(`${LIST}&source=PROMO_CODE&country=TH&parentIb=C8M3QZ7KD2X6`);
+});
+
+test('crm-proto-gap-2 新 13：按"无效推广码"筛按 badPromo=true 发；档案里显示填的原文和原因（中文），没有就不显示这一项', async () => {
+  const f = loggedIn({
+    [LIST]: () => json(page([row(1), row(2)], { stats: { verified: 0, todayNew: 0, funded: 0, walletSum: '0.00' } })),
+    [`${LIST}&badPromo=true`]: () => json(page([row(5)], { stats: { verified: 0, todayNew: 0, funded: 0, walletSum: '0.00' } })),
+    '/api/admin/customers/7': () => json({ ...DETAIL, promoCode: null, refSource: 'NATURAL', badPromoCode: 'ＩＢ１２３', badPromoReason: 'BAD_FORMAT' }),
+    '/api/admin/customers/8': () => json({ ...DETAIL, id: 8, badPromoCode: null, badPromoReason: null }),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, { ...OP, perms: ['KH-01', 'KH-02', 'KH-11'] });
+  renderAt('/customers');
+  await screen.findByText('客户1', {}, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '无效推广码' }));
+  await user.click(await screen.findByTitle('只看填了无效推广码的', {}, LONG));
+  await screen.findByText('客户5', {}, LONG);
+  expect(screen.queryByText('客户1')).toBeNull();
+  expect(calls(f)).toContain(`${LIST}&badPromo=true`);
+  cleanup();
+  renderAt('/customers/7');
+  const ov = await screen.findByTestId('cust-overview', {}, LONG);
+  expect(within(ov).getByTestId('cust-bad-promo')).toHaveTextContent('ＩＢ１２３ · 格式不对（全角、中间有空格等）');
+  cleanup();
+  renderAt('/customers/8');
+  await screen.findByTestId('cust-overview', {}, LONG);
+  expect(screen.queryByTestId('cust-bad-promo')).toBeNull();
 });

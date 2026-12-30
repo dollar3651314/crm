@@ -42,6 +42,18 @@ public class PromoRepo implements PromoCodes {
   }
 
   @Override
+  public Optional<String> whyInvalid(String code) {
+    if (code == null || code.strip().isEmpty()) return Optional.empty();
+    Optional<String> c = PromoCodes.normalize(code);
+    if (c.isEmpty()) return Optional.of(BAD_FORMAT);
+    // 和 resolve 同一个口径：节点 ACTIVE、IB 的客户没被禁用才算有效
+    List<Boolean> usable = jdbc.query("SELECT n.status = 'ACTIVE' AND c.status <> 'DISABLED' FROM ib_node n JOIN customer c ON c.id = n.customer_id WHERE n.promo_code = ?",
+        (rs, i) -> rs.getBoolean(1), c.get());
+    if (usable.isEmpty()) return Optional.of(NOT_FOUND);
+    return usable.get(0) ? Optional.empty() : Optional.of(IB_DISABLED);
+  }
+
+  @Override
   public Optional<String> remember(String code, String ip) {
     return remember(resolve(code), ip, KIND_CUSTOMER);
   }

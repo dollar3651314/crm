@@ -172,4 +172,37 @@ class CustomerListStatsTest extends AdminTestSupport {
       getAs("/api/admin/customers?size=50" + bad, IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_FILTER"));
     }
   }
+
+  @Test
+  @DisplayName("crm-proto-gap-2 新 13：客户列表筛\"填了无效推广码\"只列记了无效码的（和国家、数据范围一起筛）；档案回填的原文和原因；badPromo=false 和不带一样")
+  void 填了无效推广码() throws Exception {
+    Cookie sa = login(staff("sa", "无效码超管"), IP);
+    Staff zhang = staff("sl", "无效码张三");
+    // 国家用 QW：和上面"统计和筛选"（QZ、按整个国家数行）分开，互不干扰
+    LocalDateTime now = LocalDateTime.ofInstant(T0, ZoneOffset.UTC);
+    Cust bad = customer("NATURAL", "QW", zhang.id(), null, now.minusHours(2));
+    Cust badOther = customer("NATURAL", "QW", null, null, now.minusHours(2)); // 不是张三名下
+    Cust good = customer("PROMO_CODE", "QW", zhang.id(), null, now.minusHours(2));
+    jdbc.update("UPDATE customer SET bad_promo_code = ?, bad_promo_reason = 'NOT_FOUND' WHERE id = ?", "ib0000ffff", bad.id());
+    jdbc.update("UPDATE customer SET bad_promo_code = ?, bad_promo_reason = 'BAD_FORMAT' WHERE id = ?", "ＩＢ１２", badOther.id());
+
+    List<String> only = nos(listQw(sa, "&badPromo=true"));
+    assertThat(only).contains(bad.no(), badOther.no()).doesNotContain(good.no());
+    assertThat(nos(listQw(sa, "&badPromo=false"))).contains(bad.no(), badOther.no(), good.no());
+    assertThat(nos(listQw(sa, ""))).contains(good.no());
+    // 销售只看名下：只剩自己名下那位
+    Cookie zc = login(zhang, IP);
+    assertThat(nos(listQw(zc, "&badPromo=true"))).contains(bad.no()).doesNotContain(badOther.no(), good.no());
+
+    JsonNode d = body(getAs("/api/admin/customers/" + bad.id(), IP, sa).andExpect(status().isOk()));
+    assertThat(d.get("badPromoCode").asString()).isEqualTo("ib0000ffff");
+    assertThat(d.get("badPromoReason").asString()).isEqualTo("NOT_FOUND");
+    JsonNode g = body(getAs("/api/admin/customers/" + good.id(), IP, sa).andExpect(status().isOk()));
+    assertThat(g.get("badPromoCode").isNull()).isTrue();
+    assertThat(g.get("badPromoReason").isNull()).isTrue();
+  }
+
+  JsonNode listQw(Cookie who, String params) throws Exception {
+    return body(getAs("/api/admin/customers?size=50&country=QW" + params, IP, who).andExpect(status().isOk()));
+  }
 }

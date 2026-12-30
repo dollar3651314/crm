@@ -1300,7 +1300,15 @@
     "kpiFunded": "Funded",
     "kpiWalletSum": "Wallet total USDT",
     "fCountry": "Country code",
-    "fParentIb": "Parent IB customer no."
+    "fParentIb": "Parent IB customer no.",
+    "fBadPromo": "Invalid promo code",
+    "badPromoOnly": "Only those who entered an invalid code",
+    "badPromo": "Invalid promo code entered",
+    "badPromoWhy": {
+      "BAD_FORMAT": "Wrong format (full-width, spaces, etc.)",
+      "NOT_FOUND": "No such code",
+      "IB_DISABLED": "IB inactive or disabled"
+    }
   },
   "asg": {
     "sub": "Customers with a parent go to the IB's salesperson; organic ones follow the country rules, the rest go to the pool. Changes take effect at the moment you confirm.",
