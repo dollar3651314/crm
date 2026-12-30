@@ -13,9 +13,17 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/portal/deposit")
 public class PortalDepositController {
   private final DepositAddressService service;
+  private final DepositExceptionService exceptions;
 
-  public PortalDepositController(DepositAddressService service) {
+  public PortalDepositController(DepositAddressService service, DepositExceptionService exceptions) {
     this.service = service;
+    this.exceptions = exceptions;
+  }
+
+  /** 入金页要不要显示"等待确认，请不要重复转账"（crm-proto-gap-2 新 14）：在途（到了还没入账）的笔数，见 {@link DepositExceptionService#inTransit} */
+  @GetMapping("/in-transit")
+  public Map<String, Object> inTransit() {
+    return Map.of("count", exceptions.inTransit(PortalCustomerId.current()));
   }
 
   @GetMapping("/address")
