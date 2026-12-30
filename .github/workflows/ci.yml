@@ -627,9 +627,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      # crm-e2e-job-time#2 证明用：故意改红，看 ci-ok 会不会跟着红；下一个提交删掉
-      - name: 故意改红（证明 ci-ok 要求 prod-mainflow；下一个提交删掉）
-        run: exit 1
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
           persist-credentials: false
