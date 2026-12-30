@@ -898,7 +898,7 @@ cmd_update() {
   local db_wait="${CRM_DB_WAIT_S:-300}" t0=$SECONDS
   if ! "${dc[@]}" up -d --no-recreate --wait --wait-timeout "$db_wait" mysql redis; then
     wait_fail "数据库 / Redis（mysql、redis）的" "$((SECONDS - t0))" "$db_wait"
-    ALERT_CAUSE="db-$WAIT_FAIL_HOW" alert_mail health "$WAIT_FAIL_MSG；没往下换 crm-app（看 docker compose -p crm ps 和 logs mysql）"
+    alert_cause="db-$WAIT_FAIL_HOW" alert_mail health "$WAIT_FAIL_MSG；没往下换 crm-app（看 docker compose -p crm ps 和 logs mysql）"
     return 3
   fi
   "${dc[@]}" pull "${svcs[@]}"
@@ -912,7 +912,7 @@ cmd_update() {
   t0=$SECONDS
   if ! "${dc[@]}" up -d --no-deps --wait --wait-timeout "$wait_s" "${svcs[@]}"; then
     wait_fail "换镜像后（${svcs[*]}）" "$((SECONDS - t0))" "$wait_s"
-    ALERT_CAUSE="app-$WAIT_FAIL_HOW" alert_mail health "$WAIT_FAIL_MSG（看 docker compose -p crm ps 和 logs crm-app）"
+    alert_cause="app-$WAIT_FAIL_HOW" alert_mail health "$WAIT_FAIL_MSG（看 docker compose -p crm ps 和 logs crm-app）"
     return 3
   fi
   say "更新完成，健康检查通过"
@@ -1991,9 +1991,9 @@ alert_mail() { # $1 类别（health、config、busy、memory、web、operators-t
   local kind=$1; shift
   alert "$*"
   [ "$(deploy_mode)" = production ] || return 0
-  # cause（可选，crm-prod-first-start#2）：health 类写明卡在哪、怎么失败的（db-timeout / db-exited / app-timeout / app-exited），后台按它写标题；
+  # cause（可选，crm-prod-first-start#2；调用时写 alert_cause=… alert_mail …，只在这一次调用里有值）：health 类写明卡在哪、怎么失败的（db-timeout / db-exited / app-timeout / app-exited），后台按它写标题；
   # 旧版 crm-app 不认这个字段就忽略（不会 400 卡住队列），标题照旧
-  ops_queue_add /internal/ops/deploy-alerts "$(python3 -c 'import json, sys; a = {"kind": sys.argv[1], "detail": sys.argv[2], "atUtc": sys.argv[3]}; a.update({"cause": sys.argv[4]} if sys.argv[4] else {}); print(json.dumps({"alerts": [a]}, ensure_ascii=False))' "$kind" "$*" "$(utc_now)" "${ALERT_CAUSE:-}")"
+  ops_queue_add /internal/ops/deploy-alerts "$(python3 -c 'import json, sys; a = {"kind": sys.argv[1], "detail": sys.argv[2], "atUtc": sys.argv[3]}; a.update({"cause": sys.argv[4]} if sys.argv[4] else {}); print(json.dumps({"alerts": [a]}, ensure_ascii=False))' "$kind" "$*" "$(utc_now)" "${alert_cause:-}")"
 }
 # 服务器命令审计（operators add-temp / remove-temp、rollback、update --resume）：先进队列再马上报一次
 server_audit() { # $1 命令，$2 经办人，$3 说明
