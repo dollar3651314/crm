@@ -10,19 +10,22 @@ import { adminLogin, CREDS, crm, crmStatus, portalLogin, q } from './demo-suppor
 // ③ 暂停时门户入金页马上提示"入金地址暂时取不到"（不卡住），重试也不建地址；恢复后点重新获取拿到地址，只建一条（不重复下单）。
 
 /**
- * 已认证的演示客户里挑一个（exclude 之外；状态说明是"已认证、有 MT5 账号和入金…"，灌数时都在 TRC20 入过金）；
- * noErc20 = 还没取过 ERC20 的入金地址（暂停那条用 ERC20：TRC20 的地址早存在 crm 库里，暂停了也照常显示）
+ * 每条用例固定用自己那一格的演示客户（crm-topup-sim-faults-review#1 🟡3：不靠模块级变量在用例之间传人，单条重试、并行也互不干扰）：
+ * 已认证的演示客户（状态说明是"已认证、有 MT5 账号和入金…"，灌数时都在 TRC20 入过金）按 CREDS 顺序排，第 slot 个起找第一个合适的；
+ * 重放用第 0 格起、金额不一致用第 1 格起、暂停用第 2 格起。noErc20 = 还没取过 ERC20 的入金地址（暂停那条用 ERC20：TRC20 的地址早存在 crm 库里，
+ * 暂停了也照常显示）；前两条只用第 slot 个本身，不往后找（重试时还是同一个人）
  */
-function pick(noErc20: boolean, exclude: string[] = []) {
-  for (const c of CREDS.customers) {
-    if (!c.state.startsWith('已认证') || exclude.includes(c.email)) continue;
+function pick(slot: number, noErc20 = false) {
+  const verified = CREDS.customers.filter((c) => c.state.startsWith('已认证'));
+  for (let i = slot; i < verified.length && (noErc20 || i === slot); i++) {
+    const c = verified[i];
     const ok = sql(
       `SELECT COUNT(*) FROM customer c WHERE c.email_lc = ${q(c.email.toLowerCase())} AND c.status = 'ACTIVE'` +
         (noErc20 ? " AND NOT EXISTS (SELECT 1 FROM deposit_address d WHERE d.customer_id = c.id AND d.chain = 'ERC20')" : ''),
     );
     if (ok === '1') return c;
   }
-  throw new Error('演示客户里没有合适的（已认证' + (noErc20 ? '、没取过 ERC20 入金地址' : '') + '）：' + CREDS.customers.map((c) => c.state).join(' / '));
+  throw new Error(`演示客户第 ${slot} 格起没有合适的（已认证${noErc20 ? '、没取过 ERC20 入金地址' : ''}）：` + CREDS.customers.map((c) => c.state).join(' / '));
 }
 
 const balance = async (page: Page) => Number((await (await page.request.get('/api/portal/auth/me')).json()).mainBalance);
@@ -34,12 +37,9 @@ const eventOf = (out: string) => {
   return m![1];
 };
 
-let replayCustomer = '';
-
 test('回调重放：同一笔到账回调再发一次 → crm 只入账一次（钱包、入金单、站内信各一份），回调记录多一条"重复"', async ({ page }) => {
   test.setTimeout(180_000);
-  const c = pick(false);
-  replayCustomer = c.email;
+  const c = pick(0);
   await portalLogin(page, c.email);
   await page.goto('/deposit');
   await expect(page.getByTestId('dep-address')).toBeVisible();
@@ -78,11 +78,12 @@ test('回调重放：同一笔到账回调再发一次 → crm 只入账一次�
 
 test('金额不一致：实付 10.123456 → 入账 10.12、站内信写"实付 10.123456 USDT，入账 10.12 USDT"；同一事件号换金额再发 → 不入账、进"入金回调待财务"', async ({ page, browser }) => {
   test.setTimeout(180_000);
-  const c = pick(false, [replayCustomer]);
+  const c = pick(1);
   await portalLogin(page, c.email);
   await page.goto('/deposit');
   await expect(page.getByTestId('dep-address')).toBeVisible();
   const before = await balance(page);
+  const mails = () => Number(sql(`SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ${q(c.email)};`));
 
   const out = crm('topup-sim', 'deposit', c.customerNo, '10.123456');
   expect(out).toContain('✓ 已发到账回调，crm-app 收下了（10.123456 USDT，TRC20）');
@@ -90,6 +91,8 @@ test('金额不一致：实付 10.123456 → 入账 10.12、站内信写"实付 
   await expect.poll(() => balance(page), { timeout: 20_000 }).toBeCloseTo(before + 10.12, 2);
   expect(sql(`SELECT CONCAT(paid_raw, ' ', amount) FROM fund_tx WHERE provider_event_id = ${q(evt)};`), '实付原样、入账到分').toBe('10.123456 10.12');
   await expect.poll(async () => (await notices(page))[0], { timeout: 20_000 }).toBe('你的入金 实付 10.123456 USDT，入账 10.12 USDT 已到账。');
+  const noticesAfterDeposit = (await notices(page)).length;
+  const mailsAfterDeposit = mails();
 
   // 同一事件号、金额换成 20：不再入账，记"金额不一致"待财务
   const diff = crm('topup-sim', 'replay', evt, '--amount', '20');
@@ -99,6 +102,9 @@ test('金额不一致：实付 10.123456 → 入账 10.12、站内信写"实付 
   expect(sql(`SELECT CONCAT(handle_result, ' ', finance_status, ' ', paid_amount) FROM provider_callback WHERE event_id = ${q(evt)} ORDER BY id DESC LIMIT 1;`)).toBe('DIFFERENT_AMOUNT PENDING 20.00');
   await page.waitForTimeout(2_000);
   expect(await balance(page), '钱包没按 20 再加').toBeCloseTo(before + 10.12, 2);
+  // crm-topup-sim-faults-review#1 🟡1：换金额重放不再给客户发站内信和邮件
+  expect((await notices(page)).length, '没有新的站内信').toBe(noticesAfterDeposit);
+  expect(mails(), '没有新的邮件').toBe(mailsAfterDeposit);
 
   // 后台"资金管理 › 入金回调待财务"看得到这条：实付 20、入账 10.12、差 9.88
   const admin = await browser.newPage();
@@ -114,7 +120,7 @@ test('金额不一致：实付 10.123456 → 入账 10.12、站内信写"实付 
 
 test('TopUP 暂停服务：门户入金页马上提示取不到地址（不卡住）、重试也不建地址；恢复后重新获取拿到地址，只建一条', async ({ page }) => {
   test.setTimeout(180_000);
-  const c = pick(true, [replayCustomer]);
+  const c = pick(2, true);
   const rows = () =>
     sql(`SELECT COUNT(*) FROM deposit_address d JOIN customer c ON c.id = d.customer_id WHERE c.email_lc = ${q(c.email.toLowerCase())} AND d.chain = 'ERC20';`);
   expect(rows()).toBe('0');
