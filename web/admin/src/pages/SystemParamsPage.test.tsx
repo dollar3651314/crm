@@ -30,11 +30,11 @@ const WD = '/api/admin/settings/withdraw';
 const SAP = { ...ME, name: '超管P', superAdmin: true, perms: ['XT-03', 'XT-05'] };
 const LIMITS = { accountMin: 1, accountMax: 20, claimMin: 1, claimMax: 1440 };
 const items = (over: Partial<Record<string, Partial<ParamItem>>> = {}): ParamItem[] => [
-  { key: 'registration.excluded-countries', value: 'KP,US', source: 'ENV', updatedAt: null, codes: ['KP', 'US'], ...over['registration.excluded-countries'] },
-  { key: 'tradeacct.account-limit', value: '5', source: 'DEFAULT', updatedAt: null, ...over['tradeacct.account-limit'] },
-  { key: 'alert.large-amount', value: '5000.00', source: 'DEFAULT', updatedAt: null, ...over['alert.large-amount'] },
-  { key: 'alert.large-tier', value: '20000', source: 'DEFAULT', updatedAt: null, ...over['alert.large-tier'] },
-  { key: 'approval.claim-minutes', value: '30', source: 'ENV', updatedAt: null, ...over['approval.claim-minutes'] },
+  { key: 'registration.excluded-countries', value: 'KP,US', source: 'ENV', updatedAt: null, version: 0, codes: ['KP', 'US'], ...over['registration.excluded-countries'] },
+  { key: 'tradeacct.account-limit', value: '5', source: 'DEFAULT', updatedAt: null, version: 0, ...over['tradeacct.account-limit'] },
+  { key: 'alert.large-amount', value: '5000.00', source: 'DEFAULT', updatedAt: null, version: 0, ...over['alert.large-amount'] },
+  { key: 'alert.large-tier', value: '20000', source: 'DEFAULT', updatedAt: null, version: 0, ...over['alert.large-tier'] },
+  { key: 'approval.claim-minutes', value: '30', source: 'ENV', updatedAt: null, version: 0, ...over['approval.claim-minutes'] },
 ];
 const WITHDRAW = { enabled: true, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3, emailChangeHoldHours: 24 };
 
@@ -48,14 +48,14 @@ async function save(dialogValue: (d: HTMLElement) => Promise<void>, reason = '�
   return dialog;
 }
 
-test('主流程：5 项现在的值和来源、作用范围、说明；出金限额只展示并链到应急开关；改账号上限 → PUT {value, reason} → "已保存"、重取后来源变后台', async () => {
+test('主流程：5 项现在的值和来源、作用范围、说明；出金限额只展示并链到应急开关；改账号上限 → PUT {value, reason, version} → "已保存"、重取后来源变后台', async () => {
   let cur = items();
   const f = loggedIn({
     [LIST]: () => json({ items: cur, limits: LIMITS }),
     [WD]: () => json(WITHDRAW),
     '/api/admin/settings/params/tradeacct.account-limit': (init) => {
       const b = JSON.parse(String(init?.body)) as { value: string };
-      cur = items({ 'tradeacct.account-limit': { value: b.value, source: 'ADMIN', updatedAt: '2026-12-29 10:00:00' } });
+      cur = items({ 'tradeacct.account-limit': { value: b.value, source: 'ADMIN', updatedAt: '2026-12-29 10:00:00', version: 1 } });
       return json(cur[1]);
     },
   }, SAP);
@@ -87,7 +87,7 @@ test('主流程：5 项现在的值和来源、作用范围、说明；出金限
     await user.keyboard('3');
   });
   expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已保存：每个客户最多几个交易账号');
-  expect(bodyOf(f, '/api/admin/settings/params/tradeacct.account-limit')).toEqual([{ value: '3', reason: '客户反馈' }]);
+  expect(bodyOf(f, '/api/admin/settings/params/tradeacct.account-limit')).toEqual([{ value: '3', reason: '客户反馈', version: 0 }]);
   await waitFor(() => expect(screen.getByTestId('param-accounts')).toHaveTextContent('3 个'), LONG);
   expect(screen.getByTestId('param-accounts')).toHaveTextContent('后台');
   expect(screen.getByTestId('param-accounts')).toHaveTextContent('改于 2026-12-29 10:00:00（UTC）');
@@ -112,7 +112,7 @@ test('改国家清单：小写、空格、分号都整理成大写逗号；后�
     expect(d).toHaveTextContent('现在 4 个');
   });
   expect(await within(dialog).findByText(/认不出的国家 \/ 地区代码：XX/, {}, LONG)).toBeInTheDocument();
-  expect(bodyOf(f, '/api/admin/settings/params/registration.excluded-countries')).toEqual([{ value: 'US,KP,IR,XX', reason: '客户反馈' }]);
+  expect(bodyOf(f, '/api/admin/settings/params/registration.excluded-countries')).toEqual([{ value: 'US,KP,IR,XX', reason: '客户反馈', version: 0 }]);
   expect(screen.queryByTestId('done')).toBeNull();
 });
 
@@ -172,4 +172,63 @@ test('英文；splitCodes 去重转大写', async () => {
   expect(screen.getByRole('tab', { name: 'System parameters' })).toBeInTheDocument();
   await i18n.changeLanguage('zh-CN');
   expect(splitCodes(' us;kp ,US  ir ')).toEqual(['US', 'KP', 'IR']);
+});
+
+test('crm-sysparam-fix#1 两个人同时改：后保存的回 409 PARAM_STALE → 弹窗写"已被别人改过"、给"刷新"，点了关弹窗、重新拉列表看到最新值和版本；不悄悄覆盖', async () => {
+  let cur = items({ 'tradeacct.account-limit': { value: '5', source: 'ADMIN', version: 3 } });
+  const f = loggedIn({
+    [LIST]: () => json({ items: cur, limits: LIMITS }),
+    [WD]: () => json(WITHDRAW),
+    '/api/admin/settings/params/tradeacct.account-limit': () => {
+      // 别人先把 5 改成了 3（版本 4），我拿着版本 3 保存
+      cur = items({ 'tradeacct.account-limit': { value: '3', source: 'ADMIN', version: 4 } });
+      return apiError(409, 'PARAM_STALE', '这个参数已被别人改过，请刷新后再改', { key: 'tradeacct.account-limit', expected: 3, current: 4 });
+    },
+  }, SAP);
+  renderAt('/settings/params');
+  const card = await screen.findByTestId('param-card', {}, LONG);
+  const user = setupUser();
+  await user.click(within(within(card).getByTestId('param-accounts')).getByTestId('param-edit'));
+  const dialog = await save(async (d) => {
+    await user.tripleClick(within(d).getByTestId('param-input'));
+    await user.keyboard('4');
+  });
+  const err = await within(dialog).findByTestId('modal-error', {}, LONG);
+  expect(err).toHaveTextContent('已被别人改过');
+  expect(bodyOf(f, '/api/admin/settings/params/tradeacct.account-limit')).toEqual([{ value: '4', reason: '客户反馈', version: 3 }]);
+  const lists = f.mock.calls.filter(([u]) => u === LIST).length;
+  await user.click(within(err).getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), LONG);
+  await waitFor(() => expect(screen.getByTestId('param-accounts')).toHaveTextContent('3 个'), LONG);
+  expect(f.mock.calls.filter(([u]) => u === LIST).length).toBe(lists + 1);
+  expect(screen.queryByTestId('done')).toBeNull();
+});
+
+test('crm-sysparam-fix#1 清空不接受的国家（非生产）：清空后弹窗写"不排除任何国家"的提醒，不勾"我确认不排除"不调接口；勾了 → PUT {value: "", confirmEmpty: true, version} → 显示"不排除任何国家（后台设为空）"', async () => {
+  let cur = items({ 'registration.excluded-countries': { value: 'FJ', source: 'ADMIN', version: 2, codes: ['FJ'] } });
+  const f = loggedIn({
+    [LIST]: () => json({ items: cur, limits: { ...LIMITS, allowEmptyCountries: true } }),
+    [WD]: () => json(WITHDRAW),
+    '/api/admin/settings/params/registration.excluded-countries': () => {
+      cur = items({ 'registration.excluded-countries': { value: '', source: 'ADMIN', version: 3, codes: [] } });
+      return json(cur[0]);
+    },
+  }, SAP);
+  renderAt('/settings/params');
+  const card = await screen.findByTestId('param-card', {}, LONG);
+  const user = setupUser();
+  await user.click(within(within(card).getByTestId('param-countries')).getByTestId('param-edit'));
+  const d = await screen.findByRole('dialog', {}, LONG);
+  await user.clear(within(d).getByTestId('param-input'));
+  expect(within(d).getByTestId('param-empty-warn')).toHaveTextContent('不排除任何国家');
+  await user.type(within(d).getByLabelText('原因（必填，写进审计）'), '测试环境放开');
+  await user.click(within(d).getByRole('checkbox', { name: '我已确认这是高危操作' }));
+  await user.click(within(d).getByRole('button', { name: '保存' }));
+  expect(await within(d).findByText('清单为空时请勾选"我确认不排除任何国家 / 地区"', {}, LONG)).toBeInTheDocument();
+  expect(f.mock.calls.filter(([u]) => String(u).startsWith('/api/admin/settings/params/'))).toHaveLength(0);
+  await user.click(within(d).getByRole('checkbox', { name: '我确认不排除任何国家 / 地区' }));
+  await user.click(within(d).getByRole('button', { name: '保存' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已保存：不接受的国家 / 地区');
+  expect(bodyOf(f, '/api/admin/settings/params/registration.excluded-countries')).toEqual([{ value: '', reason: '测试环境放开', version: 2, confirmEmpty: true }]);
+  await waitFor(() => expect(screen.getByTestId('param-countries')).toHaveTextContent('不排除任何国家 / 地区（后台设为空）'), LONG);
 });

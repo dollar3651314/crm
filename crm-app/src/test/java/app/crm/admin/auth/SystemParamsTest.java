@@ -73,14 +73,28 @@ class SystemParamsTest extends AdminTestSupport {
     params.refresh();
   }
 
+  /** 照页面的做法保存：带上这个参数现在的版本号（0 = 还没有这一行） */
   ResultActions save(String key, Object value, String reason, Cookie c) throws Exception {
+    return save(key, value, reason, version(key), null, c);
+  }
+
+  /** version 为 null 时不带版本号；confirmEmpty 为 null 时不带 */
+  ResultActions save(String key, Object value, String reason, Long version, Boolean confirmEmpty, Cookie c) throws Exception {
     Map<String, Object> b = new LinkedHashMap<>();
     if (value != null) b.put("value", value);
     if (reason != null) b.put("reason", reason);
+    if (version != null) b.put("version", version);
+    if (confirmEmpty != null) b.put("confirmEmpty", confirmEmpty);
     return mvc.perform(put(BASE + "/" + key).with(r -> {
       r.setRemoteAddr(IP);
       return r;
     }).contentType(MediaType.APPLICATION_JSON).content(JSON.writeValueAsString(b)).cookie(c));
+  }
+
+  /** 这个参数现在的版本号（没有行为 0） */
+  long version(String key) {
+    List<Long> v = jdbc.queryForList("SELECT version FROM sys_param WHERE param_key = ?", Long.class, key);
+    return v.isEmpty() ? 0 : v.get(0);
   }
 
   static JsonNode item(JsonNode list, String key) {
@@ -313,5 +327,121 @@ class SystemParamsTest extends AdminTestSupport {
     for (SystemParams.Item i : params.list()) assertThat(i.source()).as(i.key()).isEqualTo(SystemParams.Source.ADMIN);
     assertThat(params.importFromEnv()).isEmpty();
     assertThat(audits("导入系统参数")).hasSize(4);
+  }
+
+  @Test
+  @DisplayName("crm-sysparam-fix#1 并发覆盖（回归 R4）：两个窗口读到同一版本 → 甲把开户上限 5 改成 3 成功；乙拿旧版本改 4 回 409 PARAM_STALE，值还是 3、只多一条审计（改前 5）；乙刷新后再改 4，审计改前是 3")
+  void 两个窗口同时改() throws Exception {
+    Staff sa = staff("sa", "参数超管甲");
+    Cookie c = login(sa, IP);
+    JsonNode l = body(getAs(BASE, IP, c).andExpect(status().isOk()));
+    long v = item(l, SystemParams.ACCOUNT_LIMIT).get("version").asLong();
+    assertThat(v).as("还没有这一行，版本号 0").isZero();
+    body(save(SystemParams.ACCOUNT_LIMIT, "3", "窗口一", v, null, c).andExpect(status().isOk()));
+    long n = auditCount();
+    JsonNode st = body(save(SystemParams.ACCOUNT_LIMIT, "4", "窗口二", v, null, c).andExpect(status().isConflict()));
+    assertThat(st.get("code").asString()).isEqualTo("PARAM_STALE");
+    assertThat(st.get("message").asString()).contains("已被别人改过").contains("刷新");
+    assertThat(row(SystemParams.ACCOUNT_LIMIT)).as("后保存的没有悄悄盖掉").isEqualTo("3");
+    assertThat(auditCount()).as("被拒不记审计").isEqualTo(n);
+    assertThat(params.accountLimit()).isEqualTo(3);
+    JsonNode l2 = body(getAs(BASE, IP, c).andExpect(status().isOk()));
+    long v2 = item(l2, SystemParams.ACCOUNT_LIMIT).get("version").asLong();
+    assertThat(v2).isEqualTo(1);
+    JsonNode ok = body(save(SystemParams.ACCOUNT_LIMIT, "4", "窗口二刷新后", v2, null, c).andExpect(status().isOk()));
+    assertThat(ok.get("version").asLong()).isEqualTo(2);
+    assertThat(params.accountLimit()).isEqualTo(4);
+    List<Map<String, Object>> rows = audits("改系统参数");
+    assertThat(rows).hasSize(2);
+    assertThat(String.valueOf(rows.get(0).get("before_json"))).contains("\"5\"");
+    assertThat(String.valueOf(rows.get(0).get("after_json"))).contains("\"3\"");
+    assertThat(String.valueOf(rows.get(1).get("before_json"))).as("改前是保存那一刻的真实值").contains("\"3\"").doesNotContain("\"5\"");
+    assertThat(String.valueOf(rows.get(1).get("after_json"))).contains("\"4\"");
+    // 拿着更旧的版本号也不行；不带版本号 400；被拒都不改值、不记审计
+    long n2 = auditCount();
+    String r2 = row(SystemParams.ACCOUNT_LIMIT);
+    save(SystemParams.ACCOUNT_LIMIT, "6", "旧版本", v2, null, c).andExpect(status().isConflict());
+    assertThat(auditCount()).isEqualTo(n2);
+    assertThat(row(SystemParams.ACCOUNT_LIMIT)).isEqualTo(r2);
+    JsonNode nv = body(save(SystemParams.ACCOUNT_LIMIT, "6", "不带版本号", null, null, c).andExpect(status().isBadRequest()));
+    assertThat(auditCount()).isEqualTo(n2);
+    assertThat(row(SystemParams.ACCOUNT_LIMIT)).isEqualTo(r2);
+    assertThat(nv.get("code").asString()).isEqualTo("VERSION_REQUIRED");
+    assertThat(params.accountLimit()).isEqualTo(4);
+  }
+
+  @Test
+  @DisplayName("crm-sysparam-fix#1 真并发：两个人拿同一个版本号同时保存（还没有行时走插入、已有行时走带条件的更新），每轮正好一个成功、一个 409，审计只有一条、改前是保存那一刻的值")
+  void 真并发() throws Exception {
+    Staff sa = staff("sa", "参数超管乙并发");
+    for (long base : new long[] {0, 1}) {
+      if (base == 1) assertThat(version(SystemParams.ACCOUNT_LIMIT)).isEqualTo(1);
+      String before = String.valueOf(params.accountLimit());
+      long n = auditCount();
+      java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+      java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      List<java.util.concurrent.Future<String>> fs = new ArrayList<>();
+      for (String val : new String[] {"3", "4"}) {
+        fs.add(pool.submit(() -> {
+          go.await();
+          try {
+            params.update(SystemParams.ACCOUNT_LIMIT, val, "并发 " + val, base, false, sa.id(), sa.name(), IP, null);
+            return "OK " + val;
+          } catch (app.crm.common.error.BizException e) {
+            return e.code();
+          }
+        }));
+      }
+      go.countDown();
+      List<String> got = new ArrayList<>();
+      for (var f : fs) got.add(f.get(30, java.util.concurrent.TimeUnit.SECONDS));
+      pool.shutdown();
+      assertThat(got).as("版本 " + base + "：" + got).filteredOn(x -> x.startsWith("OK ")).hasSize(1);
+      assertThat(got).filteredOn("PARAM_STALE"::equals).hasSize(1);
+      String winner = got.stream().filter(x -> x.startsWith("OK ")).findFirst().orElseThrow().substring(3);
+      assertThat(row(SystemParams.ACCOUNT_LIMIT)).isEqualTo(winner);
+      assertThat(version(SystemParams.ACCOUNT_LIMIT)).isEqualTo(base + 1);
+      assertThat(auditCount()).isEqualTo(n + 1);
+      List<Map<String, Object>> rows = audits("改系统参数");
+      assertThat(String.valueOf(rows.get(rows.size() - 1).get("before_json"))).contains("\"" + before + "\"");
+    }
+  }
+
+  @Test
+  @DisplayName("crm-sysparam-fix#1 不接受的国家回到空（回归 R4）：没带二次确认 400（EMPTY_NEEDS_CONFIRM）、不改不记；确认后存成空 = 不排除任何国家，注册 / 门户 /config 立即不拦，记高危审计、发安全提醒；之后还能再填回去")
+  void 国家清单设成空() throws Exception {
+    Staff sa = staff("sa", "参数超管清空");
+    Cookie c = login(sa, IP);
+    JsonNode l = body(getAs(BASE, IP, c).andExpect(status().isOk()));
+    assertThat(l.get("limits").get("allowEmptyCountries").asBoolean()).as("测试环境（非生产）允许设成空").isTrue();
+    body(save(SystemParams.EXCLUDED_COUNTRIES, "us, fj", "先在后台写过值", c).andExpect(status().isOk()));
+    assertThat(excluded.codes()).containsExactlyInAnyOrder("US", "FJ");
+    long n = auditCount();
+    for (Boolean confirm : new Boolean[] {null, false}) {
+      JsonNode b = body(save(SystemParams.EXCLUDED_COUNTRIES, " ", "清空", version(SystemParams.EXCLUDED_COUNTRIES), confirm, c).andExpect(status().isBadRequest()));
+      assertThat(b.get("code").asString()).isEqualTo("PARAM_INVALID");
+      assertThat(b.get("reason").asString()).isEqualTo(SystemParams.EMPTY_NEEDS_CONFIRM);
+      assertThat(row(SystemParams.EXCLUDED_COUNTRIES)).isEqualTo("FJ,US");
+      assertThat(auditCount()).isEqualTo(n);
+    }
+    long from = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM mail_outbox", Long.class);
+    JsonNode e = body(save(SystemParams.EXCLUDED_COUNTRIES, "", "不排除任何国家", version(SystemParams.EXCLUDED_COUNTRIES), true, c).andExpect(status().isOk()));
+    assertThat(e.get("value").asString()).isEmpty();
+    assertThat(e.get("codes").size()).isZero();
+    assertThat(e.get("source").asString()).as("后台明确设成空，不退回 .env").isEqualTo("ADMIN");
+    assertThat(row(SystemParams.EXCLUDED_COUNTRIES)).isEmpty();
+    assertThat(excluded.codes()).isEmpty();
+    assertThat(excluded.contains("US")).isFalse();
+    JsonNode cfg = body(getAs("/api/portal/auth/config", IP).andExpect(status().isOk()));
+    assertThat(cfg.get("excludedCountries").size()).isZero();
+    List<Map<String, Object>> rows = audits("改系统参数");
+    Map<String, Object> last = rows.get(rows.size() - 1);
+    assertThat(last.get("high_risk")).isEqualTo(true);
+    assertThat(String.valueOf(last.get("before_json"))).contains("FJ,US");
+    assertThat(String.valueOf(last.get("after_json"))).contains("不排除任何国家");
+    String body = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'PARAM_CHANGED' AND id > ? ORDER BY id LIMIT 1", String.class, from);
+    assertThat(body).contains("FJ,US").contains("不排除任何国家");
+    body(save(SystemParams.EXCLUDED_COUNTRIES, "KP", "再填回去", c).andExpect(status().isOk()));
+    assertThat(excluded.codes()).containsExactly("KP");
   }
 }

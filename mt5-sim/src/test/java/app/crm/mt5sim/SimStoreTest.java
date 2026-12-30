@@ -50,7 +50,9 @@ class SimStoreTest {
     smtp.restore(new SmtpMock.State(7, List.of(new SmtpMock.Mail(7, "crm@x.test", List.of("a@x.test"), "验证码", "123456", "raw", Instant.parse("2026-12-29T08:46:00Z")))));
     topup.restore(new TopUpSim.State(42, Map.of("C1", Map.of("tron", "Taddr")), List.of(),
         List.of(new TopUpSim.Deposit(41, "C1", "tron", "Taddr", "tx1", new BigDecimal("1000.00"), Instant.parse("2026-12-29T08:00:00Z"))),
-        List.of(new TopUpSim.Delivery("evt_1", "deposit", 200, "{}")), Map.of()));
+        List.of(new TopUpSim.Delivery("evt_1", "deposit", 200, "{}")), Map.of(),
+        // crm-topup-sim-faults#1：可重放的到账回调原文、暂停服务也落盘
+        Map.of("evt_1", Map.of("customer_id", "C1", "amount", "1000.00")), true));
     Map<String, Object> account = sim.account(login);
     List<Map<String, Object>> deals = sim.deals(login, 0, Long.MAX_VALUE / 2);
     store.stop(); // 关机时写一次
@@ -76,6 +78,28 @@ class SimStoreTest {
     assertThat(smtp2.list("a@x.test")).extracting(SmtpMock.Mail::receivedAt).as("收到时刻（#219 后台模拟邮箱页显示）也落盘").containsExactly(Instant.parse("2026-12-29T08:46:00Z"));
     assertThat(topup2.state().get("customers")).isEqualTo(1);
     assertThat(topup2.state().get("deposits").toString()).contains("C1");
+    assertThat(topup2.paused()).as("暂停服务重启后还在，要显式退出").isTrue();
+    assertThat(topup2.snapshot().events()).containsOnlyKeys("evt_1");
+  }
+
+  @Test
+  void 旧的落盘文件没有TopUP重放记录和暂停_照样恢复成没暂停() throws Exception {
+    // crm-topup-sim-faults#1 之前写的 state.json 里 topup 没有 events、paused 两项：写一份新格式的再把这两项删掉，当成旧文件读
+    TopUpSim topup = newTopUp();
+    topup.restore(new TopUpSim.State(7, Map.of("C1", Map.of()), List.of(), List.of(), List.of(), Map.of(), Map.of("evt_9", Map.of("amount", "1.00")), true));
+    SimStore store = new SimStore(dir, newSim(), null, topup);
+    store.start();
+    store.stop();
+    String text = Files.readString(dir.resolve(SimStore.FILE));
+    String old = text.replaceFirst(",\\s*\"events\"\\s*:\\s*\\{\"evt_9\"\\s*:\\s*\\{\"amount\"\\s*:\\s*\"1\\.00\"\\}\\}", "")
+        .replaceFirst(",\\s*\"paused\"\\s*:\\s*true", "");
+    assertThat(old).as("两项都删掉了").doesNotContain("evt_9").doesNotContain("\"paused\"");
+    Files.writeString(dir.resolve(SimStore.FILE), old);
+    TopUpSim topup2 = newTopUp();
+    new SimStore(dir, newSim(), null, topup2).start();
+    assertThat(topup2.paused()).isFalse();
+    assertThat(topup2.snapshot().events()).isEmpty();
+    assertThat(topup2.state().get("customers")).as("别的照常恢复").isEqualTo(1);
   }
 
   @Test
