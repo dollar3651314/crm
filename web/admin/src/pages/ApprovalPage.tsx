@@ -297,13 +297,14 @@ export function ApprovalListPage() {
   };
   const setTab = (k: 'mine' | 'all') => setParams(k === 'all' ? { tab: 'all' } : {});
   const go = (r: ApprovalRow) => navigate(`/approvals/${r.id}`);
-  // 统计：我的待办里没有已挂起、已结束的单（只列待领取 + 我领取的），这两张卡总是 0，不显示（产品审查 🟢5）
+  // 统计：两个标签都是原型的 5 张卡（crm-proto-gap-2 H8，Amos 2026-12-30 按建议补齐）。我的待办只列待领取 + 我领取的，
+  // 已挂起、已结束两张在这里通常是 0（以前按产品审查 🟢5 不显示，原型两处都有 5 张）；每张都按下面列出的行数
   const kpis = [
     { k: t('apr.st.PENDING'), v: n((r) => r.status === 'PENDING'), id: 'pending' },
-    ...(tab === 'all' ? [{ k: t('apr.st.SUSPENDED'), v: n((r) => r.status === 'SUSPENDED'), id: 'suspended' }] : []),
+    { k: t('apr.st.SUSPENDED'), v: n((r) => r.status === 'SUSPENDED'), id: 'suspended' },
     { k: t('apr.st.CLAIMED'), v: n((r) => r.status === 'CLAIMED'), id: 'claimed' },
     { k: t('apr.kpiOverdue'), v: n((r) => r.due?.state === 'RED'), d: t('apr.kpiOverdueD'), id: 'overdue' },
-    ...(tab === 'all' ? [{ k: t('apr.kpiFinished'), v: n((r) => FINISHED.includes(r.status)), id: 'finished' }] : []),
+    { k: t('apr.kpiFinished'), v: n((r) => FINISHED.includes(r.status)), id: 'finished' },
   ];
   const filterN = [fType, fSrc, fSt].filter(Boolean).length + (q.trim() ? 1 : 0);
   const clearFilters = () => {

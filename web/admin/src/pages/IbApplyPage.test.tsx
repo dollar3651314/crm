@@ -288,3 +288,37 @@ describe('B6-9d L8 IB 申请时间段', () => {
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
 }, 25_000);
+
+test('crm-proto-gap-2 H11 IB 申请列表：统计卡 申请 / 待审 / 已通过 / 已驳回 / 已撤回照后端按当前筛选算的全部（不是本页行数）；按状态筛后跟着变；后端没给统计（旧版本）不显示卡片', async () => {
+  const item = { no: 'SP-2', status: 'PENDING', approvalStatus: 'PENDING', approvalId: 78, claimedByName: null, source: 'INVITE', customerNo: 'C-8', customerName: 'Dewi',
+    initiator: null, parentNo: 'C-3', parentName: 'C', inviterNo: 'C-3', createdAt: '2026-12-09 10:00:00' };
+  const L = '/api/admin/ib/applications?size=20&span=30d';
+  loggedIn({
+    [L]: () => json({ items: [item], total: 31, size: 20, next: 'n', stats: { from: '2026-11-10', to: '2026-12-09', total: 31, pending: 4, approved: 18, rejected: 6, withdrawn: 3 } }),
+    [`${L}&status=REJECTED`]: () => json({ items: [], total: 6, size: 20, next: null, stats: { total: 6, pending: 0, approved: 0, rejected: 6, withdrawn: 0 } }),
+    '/api/admin/approvals/badge': () => json({ count: 0 }),
+  }, OPS);
+  renderAt('/ibapps');
+  expect(await screen.findByTestId('kpi-ia-total', {}, LONG)).toHaveTextContent('申请31');
+  expect(screen.getByTestId('kpi-ia-pending')).toHaveTextContent('待审4');
+  expect(screen.getByTestId('kpi-ia-approved')).toHaveTextContent('已通过18');
+  expect(screen.getByTestId('kpi-ia-rejected')).toHaveTextContent('已驳回6');
+  expect(screen.getByTestId('kpi-ia-withdrawn')).toHaveTextContent('已撤回3');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '状态' }));
+  await user.click(await screen.findByTitle('已驳回', {}, LONG));
+  await waitFor(() => expect(screen.getByTestId('kpi-ia-total')).toHaveTextContent('申请6'), LONG);
+  expect(screen.getByTestId('kpi-ia-pending')).toHaveTextContent('待审0');
+});
+
+test('crm-proto-gap-2 H11：后端没给统计数（只有时间范围）不显示统计卡', async () => {
+  const item = { no: 'SP-2', status: 'PENDING', approvalStatus: 'PENDING', approvalId: 78, claimedByName: null, source: 'INVITE', customerNo: 'C-8', customerName: 'Dewi',
+    initiator: null, parentNo: 'C-3', parentName: 'C', inviterNo: 'C-3', createdAt: '2026-12-09 10:00:00' };
+  loggedIn({
+    '/api/admin/ib/applications?size=20&span=30d': () => json({ items: [item], total: 1, size: 20, next: null, stats: { from: '2026-11-10', to: '2026-12-09' } }),
+    '/api/admin/approvals/badge': () => json({ count: 0 }),
+  }, OPS);
+  renderAt('/ibapps');
+  expect(await screen.findByRole('link', { name: 'SP-2' }, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('kpi-ia-total')).toBeNull();
+});

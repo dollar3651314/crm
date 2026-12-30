@@ -364,3 +364,37 @@ describe.each([
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
 });
+
+describe('crm-proto-gap-2 H10 佣金与日结', () => {
+  it('统计卡：成交笔数、手数合计、佣金合计、未配返佣都照后端给的当前筛选合计（不是本页行数）；"未配返佣"标签发 unconfigured=true，只列未配返佣，标题换成"未配返佣的成交"', async () => {
+    const user = setupUser();
+    const items = [row(3, 3, '6.00'), row(2, 2, '3.00')];
+    const nr = [row(1, 1, '0.00', { reason: 'UNCONFIGURED', deal: 5002 })];
+    const f = loggedIn({
+      '/api/admin/commission/items?size=20&span=30d': () => json({ items, total: 40, size: 20, next: 'x', stats: { items: 40, deals: 25, amount: '312.00', lots: '37.50', unconfigured: 4 } }),
+      '/api/admin/commission/items?size=20&span=30d&unconfigured=true': () => json({ items: nr, total: 4, size: 20, next: null, stats: { items: 4, deals: 4, amount: '0.00', lots: '6.25', unconfigured: 4 } }),
+    }, ME);
+    renderAt('/commission');
+    const stats = await screen.findByTestId('comm-stats', {}, LONG);
+    await waitFor(() => expect(stats).toHaveTextContent('成交笔数：25'), LONG);
+    expect(screen.getByTestId('comm-stat-lots')).toHaveTextContent('手数合计：37.50');
+    expect(stats).toHaveTextContent('佣金合计 USD：312.00');
+    expect(screen.getByTestId('comm-stat-norule')).toHaveTextContent('未配返佣：4');
+    await user.click(screen.getByText('未配返佣', { selector: '.ant-segmented-item-label' }));
+    expect(await screen.findByRole('heading', { name: '未配返佣的成交' }, LONG)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('comm-stat-lots')).toHaveTextContent('手数合计：6.25'), LONG);
+    expect(screen.getByTestId('comm-stats')).toHaveTextContent('成交笔数：4');
+    expect(f.mock.calls.map(([u]) => String(u))).toContain('/api/admin/commission/items?size=20&span=30d&unconfigured=true');
+  });
+
+  it('打开 /commission?tab=norule 直接是未配返佣标签；后端没回 lots / unconfigured（旧版本）显示 0', async () => {
+    loggedIn({
+      '/api/admin/commission/items?size=20&span=30d&unconfigured=true': () => json({ items: [], total: 0, size: 20, next: null, stats: { items: 0, deals: 0, amount: '0.00' } }),
+    }, ME);
+    renderAt('/commission?tab=norule');
+    expect(await screen.findByRole('heading', { name: '未配返佣的成交' }, LONG)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('comm-stat-lots')).toHaveTextContent('手数合计：0.00'), LONG);
+    expect(screen.getByTestId('comm-stat-norule')).toHaveTextContent('未配返佣：0');
+    expect(await screen.findByText('没有未配返佣的成交', {}, LONG)).toBeInTheDocument();
+  });
+});

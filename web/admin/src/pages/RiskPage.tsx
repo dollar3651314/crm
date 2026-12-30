@@ -7,6 +7,7 @@ import { can, useMe } from '../auth/me';
 import { at } from './CustomerPage';
 import { ReasonModal } from './StaffPage';
 import { PageHead } from '../components/PageHead';
+import { Kpis } from '../components/ListBits';
 
 /**
  * 后台「风控 › 客户限制」（B4-2）。本批只做限制出金：
@@ -34,7 +35,8 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
-  stats?: { from?: string | null; to?: string; olderActive?: number };
+  /** crm-proto-gap-2 H13：生效中、限制出金、冻结佣金（都是生效中的条数，按当前筛选的全部）；openAccountBan 后端也回，卡片等"禁开新账号"做完再加 */
+  stats?: { from?: string | null; to?: string; olderActive?: number; active?: number; withdrawal?: number; commissionFreeze?: number; openAccountBan?: number };
 }
 
 const URL = '/api/admin/risk/restrictions';
@@ -55,6 +57,7 @@ export function RiskPage() {
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   // 生效中的限制早于所选时间段的条数（同 MT5 待处理提醒，#135 审查 🔴1 方案 A）：上方"另有 N 条"、一键看全部
   const [older, setOlder] = useState(0);
+  const [kpi, setKpi] = useState<Page['stats'] | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [customerNo, setCustomerNo] = useState('');
   const [releaseRow, setReleaseRow] = useState<Row | null>(null);
@@ -90,11 +93,12 @@ export function RiskPage() {
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
       setOlder(p.stats?.olderActive ?? 0);
+      setKpi(p.stats ?? null);
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
       // 第一页出错不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
-      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0); }
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0); setKpi(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
@@ -163,6 +167,13 @@ export function RiskPage() {
         {canWrite && <Button type="primary" danger onClick={() => setAddOpen(true)}>{t('risk.add')}</Button>}
       </Space>
       {range && <RangeHint {...range} />}
+      {kpi && kpi.active !== undefined && (
+        <Kpis items={[
+          { id: 'risk-active', k: t('risk.kpiActive'), v: kpi.active ?? 0 },
+          { id: 'risk-withdrawal', k: t('risk.kpiWithdrawal'), v: kpi.withdrawal ?? 0 },
+          { id: 'risk-freeze', k: t('risk.kpiFreeze'), v: kpi.commissionFreeze ?? 0 },
+        ]} />
+      )}
       {rangeTooLong(span) && <RangeTooLong />}
       {status === 'ACTIVE' && span.span !== 'all' && !rangeTooLong(span) && older > 0 && (
         <Alert type="warning" showIcon data-testid="older-active" style={{ marginBottom: 12 }} message={t('risk.older', { n: older })}

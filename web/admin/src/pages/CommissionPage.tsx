@@ -11,22 +11,23 @@ import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitS
 import { PageHead, SubNav } from '../components/PageHead';
 
 /**
- * 后台「佣金与日结」：四个标签——佣金明细（第 5 批 B5-2）、跳过（B5-5 跳过·数据不完整的成交，{@link SkippedTab}）、日结单（B5-3，{@link SettlementsTab}），
- * 都要 FY-05；提佣单（B5-4，{@link CommissionWithdrawalsTab}，SP-07）；地址带 ?tab=skipped / ?tab=settlements / ?tab=withdrawals 打开对应标签。
+ * 后台「佣金与日结」：五个标签——佣金明细（第 5 批 B5-2）、未配返佣（crm-proto-gap-2 H10，原型 commission › 未配返佣：只列成交时用户组 / 产品还没配返佣、记 0 的明细）、
+ * 跳过（B5-5 跳过·数据不完整的成交，{@link SkippedTab}；和"未配返佣"不是一回事，原型没有这一页，保留）、日结单（B5-3，{@link SettlementsTab}），
+ * 都要 FY-05；提佣单（B5-4，{@link CommissionWithdrawalsTab}，SP-07）；地址带 ?tab=norule / ?tab=skipped / ?tab=settlements / ?tab=withdrawals 打开对应标签。
  */
 export function CommissionPage() {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const p = params.get('tab');
-  const tab = p === 'settlements' || p === 'skipped' || p === 'withdrawals' ? p : 'items';
+  const tab = p === 'settlements' || p === 'skipped' || p === 'withdrawals' || p === 'norule' ? p : 'items';
   return (
     <>
       <SubNav>
         <Segmented value={tab} onChange={(v) => setParams(v === 'items' ? {} : { tab: String(v) })}
-          options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('skip.tab'), value: 'skipped' }, { label: t('settle.tab'), value: 'settlements' },
-            { label: t('cwd.tab'), value: 'withdrawals' }]} />
+          options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('comm.tabNoRule'), value: 'norule' }, { label: t('skip.tab'), value: 'skipped' },
+            { label: t('settle.tab'), value: 'settlements' }, { label: t('cwd.tab'), value: 'withdrawals' }]} />
       </SubNav>
-      {tab === 'items' ? <ItemsTab /> : tab === 'skipped' ? <SkippedTab /> : tab === 'settlements' ? <SettlementsTab /> : <CommissionWithdrawalsTab />}
+      {tab === 'items' ? <ItemsTab key="items" /> : tab === 'norule' ? <ItemsTab key="norule" noRule /> : tab === 'skipped' ? <SkippedTab /> : tab === 'settlements' ? <SettlementsTab /> : <CommissionWithdrawalsTab />}
     </>
   );
 }
@@ -62,7 +63,8 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
-  stats: { items: number; deals: number; amount: string; from?: string | null; to?: string };
+  /** lots：手数合计（一笔成交只算一次）；unconfigured：未配返佣的成交笔数（crm-proto-gap-2 H10） */
+  stats: { items: number; deals: number; amount: string; lots?: string; unconfigured?: number; from?: string | null; to?: string };
 }
 
 interface Filter {
@@ -82,7 +84,8 @@ export function money(v: string | null | undefined): string {
   return `${neg ? '-' : ''}${grouped}.${(frac + '00').slice(0, 2)}`;
 }
 
-function ItemsTab() {
+/** noRule：「未配返佣」标签（H10）——同一张列表只列未配返佣的明细（后端 unconfigured=true） */
+function ItemsTab({ noRule = false }: { noRule?: boolean }) {
   const { t } = useTranslation();
   const me = useMe();
   const [draft, setDraft] = useState<Filter>(EMPTY);
@@ -94,7 +97,7 @@ function ItemsTab() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   // 第 6 批 B6-9c LB-2（AC-35-06 L5）：按成交时间，默认近 30 天、前端显式发（后端不带时间参数不筛）；记 sessionStorage（LB-6）；原来的"从 / 到"两个输入框换成时间下拉
-  const [span, setSpan] = useSpanState('commission.items');
+  const [span, setSpan] = useSpanState(noRule ? 'commission.norule' : 'commission.items');
   const tooLong = rangeTooLong(span);
   const canView = can(me, 'FY-05');
 
@@ -120,6 +123,7 @@ function ItemsTab() {
       if (filter.login.trim()) qs.set('login', filter.login.trim());
       if (filter.deal.trim()) qs.set('deal', filter.deal.trim());
       if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
+      if (noRule) qs.set('unconfigured', 'true');
       const p = await api<Page>(`/api/admin/commission/items?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setTotal(p.total);
@@ -134,7 +138,7 @@ function ItemsTab() {
     }
     // span 是对象，按里面的值比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canView, filter, t, span.span, span.from, span.to, tooLong]);
+  }, [canView, filter, t, span.span, span.from, span.to, tooLong, noRule]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -176,8 +180,8 @@ function ItemsTab() {
 
   return (
     <>
-      <PageHead><h1>{t('comm.title')}</h1></PageHead>
-      <p className="muted">{t('comm.sub')}</p>
+      <PageHead><h1>{noRule ? t('comm.noRuleTitle') : t('comm.title')}</h1></PageHead>
+      <p className="muted">{noRule ? t('comm.noRuleSub') : t('comm.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
@@ -192,10 +196,12 @@ function ItemsTab() {
       <Space style={{ marginBottom: 12 }} wrap size={24} data-testid="comm-stats">
         <span>{t('comm.statItems')}：<b>{stats ? stats.items.toLocaleString('en-US') : '—'}</b></span>
         <span>{t('comm.statDeals')}：<b>{stats ? stats.deals.toLocaleString('en-US') : '—'}</b></span>
+        <span data-testid="comm-stat-lots">{t('comm.statLots')}：<b>{stats ? money(stats.lots ?? '0.00') : '—'}</b></span>
         <span>{t('comm.statAmount')}：<b>{stats ? money(stats.amount) : '—'}</b></span>
+        <span data-testid="comm-stat-norule">{t('comm.statNoRule')}：<b>{stats ? (stats.unconfigured ?? 0).toLocaleString('en-US') : '—'}</b></span>
       </Space>
       <Table<Row> rowKey={(r) => `${r.deal}-${r.ibId}`} size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
-        scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={t('comm.empty')} desc="" onClear={clearFilters} timed /> }} />
+        scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={noRule ? t('comm.noRuleEmpty') : t('comm.empty')} desc="" onClear={clearFilters} timed /> }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('comm.more')}</Button>}

@@ -130,8 +130,21 @@ public class RiskRestrictionService implements Restrictions {
       where.append(range.sql("r.added_at_utc"));
       args.addAll(range.args());
     }
-    Long total = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where,
-        Long.class, args.toArray());
+    // crm-proto-gap-2 H13（原型 risk）：统计卡 生效中 / 限制出金 / 冻结佣金 / 禁开新账号，数的都是生效中的；和总数同一个筛选（数据范围、权限、时间段、状态）
+    List<Object> statArgs = new ArrayList<>();
+    statArgs.add(Restrictions.WITHDRAWAL);
+    statArgs.add(Restrictions.COMMISSION_FREEZE);
+    statArgs.add(Restrictions.OPEN_ACCOUNT_BAN);
+    statArgs.addAll(args);
+    Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS total, COALESCE(SUM(r.status='ACTIVE'), 0) AS active,"
+        + " COALESCE(SUM(r.status='ACTIVE' AND r.type=?), 0) AS withdrawal, COALESCE(SUM(r.status='ACTIVE' AND r.type=?), 0) AS freeze,"
+        + " COALESCE(SUM(r.status='ACTIVE' AND r.type=?), 0) AS open_ban FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where,
+        statArgs.toArray());
+    Long total = ((Number) agg.get("total")).longValue();
+    stats.put("active", ((Number) agg.get("active")).longValue());
+    stats.put("withdrawal", ((Number) agg.get("withdrawal")).longValue());
+    stats.put("commissionFreeze", ((Number) agg.get("freeze")).longValue());
+    stats.put("openAccountBan", ((Number) agg.get("open_ban")).longValue());
     List<Object> pageArgs = new ArrayList<>(args);
     String keyset = p.keyset(CURSOR, false, pageArgs);
     pageArgs.add(p.fetch());

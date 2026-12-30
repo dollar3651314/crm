@@ -362,10 +362,17 @@ public class MtSyncService implements MtSync {
           g.name(), g.currency(), now);
     }
     List<MtDirectory.Symbol> symbols = dir.symbols();
+    // crm-proto-gap-2 H16：记合约大小；镜像里原来没有的品种记 first_seen_at（镜像一个品种都没有时是第一次建档，不记，同"新增用户组"）；
+    // 说明 / 路径 / 小数位 / 合约大小变了记 changed_at。changed_at 写在 UPDATE 列表最前面：MySQL 按顺序赋值，这时比的还是改前的值。
+    // 这一轮没读到合约大小（网关没给）不算变化、也不把已有的抹掉；以前没有（升级后第一次补上）也不算变化
+    boolean firstBuild = jdbc.queryForObject("SELECT COUNT(*) FROM mt_symbol", Long.class) == 0;
     for (MtDirectory.Symbol s : symbols) {
-      jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES (?,?,?,?,?)"
-          + " ON DUPLICATE KEY UPDATE description=VALUES(description), path=VALUES(path), digits=VALUES(digits), synced_at=VALUES(synced_at), deleted_at=NULL",
-          s.symbol(), s.description(), s.path(), s.digits(), now);
+      jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, contract_size, first_seen_at, synced_at) VALUES (?,?,?,?,?,?,?)"
+          + " ON DUPLICATE KEY UPDATE changed_at=IF(description <=> VALUES(description) AND path <=> VALUES(path) AND digits <=> VALUES(digits)"
+          + " AND (VALUES(contract_size) IS NULL OR contract_size IS NULL OR contract_size = VALUES(contract_size)), changed_at, VALUES(synced_at)),"
+          + " description=VALUES(description), path=VALUES(path), digits=VALUES(digits), contract_size=COALESCE(VALUES(contract_size), contract_size),"
+          + " synced_at=VALUES(synced_at), deleted_at=NULL",
+          s.symbol(), s.description(), s.path(), s.digits(), s.contractSize(), firstBuild ? null : now, now);
     }
     // R-08-09、AC-08-53（第 5 批 B5-1）：这一轮 MT5 没给的品种标"已删除"（方案里配过它的格子显示"失效"、新建格子不能选）；再出现时上面清掉。
     // MT5 一个品种都没给（多半是取数出错）时不标，免得把全部品种标成已删除

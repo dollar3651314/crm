@@ -43,6 +43,10 @@ export interface CustomerRow {
   lastLoginAt?: string | null;
   lastFollowUp?: string | null;
   lastFollowUpAt?: string | null;
+  /** crm-proto-gap-2 H6：MT5 账号数（含被禁用的） */
+  mtAccounts?: number;
+  /** crm-proto-gap-2 H6：主钱包余额（不含佣金钱包） */
+  walletBalance?: string;
 }
 
 export interface FollowUp {
@@ -113,6 +117,10 @@ interface TagOption {
 
 interface Stats {
   verified?: number;
+  /** crm-proto-gap-2 H6：注册在服务器今天的人数、有到账入金的人数、主钱包余额合计（都按当前筛选、数据范围） */
+  todayNew?: number;
+  funded?: number;
+  walletSum?: string;
   /** B6-9：这次按时间段查的服务器日起止（前端总带时间参数，后端就回） */
   from?: string | null;
   to?: string;
@@ -248,9 +256,16 @@ interface Filters extends ListState {
   salesId?: string;
   /** AC-35-05：按认证筛（true 已认证 / false 未认证） */
   verified?: string;
+  /** crm-proto-gap-2 H6：注册来源、国家（两位代码）、上级 IB（客户号） */
+  source?: string;
+  country?: string;
+  parentIb?: string;
 }
 const DEFAULTS: Filters = { q: '', sort: 'desc', size: 10 };
-const CLEARED: Partial<Filters> = { q: '', status: undefined, tagId: undefined, salesId: undefined, verified: undefined, span: undefined, from: undefined, to: undefined };
+const CLEARED: Partial<Filters> = {
+  q: '', status: undefined, tagId: undefined, salesId: undefined, verified: undefined, source: undefined, country: undefined, parentIb: undefined, span: undefined, from: undefined, to: undefined,
+};
+const SOURCES = ['PROMO_LINK', 'PROMO_CODE', 'NATURAL', 'IB_INVITE'];
 
 /** 打标签（KH-11）的批量动作：一位一位 POST，失败的写原因（禁用的客户也能打，AC-35-07） */
 function useTagBatch(me: Me | null, tags: TagOption[], t: TFunction): BatchAction<CustomerRow> | null {
@@ -315,8 +330,12 @@ function CustomerList({ me }: { me: Me | null }) {
       const v = sp[k];
       if (v) ps.set(k, v);
     }
-    for (const k of ['status', 'tagId', 'salesId', 'verified'] as const) {
+    for (const k of ['status', 'tagId', 'salesId', 'verified', 'source'] as const) {
       const v = f[k];
+      if (v) ps.set(k, v);
+    }
+    for (const k of ['country', 'parentIb'] as const) {
+      const v = f[k]?.trim();
       if (v) ps.set(k, v);
     }
     if (f.q.trim()) ps.set('q', f.q.trim());
@@ -329,6 +348,9 @@ function CustomerList({ me }: { me: Me | null }) {
     { kind: 'select', key: 'status', label: t('cust.col.status'), testId: 'f-status', options: ['REGISTERED', 'ACTIVE', 'DISABLED'].map((v) => ({ value: v, label: t(`cust.st.${v}`) })) },
     { kind: 'select', key: 'verified', label: t('cust.col.kyc'), testId: 'f-verified', options: [{ value: 'true', label: t('cust.kycOk') }, { value: 'false', label: t('cust.kycNo') }] },
     { kind: 'select', key: 'tagId', label: t('cust.tag'), testId: 'f-tag', options: tags.map((x) => ({ value: String(x.id), label: x.name })) },
+    { kind: 'select', key: 'source', label: t('cust.col.source'), testId: 'f-source', options: SOURCES.map((v) => ({ value: v, label: sourceText(t, v) })) },
+    { kind: 'text', key: 'country', label: t('cust.fCountry'), testId: 'f-country', className: 'f-q' },
+    { kind: 'text', key: 'parentIb', label: t('cust.fParentIb'), testId: 'f-parent-ib', className: 'f-q' },
     ...(all
       ? [{ kind: 'select', key: 'salesId', label: t('cust.col.sales'), testId: 'f-sales', showSearch: true, options: sales.map((s) => ({ value: String(s.id), label: s.name })) } as FilterDef<Filters>]
       : []),
@@ -354,6 +376,9 @@ function CustomerList({ me }: { me: Me | null }) {
         kpis={(s) => [
           { k: t('cust.kpiTotal'), v: total ?? 0, id: 'total' },
           { k: t('cust.kpiVerified'), v: s.verified ?? 0, id: 'verified' },
+          { k: t('cust.kpiTodayNew'), v: s.todayNew ?? 0, id: 'today-new' },
+          { k: t('cust.kpiFunded'), v: s.funded ?? 0, id: 'funded' },
+          { k: t('cust.kpiWalletSum'), v: s.walletSum ?? '0.00', id: 'wallet-sum' },
         ]}
         empty={{ title: t('cust.empty'), desc: t('cust.emptyD') }}
         batch={batch.length ? batch : undefined}
@@ -389,10 +414,13 @@ function CustomerList({ me }: { me: Me | null }) {
           { title: t('cust.col.status'), dataIndex: 'status', className: 'dl-nowrap', render: (v: string) => <CustomerStatus v={v} /> },
           { title: t('cust.col.kyc'), key: 'kyc', className: 'dl-nowrap', render: (_: unknown, r) => <Kyc v={r.kycVerifiedAt} /> },
           { title: t('cust.col.parent'), key: 'parent', className: 'dl-nowrap', render: (_: unknown, r) => <ParentIb r={r} /> },
-          { title: t('cust.col.sales'), key: 'sales', render: (_: unknown, r) => <SalesCell r={r} /> },
+          // 销售不换行：H6 加了 MT5 账号数、钱包余额两列后，1440 宽下销售一列被挤成一字一行
+          { title: t('cust.col.sales'), key: 'sales', className: 'dl-nowrap', render: (_: unknown, r) => <SalesCell r={r} /> },
           { title: t('cust.tag'), dataIndex: 'tags', className: 'dl-nowrap', render: (v: string[]) => (v.length ? v.map((x) => <Tag key={x}>{x}</Tag>) : '—') },
           { title: t('cust.col.lastLogin'), dataIndex: 'lastLoginAt', className: 'dl-nowrap', render: (v: string | null) => at(v) },
           { title: t('cust.col.source'), dataIndex: 'refSource', className: 'dl-nowrap', render: (v: string | null) => sourceText(t, v) },
+          { title: t('cust.col.mtAccounts'), dataIndex: 'mtAccounts', className: 'num dl-nowrap', render: (v?: number) => <span data-testid="cust-mt-accounts">{v ?? 0}</span> },
+          { title: t('cust.col.wallet'), dataIndex: 'walletBalance', className: 'num dl-nowrap', render: (v?: string) => <span data-testid="cust-wallet">{v ?? '0.00'}</span> },
         ]}
       />
     </>
