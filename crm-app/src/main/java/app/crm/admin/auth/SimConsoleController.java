@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -60,6 +61,9 @@ class SimConsoleController {
       "answer.closed.lots", "answer.closed.priceOpen", "answer.closed.priceClose", "answer.closed.profit", "answer.open.position", "answer.open.deal",
       "answer.open.lots", "answer.open.price", "answer.balance"};
   static final String[] RAW_DEAL = {"retcode", "message", "answer.Deal", "answer.Login", "answer.Symbol", "answer.Volume", "answer.Profit"};
+  /** 查看某笔成交（只读）给前端的字段：成交号、类型（买卖 / 开平）、登录号、品种、手数（Volume / 10000）、盈亏、时间 */
+  static final String[] RAW_DEAL_VIEW = {"retcode", "message", "answer.Deal", "answer.Action", "answer.Entry", "answer.Login", "answer.Symbol", "answer.Volume",
+      "answer.Profit", "answer.Time"};
   /** 回调响应体（crm-app 回给模拟器的）在 raw 里最多留这么多字 */
   static final int RAW_RESPONSE_MAX = 300;
 
@@ -332,6 +336,35 @@ class SimConsoleController {
           "crm 下一轮 MT5 同步收到修改；这笔已经算过佣金的，按验收 R7 的 Z3 看 crm 怎么处理（后台\"佣金与日结\"、对账差异）。"), 200, pick(r.body(), RAW_DEAL));
     }
     return done(ctx, "改成交手数", params, o);
+  }
+
+  /**
+   * 查看某笔成交（只读，crm-sim-console#2）：GET /sim/deals/{deal}，给测试经理核对造的成交、改过的手数。成交号校验、只给超管、生产不存在同"改成交手数"；
+   * GET 不记操作审计（同状态）；raw 只给 {@link #RAW_DEAL_VIEW}
+   */
+  @LoginOnly
+  @GetMapping(BASE + "/deals/{deal}")
+  Map<String, Object> deal(@PathVariable String deal, HttpServletRequest req) {
+    gate(req, "GET " + BASE + "/deals/{deal}");
+    if (deal == null || !DEAL.matcher(deal).matches()) throw bad(MSG_DEAL);
+    SimConsoleClient.Reply r = client.call("GET", "/sim/deals/" + deal, null);
+    String retcode = r.body() == null ? "" : r.body().path("retcode").asString("");
+    Outcome o;
+    if (!r.reached()) o = Outcome.refused(SIM_DOWN);
+    else if (r.status() != 200 || !retcode.startsWith("0 ")) {
+      o = new Outcome(false, List.of("✗ 查不到（模拟器回 " + r.status() + " " + retcode + "）：" + r.body().path("message").asString("")), r.status(), pick(r.body(), RAW_ERROR));
+    } else {
+      JsonNode a = r.body().path("answer");
+      int action = a.path("Action").asInt(-1);
+      int entry = a.path("Entry").asInt(-1);
+      String side = action == 0 ? "买" : action == 1 ? "卖" : action == 2 ? "入金 / 出金（余额操作）" : "类型 " + action;
+      String in = entry == 0 ? "开仓" : entry == 1 ? "平仓" : entry == 2 ? "反手" : entry == 3 ? "对冲平仓" : "方向 " + entry;
+      String when = a.path("Time").isNumber() ? java.time.Instant.ofEpochSecond(a.path("Time").asLong()).toString().replace("T", " ").replace("Z", "（UTC）") : "—";
+      o = new Outcome(true, List.of(String.format(Locale.ROOT, "成交 %s：MT5 登录号 %s，%s %s，%s %s 手，盈亏 %+.2f，时间 %s", a.path("Deal").asString(""),
+          a.path("Login").asString(""), a.path("Symbol").asString(""), side, in, BigDecimal.valueOf(a.path("Volume").asLong(0)).movePointLeft(4).stripTrailingZeros().toPlainString(),
+          a.path("Profit").asDouble(0), when)), 200, pick(r.body(), RAW_DEAL_VIEW));
+    }
+    return reply(o);
   }
 
   // ———————————————————————————— 公共 ————————————————————————————

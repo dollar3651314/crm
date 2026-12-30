@@ -96,6 +96,25 @@ test('参数不对（后端 400）：显示后端的提示原文；回调重放�
   expect(bodyOf(f, `${B}/deal-lots`)).toEqual([{ deal: '102', lots: '0.2' }]);
 });
 
+test('查看某笔成交（crm-sim-console#2）：按成交号 GET 只读查，显示结果一行和白名单原文；没填发 0 让后端按格式拒，显示后端的提示', async () => {
+  const f = loggedIn({
+    [B]: () => json(STATUS),
+    [`${B}/deals/103`]: () => json({ ok: true, text: '成交 103：MT5 登录号 8300001，XAUUSD 卖，平仓 0.25 手，盈亏 -12.50', simStatus: 200, raw: '{"answer":{"Deal":103}}' }),
+    [`${B}/deals/0`]: () => apiError(400, 'BAD_PARAM', '成交号只能是数字（模拟一笔交易的结果、后台"佣金与日结 › 佣金明细"里有）'),
+  }, SA);
+  renderAt('/sim-console');
+  const user = setupUser();
+  await screen.findByTestId('sim-con-status-text');
+  await user.click(screen.getByTestId('sim-con-view'));
+  expect(await screen.findByTestId('sim-con-view-error')).toHaveTextContent('成交号只能是数字');
+  await user.type(screen.getByTestId('sim-con-view-no'), ' 103 ');
+  await user.click(screen.getByTestId('sim-con-view'));
+  expect(await screen.findByTestId('sim-con-view-text')).toHaveTextContent('成交 103：MT5 登录号 8300001，XAUUSD 卖，平仓 0.25 手，盈亏 -12.50');
+  expect(screen.getByTestId('sim-con-view-raw')).toHaveTextContent('"Deal":103');
+  const urls = f.mock.calls.map(([u, init]) => `${(init as RequestInit | undefined)?.method ?? 'GET'} ${String(u)}`).filter((u) => u.includes('/deals/'));
+  expect(urls).toEqual([`GET ${B}/deals/0`, `GET ${B}/deals/103`]);
+});
+
 test('请求没回来时按钮不能再点：连点"模拟入金"只发一次（不会入两笔金）', async () => {
   let release: (r: Response) => void = () => {};
   const f = loggedIn({ [B]: () => json(STATUS), [`${B}/deposit`]: () => new Promise<Response>((r) => { release = r; }) }, SA);

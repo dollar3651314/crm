@@ -438,6 +438,55 @@ class SimConsoleTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("查看某笔成交（crm-sim-console#2）：GET 只读查模拟器 /sim/deals/{deal}，结果一行（类型、登录号、品种、手数、盈亏、时间），raw 白名单；成交号不对 400 同改手数、不发；"
+      + "查不到 / 模拟器没起照实显示；不记操作审计；非超管 403 记越权访问")
+  void 查看某笔成交() throws Exception {
+    Who sa = who("sa", "测试环境页超管查成交");
+    String leak = "LEAK_7c1d";
+    replies.put("/sim/deals/103", new Object[] {200, """
+        {"retcode":"0 Done","answer":{"Deal":103,"Login":8300001,"Order":9,"PositionID":12,"Action":1,"Entry":1,"Symbol":"XAUUSD","Volume":2500,"VolumeClosed":0,
+          "Price":2400.5,"Profit":-12.5,"Commission":0,"Storage":0,"Comment":"%s","Time":1798588800,"TimeMsc":1798588800000}}""".formatted(leak)});
+    JsonNode v = getOk(URL + "/deals/103", sa);
+    assertThat(v.path("ok").asBoolean()).isTrue();
+    assertThat(v.path("text").asString()).isEqualTo("成交 103：MT5 登录号 8300001，XAUUSD 卖，平仓 0.25 手，盈亏 -12.50，时间 2026-12-30 00:00:00（UTC）");
+    assertThat(JSON.readTree(v.path("raw").asString())).isEqualTo(JSON.readTree("""
+        {"retcode":"0 Done","answer":{"Deal":103,"Action":1,"Entry":1,"Login":8300001,"Symbol":"XAUUSD","Volume":2500,"Profit":-12.5,"Time":1798588800}}"""));
+    assertThat(requests).containsExactly("GET /sim/deals/103");
+    replies.put("/sim/deals/104", new Object[] {200, "{\"retcode\":\"0 Done\",\"answer\":{\"Deal\":104,\"Login\":8300001,\"Action\":0,\"Entry\":0,\"Symbol\":\"EURUSD\",\"Volume\":1000,\"Profit\":0,\"Time\":0}}"});
+    assertThat(getOk(URL + "/deals/104", sa).path("text").asString()).isEqualTo("成交 104：MT5 登录号 8300001，EURUSD 买，开仓 0.1 手，盈亏 +0.00，时间 1970-01-01 00:00:00（UTC）");
+
+    // 模拟器里没有：控制接口回 200 + 13 Not found
+    replies.put("/sim/deals/999", new Object[] {200, "{\"retcode\":\"13 Not found\",\"message\":\"deal 不存在\",\"x\":\"%s\"}".formatted(leak)});
+    JsonNode nf = getOk(URL + "/deals/999", sa);
+    assertThat(nf.path("ok").asBoolean()).isFalse();
+    assertThat(nf.path("text").asString()).isEqualTo("✗ 查不到（模拟器回 200 13 Not found）：deal 不存在");
+    assertThat(nf.path("raw").asString()).doesNotContain(leak);
+
+    // 成交号不对：400 同改手数，不发
+    requests.clear();
+    for (String bad : List.of("0", "abc", "1234567890123456789", "-5")) {
+      assertThat(body(getAs(URL + "/deals/" + bad, OFFICE_IP, sa.c()).andExpect(status().isBadRequest())).path("message").asString()).as(bad)
+          .isEqualTo(SimConsoleController.MSG_DEAL);
+    }
+    assertThat(requests).isEmpty();
+
+    // 模拟器没起
+    client.urlForTests("http://127.0.0.1:1");
+    JsonNode down = getOk(URL + "/deals/103", sa);
+    assertThat(down.path("ok").asBoolean()).isFalse();
+    assertThat(down.path("text").asString()).isEqualTo(SimConsoleController.SIM_DOWN);
+    assertThat(audits("模拟器操作", sa.id())).as("GET 不记操作审计").isZero();
+
+    // 非超管：403、记越权访问、不发
+    Who cs = who("cs", "客服查成交");
+    long star0 = audits("越权访问", cs.id());
+    getAs(URL + "/deals/103", OFFICE_IP, cs.c()).andExpect(status().isForbidden());
+    assertThat(audits("越权访问", cs.id())).isEqualTo(star0 + 1);
+    assertThat(audits("模拟器操作", cs.id())).isZero();
+    assertThat(requests).isEmpty();
+  }
+
+  @Test
   @DisplayName("两边说法一致：页面的参数提示、crm 这边拒的提示，原文都在 deploy/crm（topup-sim、demo-trade）或 mt5-sim 里")
   void 两边说法一致() throws Exception {
     String crm = Files.readString(Path.of("../deploy/crm")).replace("\\\"", "\"");
