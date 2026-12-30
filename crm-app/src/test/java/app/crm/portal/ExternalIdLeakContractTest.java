@@ -518,6 +518,10 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     java.time.LocalDateTime codeNow = java.time.LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC);
     jdbc.update("INSERT INTO customer_email_code (email_lc, purpose, code_hash, sent_at, expires_at, ip) VALUES (?,?,?,?,?,?)", ibEmail.toLowerCase(java.util.Locale.ROOT),
         "WITHDRAW", app.crm.common.crypto.DocCrypto.sha256(wdrCodeOk.getBytes(java.nio.charset.StandardCharsets.UTF_8)), codeNow, codeNow.plusMinutes(5), "127.0.0.1");
+    // crm-regression-fix-a#1 X11：上面 3 笔被业务规则拒的不再先用掉码，都走到了"每分钟最多提交 3 次"的计数（被拦下的也算一次），第 4 笔会 429；
+    // 这里清掉这位 IB 的计数（只清本人的键），让合法提交真的走到建单
+    var rateKeys = redis.keys("wdr:submit:" + ib + ":*");
+    if (rateKeys != null && !rateKeys.isEmpty()) redis.delete(rateKeys);
     call("POST /api/portal/withdrawals", ib, postJson("/api/portal/withdrawals",
         Map.of("chain", "TRC20", "address", wdrAddr, "amount", "10.00", "code", wdrCodeOk, "requestId", "leak-ok-withdraw"), sessionIb));
     assertThat(frozenOf(ib)).as("合法提交：冻结 10.00").isEqualByComparingTo(frozenBefore.add(new java.math.BigDecimal("10.00")));

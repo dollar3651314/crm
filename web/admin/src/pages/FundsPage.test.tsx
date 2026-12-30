@@ -75,7 +75,7 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskHints: ['首次出金', '新地址', '大额', '有欠款', '地址与历史不同'] }),
+    '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskFlags: ['FIRST_WITHDRAWAL', 'NEW_ADDRESS'] }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
@@ -84,7 +84,7 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   expect(screen.getByText('付款中')).toBeInTheDocument();
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
-  expect(await screen.findByTestId('withdraw-detail')).toHaveTextContent('新地址');
+  expect(await screen.findByTestId('withdraw-detail')).toHaveTextContent('NEW_ADDRESS');
 });
 
 

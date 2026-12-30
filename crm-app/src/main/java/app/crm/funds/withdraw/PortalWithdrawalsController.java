@@ -75,9 +75,11 @@ public class PortalWithdrawalsController {
     long customerId = PortalCustomerId.current();
     String code = body.code() == null ? "" : body.code().strip();
     if (code.isEmpty()) throw new BizException(400, "CODE_REQUIRED", "请填写验证码");
-    auth.verifyWithdrawCode(customerId, code, ClientIp.of(req));
+    // 先核码（错了照样记次数），再查金额、限制、地址；全部通过后在建单事务里用掉码（crm-regression-fix-a#1 X11 / X34：被拒的提交不用掉码）
+    long codeId = auth.checkWithdrawCode(customerId, code, ClientIp.of(req));
     BigDecimal amount = amount(body.amount());
-    WithdrawalPayoutOps.View with = service.submit(customerId, body.chain(), body.address(), amount, body.requestId());
+    WithdrawalPayoutOps.View with = service.submit(customerId, body.chain(), body.address(), amount, body.requestId(),
+        () -> auth.consumeWithdrawCode(codeId));
     return portalRow(service.repo().byId(with.id()));
   }
 

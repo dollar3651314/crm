@@ -173,19 +173,22 @@ test.each([
   expect(screen.getByText('还有 1 项要改')).toBeInTheDocument();
 });
 
-test('发码 429 → 按 retryAfter 取分钟；发码 503 和提交 503 是两句不同的话', async () => {
+test('发码 429 → 按 retryAfter 取分钟、按钮倒计时置灰；发码 503 和提交 503 是两句不同的话', async () => {
   let n = 0;
   backend({
     'POST /api/portal/auth/code': () =>
-      ++n === 1 ? { status: 429, body: { code: 'TOO_FREQUENT', retryAfter: 125 } } : { status: 503, body: { code: 'LIMITER_UNAVAILABLE' } },
+      ++n === 1 ? { status: 503, body: { code: 'LIMITER_UNAVAILABLE' } } : { status: 429, body: { code: 'TOO_FREQUENT', retryAfter: 125 } },
     'POST /api/portal/auth/register': { status: 503, body: { code: 'LIMITER_UNAVAILABLE' } },
   });
   renderAt('/register');
   await fill();
   await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
-  expect(await screen.findByTestId('form-error')).toHaveTextContent('操作太频繁，请 3 分钟后再试');
+  expect(await screen.findByTestId('form-error')).toHaveTextContent('系统繁忙，验证码没有发出，请稍后再试');
+  expect(screen.getByRole('button', { name: '发送验证码' })).toBeEnabled(); // 503 不进倒计时
   await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
-  await waitFor(() => expect(screen.getByTestId('form-error')).toHaveTextContent('系统繁忙，验证码没有发出，请稍后再试'));
+  await waitFor(() => expect(screen.getByTestId('form-error')).toHaveTextContent('操作太频繁，请 3 分钟后再试'));
+  // 冷却期按 retryAfter 倒计时、按钮置灰（crm-regression-fix-a#1）
+  expect(screen.getByRole('button', { name: /12[45] 秒后可重发/ })).toBeDisabled();
   await userEvent.type(screen.getByLabelText('验证码'), '123456');
   await userEvent.type(screen.getByLabelText('密码'), 'Passw0rd!x');
   await userEvent.click(screen.getByRole('button', { name: /^注\s?册$/ }));

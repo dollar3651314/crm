@@ -1,5 +1,6 @@
 package app.crm.funds.internal;
 
+import app.crm.common.money.Amounts;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.customer.api.Customers;
@@ -44,6 +45,7 @@ public class WalletOpsImpl implements WalletOps {
 
   private static void amount(BigDecimal x) {
     if (x == null || x.signum() <= 0 || x.scale() > 2) throw new BizException(400, AMOUNT_INVALID, "金额必须大于 0、最多两位小数");
+    Amounts.requireNotTooLarge(x);
   }
 
   private Row lock(long customerId, String kind) {
