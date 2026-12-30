@@ -129,3 +129,65 @@ for (const width of [1440, 390]) {
     await ctx.close();
   });
 }
+
+test('切换时不和用户抢滚动：点已选中的标签不动；切换后用户自己滚（脚本设滚动位置 = 拖滚动条 / 触控板惯性，没有滚轮事件）就停（crm-sticky-tabs#2 审查 🟡2）', async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 800 } });
+  const page = await ctx.newPage();
+  await admin(page, ['FY-05'], {
+    '/api/admin/commission/items': { items: range(N).map(commRow), total: N, size: 20, next: null, stats: { items: N, deals: N, amount: '49382.40', ...R } },
+  }, '/commission');
+  // 日结单晚 400 毫秒回来：用户在这段时间里自己滚
+  await page.route((u) => u.pathname === '/api/admin/commission/settlements', async (r) => {
+    await new Promise((x) => setTimeout(x, 400));
+    await r.fulfill({ json: { items: range(N).map(settleRow), total: N, size: 20, next: null, stats: { settlements: N, amount: '720.00', frozen: 0, ...R } } });
+  });
+  const nav = page.getByTestId('sub-nav');
+  await expect(page.getByText(/IB7Q2M9K4D1X/).first()).toBeVisible();
+  await toBottom(page, '不抢滚动');
+  const y0 = await page.evaluate(() => window.scrollY);
+  await nav.getByText('佣金明细', { exact: true }).click();
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.scrollY), '点已选中的"佣金明细"，页面被滚动了').toBe(y0);
+  await nav.getByText('日结单', { exact: true }).click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(page.getByText(/IB7Q2M9K0001/).first()).toBeAttached();
+  await page.waitForTimeout(1700);
+  expect(await page.evaluate(() => window.scrollY), '用户滚回顶上以后，又被拉回"二级菜单贴顶"的位置').toBe(0);
+  await ctx.close();
+});
+
+/** 背景色的 alpha（rgb(...) 是 1；rgba(…, a) 取 a；transparent 是 0） */
+async function bgAlpha(page: Page, sel: string): Promise<string> {
+  return page.locator(sel).first().evaluate((n) => {
+    const c = getComputedStyle(n).backgroundColor;
+    const m = c.match(/rgba?\(([^)]*)\)/);
+    const parts = m ? m[1].split(/[ ,/]+/).filter(Boolean) : [];
+    return `${parts.length === 4 ? Number(parts[3]) : c === 'transparent' ? 0 : 1}（${c}）`;
+  });
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`固定区域实底（${theme}）：后台顶栏、二级菜单、页头，门户顶栏、页头背景都不透明（alpha = 1），没有毛玻璃（crm-sticky-tabs#2，Amos"同意改成 实底"）`, async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 800 } });
+    const page = await ctx.newPage();
+    await page.addInitScript((th) => { localStorage.setItem('crm-admin-theme', th); localStorage.setItem('crm-portal-theme', th); }, theme);
+    await admin(page, ['FY-05'], {
+      '/api/admin/commission/items': { items: range(N).map(commRow), total: N, size: 20, next: null, stats: { items: N, deals: N, amount: '49382.40', ...R } },
+    }, '/commission');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.getByTestId('sub-nav')).toBeVisible();
+    for (const sel of ['.topbar', '[data-testid="sub-nav"]']) expect(await bgAlpha(page, sel), `后台 ${theme}：${sel} 背景透明度`).toMatch(/^1（/);
+    expect(await page.locator('.topbar').evaluate((n) => getComputedStyle(n).backdropFilter), `后台 ${theme}：顶栏还有毛玻璃`).toBe('none');
+    await page.route('**/api/portal/auth/me', (r) => r.fulfill({ json: { customerNo: 'C8M3QZ7KD2X6', email: 'demo@example.invalid', country: 'SG', status: 'ACTIVE',
+      kycLocked: false, mainBalance: '0.00', name: LONG, referrer: null, accountManager: null, lang: 'zh', isIb: true } }));
+    await page.route('**/api/ping', (r) => r.fulfill({ json: { serverDay: '2026-12-10', serverOffsetHours: 2 } }));
+    await page.route('**/api/portal/notices/unread', (r) => r.fulfill({ json: { unread: 0 } })); // 门户外壳每页都问未读消息数（红点）
+    await page.route((u) => u.pathname === '/api/portal/ib/customers', (r) => r.fulfill({ json: { items: range(3).map(ibCust), stats: { accounts: 3, direct: 3, viaSub: 0 } } }));
+    await page.goto('/ib/clients');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator('.page-head h1')).toBeVisible();
+    for (const sel of ['.ptop', '.page-head']) expect(await bgAlpha(page, sel), `门户 ${theme}：${sel} 背景透明度`).toMatch(/^1（/);
+    expect(await page.locator('.ptop').evaluate((n) => getComputedStyle(n).backdropFilter), `门户 ${theme}：顶栏还有毛玻璃`).toBe('none');
+    await ctx.close();
+  });
+}

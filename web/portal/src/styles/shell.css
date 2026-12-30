@@ -202,7 +202,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
    --top-h 是 .ptop 的实际高度（App 量的）。背景色 + 分隔线：内容滚到下面不透出来；左右伸到 .pmain 的内边距。提示条不固定，跟着内容滚走。 */
 :root{--top-h:52px}
 .page-head,.sub-nav{position:sticky;top:var(--top-h);z-index:10;background:var(--bg);margin-left:calc(-1 * var(--main-px,0px));margin-right:calc(-1 * var(--main-px,0px));padding-left:var(--main-px,0px);padding-right:var(--main-px,0px)}
-.page-head{padding-top:4px;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--hair)}
+.page-head{top:calc(var(--top-h) - var(--ph-shift,0px));padding-top:4px;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--hair)}
 .pmain:has(.sub-nav) .page-head{position:static;border-bottom:0}
 .sub-nav{margin-bottom:12px;border-bottom:1px solid var(--hair);overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
 .sub-nav-anchor{height:0}

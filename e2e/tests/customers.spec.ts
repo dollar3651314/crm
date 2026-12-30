@@ -1,6 +1,6 @@
 import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
-import { expectNoLayoutProblems } from '../support/layout';
+import { expectNoLayoutProblems, expectPinnedHeadShort } from '../support/layout';
 import { randomBytes } from 'node:crypto';
 
 // 后台第 2 批客户页面的主路径（真后端、真界面）：门户接口注册一位新客户（自然流量）→ 运营登录 → 客户列表搜到他 → 点进档案 → 改销售给销售 S
@@ -121,6 +121,7 @@ test('AC-12-01 后台客户主路径（真后端）：运营在客户列表搜�
       const label = `${theme} / ${vp.width}×${vp.height} / 客户档案`;
       await expectNoLayoutProblems(p, label);
       await p.screenshot({ path: test.info().outputPath(`customer-${theme}-${vp.width}.png`) });
+      if (vp.width === 390) console.log(`页头高 ${label}：${await expectPinnedHeadShort(p, `${label} / 页头贴顶`)}`); // crm-sticky-tabs#2 🟡4
       await p.goto('/admin/customers');
       await expect(p.getByTestId('datalist')).toBeVisible();
       await expectNoLayoutProblems(p, `${theme} / ${vp.width}×${vp.height} / 客户列表`);
