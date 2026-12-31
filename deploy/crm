@@ -2129,9 +2129,14 @@ deploy_lock() {
 # crm-app 没在跑（健康检查没过、还没起来）、或回滚到了没有这两个接口的旧版本时，记录留着，下一次报得进去再报；最多留 100 行（满了丢最旧的告警；服务器命令的审计不丢）
 OPS_QUEUE_MAX=100
 utc_now() { date -u +%Y-%m-%dT%H:%M:%S; }
+# 队列文件的读改写都拿 .ops-queue.lock（crm-a-batch#1#7，#300 审查 🔴1）：ops_queue_add 和 ops_flush 的开头取快照、收尾合并都在锁里，
+# 锁只拿一瞬间（不在报 crm-app 的几秒里拿着）；写文件用各自独有的临时文件（mkstemp）再改名，谁也不会删掉别人的临时文件。
+# 等锁最多 10 秒，等不到就不动（ops_queue_add 只打印提醒；ops_flush 收尾等不到 = 这一轮报过的下次会再报一遍，宁可重复不丢）
+OPS_QUEUE_LOCK_WAIT=10
+ops_queue_locked() { ( umask 077; flock -w "$OPS_QUEUE_LOCK_WAIT" 7 || { say "提醒：等不到告警队列的锁（$CRM_HOME/.ops-queue.lock）"; exit 1; }; "$@" ) 7>>"$CRM_HOME/.ops-queue.lock"; }
 ops_queue_add() { # $1 接口路径，$2 请求体（JSON）
   local q="$CRM_HOME/.ops-queue"
-  ( umask 077; python3 -c '
+  ops_queue_locked python3 -c '
 import json, os, sys
 q, path, body, cap = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), int(sys.argv[4])
 lines = []
@@ -2153,10 +2158,11 @@ while len(lines) > cap:
     i = next((k for k, l in enumerate(lines) if not is_audit(l)), None)
     if i is None: break
     del lines[i]
-tmp = q + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+import tempfile
+fd, tmp = tempfile.mkstemp(prefix=".ops-queue.", suffix=".tmp", dir=os.path.dirname(q) or ".")
+with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
 os.chmod(tmp, 0o600)
-os.replace(tmp, q)' "$q" "$1" "$2" "$OPS_QUEUE_MAX" ) || say "提醒：没记进 $q（python3 出错）"
+os.replace(tmp, q)' "$q" "$1" "$2" "$OPS_QUEUE_MAX" || say "提醒：没记进 $q（python3 出错或等不到锁）"
 }
 # 告警：照旧打印 + 写系统日志；生产配置下另记进队列、之后发邮件给 Amos（测试服上别的项目轮流用机器是常态，不发）
 # 等健康失败时告警的正文（crm-prod-first-start#1 ②）：写实际等了几秒，分清"等满上限"和"没等满就失败"（compose --wait 看到容器
@@ -2279,35 +2285,85 @@ server_audit_queue() {
 }
 # 按顺序报队列里的每一行；有一行没报进去（crm-app 没在跑、回的不是 200）就停，剩下的留着下次
 # crm-a-batch#1#5（#289 审查 🟡1）：回 400 的那一行（crm-app 版本旧、不认这个审计命令 / 告警类别 / 字段，BAD_COMMAND、BAD_AT、BAD_KIND……）
-# 重报也不会过，不能堵住后面的：挪进 .ops-queue.rejected（留原文，最多 OPS_REJECTED_MAX 行），接着往下报，并记一条 config 告警
-# （所有版本的 crm-app 都认 config，同一小时只一条）。队列报空了顺手删 .direct-mail（#289 审查 🟢2）：下一次故障不用等上一封直发的 1 小时
+# 重报也不会过，不能堵住后面的：挪进 .ops-queue.rejected（留原文，最多 OPS_REJECTED_MAX 行，超了先丢最旧的告警、审计不丢），接着往下报，
+# 并记一条 config 告警（所有版本的 crm-app 都认 config，同一小时只一条）。队列报空了顺手删 .direct-mail（#289 审查 🟢2）
+# crm-a-batch#1#7（#300 审查 🔴1，方法 B）：
+#   - 同时只有一个在报（.ops-flush.lock，拿不到就跳过——正在报的那个会报完）：两个一起报会把同一行报两遍；
+#   - 开头在队列锁里拷一份快照、照快照报（报的几秒里不拿队列锁，ops_queue_add 照常能加）；收尾再在队列锁里，从当时的队列里去掉
+#     "报进去的 + 挪走的"那几行（按内容逐行减），中间新加的、被 ops_queue_add 按上限挤掉的都照当时的队列算，不会丢。
 OPS_REJECTED_MAX=200
 ops_flush() {
-  local q="$CRM_HOME/.ops-queue" line path body out code="" stop=0 rej=0 rejmsg="" left
-  [ -s "$q" ] || return 0
-  ( umask 077; : > "$q.tmp" ) || return 0
+  [ -s "$CRM_HOME/.ops-queue" ] || return 0
+  ( umask 077; flock -n 6 || { say "另一个 crm 正在把告警报进 crm-app，这次跳过"; exit 0; }; ops_flush_one ) 6>>"$CRM_HOME/.ops-flush.lock"
+}
+ops_flush_one() {
+  local q="$CRM_HOME/.ops-queue" snap fin line path body out code="" stop=0 rej=0 rejmsg="" left
+  snap="$(umask 077; mktemp "$CRM_HOME/.ops-flush.XXXXXX")" || return 0
+  fin="$(umask 077; mktemp "$CRM_HOME/.ops-flush.XXXXXX")" || { rm -f -- "$snap"; return 0; }
+  if ! ops_queue_locked sh -c '[ ! -f "$1" ] || cat -- "$1" > "$2"' _ "$q" "$snap"; then rm -f -- "$snap" "$fin"; return 0; fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    if [ "$stop" = 1 ]; then printf '%s\n' "$line" >> "$q.tmp"; continue; fi
     path="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["path"])' "$line" 2>/dev/null)" || path=""
     body="$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1])["body"], ensure_ascii=False))' "$line" 2>/dev/null)" || body=""
-    case "$path" in /internal/ops/deploy-alerts | /internal/ops/server-audit) ;; *) continue ;; esac
-    out="$(ops_call "$path" "$body" </dev/null 2>/dev/null | ops_result)" || out=""  # </dev/null：别让里面的命令吃掉正在读的队列
+    case "$path" in /internal/ops/deploy-alerts | /internal/ops/server-audit) ;; *) printf '%s\n' "$line" >> "$fin"; continue ;; esac
+    out="$(ops_call "$path" "$body" </dev/null 2>/dev/null | ops_result)" || out=""  # </dev/null：别让里面的命令吃掉正在读的快照
     code="$(printf '%s\n' "$out" | sed -n 1p)"
     case "$code" in
-      200) ;;
-      400) ( umask 077; printf '%s\n' "$line" >> "$q.rejected" ); rej=$((rej + 1)); rejmsg="$(printf '%s\n' "$out" | sed -n 2p | tr -d '\r' | cut -c1-80)" ;;
-      *) stop=1; printf '%s\n' "$line" >> "$q.tmp" ;;
+      200) printf '%s\n' "$line" >> "$fin" ;;
+      400) printf '%s\n' "$line" >> "$fin"; rej=$((rej + 1)); rejmsg="$(printf '%s\n' "$out" | sed -n 2p | tr -d '\r' | cut -c1-80)"
+           ops_queue_locked ops_rejected_add "$q.rejected" "$line" ;;
+      *) stop=1; break ;;
     esac
-  done < "$q"
-  left="$(cat -- "$q.tmp")"
-  if [ -z "$left" ]; then rm -f -- "$q" "$q.tmp" "$CRM_HOME/.direct-mail"; else mv -f -- "$q.tmp" "$q"; fi
+  done < "$snap"
+  left="$(ops_queue_locked python3 -c '
+import collections, os, sys, tempfile
+q, d = sys.argv[1], sys.argv[2]
+with open(d, encoding="utf-8") as f: done = collections.Counter(l for l in f.read().splitlines() if l.strip())
+cur = []
+if os.path.exists(q):
+    with open(q, encoding="utf-8") as f: cur = [l for l in f.read().splitlines() if l.strip()]
+out = []
+for l in cur:
+    if done[l] > 0: done[l] -= 1
+    else: out.append(l)
+if out:
+    fd, tmp = tempfile.mkstemp(prefix=".ops-queue.", suffix=".tmp", dir=os.path.dirname(q) or ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(out) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, q)
+elif os.path.exists(q):
+    os.remove(q)
+print(len(out))' "$q" "$fin")" || left=""
+  rm -f -- "$snap" "$fin"
+  [ "$left" = 0 ] && rm -f -- "$CRM_HOME/.direct-mail"
   if [ "$rej" -gt 0 ]; then
-    if [ "$(wc -l < "$q.rejected")" -gt "$OPS_REJECTED_MAX" ]; then ( umask 077; tail -n "$OPS_REJECTED_MAX" -- "$q.rejected" > "$q.rejected.tmp" ) && mv -f -- "$q.rejected.tmp" "$q.rejected"; fi
-    alert_mail config "有 $rej 条告警 / 审计 crm-app 不收（回 400${rejmsg:+：$rejmsg}，多半是工具比 crm-app 新），已挪到 $q.rejected 留底、后面的照常报；换上配套的 crm-app 镜像后可以人工补看"
+    alert_mail config "有 $rej 条告警 / 审计 crm-app 不收（回 400${rejmsg:+：$rejmsg}，多半是工具比 crm-app 新），已挪到 $q.rejected 留底、后面的照常报；换上配套的 crm-app 镜像后人工补看（运维手册第 6 节）"
   fi
-  if [ -n "$left" ]; then say "提醒：还有 $(printf '%s\n' "$left" | wc -l) 条告警 / 审计没报进 crm-app（回 ${code:-无响应}），留在 $q，下次再报"; fi
+  if [ "$stop" = 1 ] && [ -n "$left" ] && [ "$left" != 0 ]; then say "提醒：还有 $left 条告警 / 审计没报进 crm-app（回 ${code:-无响应}），留在 $q，下次再报"; fi
 }
+# 往 .ops-queue.rejected 追加一行（在队列锁里调）；超过 OPS_REJECTED_MAX 行先丢最旧的告警，服务器命令的审计一行不丢（和队列同一条规则，#300 审查 🟢2）
+ops_rejected_add() {
+  python3 -c '
+import json, os, sys, tempfile
+p, line, cap = sys.argv[1], sys.argv[2], int(sys.argv[3])
+lines = []
+if os.path.exists(p):
+    with open(p, encoding="utf-8") as f: lines = [l for l in f.read().splitlines() if l.strip()]
+lines.append(line)
+def is_audit(l):
+    try: return json.loads(l).get("path") == "/internal/ops/server-audit"
+    except Exception: return False
+while len(lines) > cap:
+    i = next((k for k, l in enumerate(lines) if not is_audit(l)), None)
+    if i is None: break
+    del lines[i]
+fd, tmp = tempfile.mkstemp(prefix=".ops-rejected.", suffix=".tmp", dir=os.path.dirname(p) or ".")
+with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, p)' "$1" "$2" "$OPS_REJECTED_MAX"
+}
+# .ops-queue.rejected 里有几行（harden-check 提醒用）
+ops_rejected_count() { local p="$CRM_HOME/.ops-queue.rejected"; if [ -s "$p" ]; then grep -c . -- "$p"; else echo 0; fi; }
 
 # ---- 恢复状态（R4，B7-1 ②）：update 换完后读 crm-app 的 /actuator/health，恢复数据待确认时提醒 ----
 restore_pending_notice() {
@@ -2747,6 +2803,9 @@ harden_report() {
   if ! connlimit_live; then say "  （不是装在 /opt/crm 的机器：不查连接上限）"
   elif connlimit_proxy; then say "  （前面有代理，CRM_REAL_IP_FROM 有值：按设计不装连接上限）"
   elif v="$(connlimit_status 2>&1)"; then say "  ✓ ${v}"; else say "  提醒：${v}"; n=$((n + 1)); fi
+  # crm-a-batch#1#7（#300 审查 🟢1）：crm-app 不收、挪到一边的告警 / 审计
+  v="$(ops_rejected_count)"
+  if [ "$v" != 0 ]; then say "  提醒：rejected 有 $v 条：告警 / 审计 crm-app 不收（回 400），留在 $CRM_HOME/.ops-queue.rejected，人工补看见运维手册第 6 节"; n=$((n + 1)); fi
   authorized_keys_report
   if [ "$n" = 0 ]; then say "加固检查：全部通过"; else say "加固检查：$n 条提醒（不挡安装和启动）"; fi
 }
