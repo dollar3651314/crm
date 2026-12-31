@@ -587,25 +587,72 @@ else:
             print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
 # 对外端口（第 8 批 B8-5，07 页第 4 节第 2 条）：只有 web 能听非本机地址，而且只能是 80、443；mt-gateway、MySQL、Redis、crm-app 不上公网；
 # 本机地址（127.0.0.1、::1）上的映射不算对外（SSH 隧道用）。任何服务都不许 network_mode: host（绕过端口映射，容器直接听宿主机所有地址）
-# 能从容器拿到宿主机的配置一律拒绝（crm-a-batch#3#8，#301 审查 🟡1：编排可能从镜像标签来，镜像被攻破时执行人照告警 --confirm 一次，
-# 就从控制容器升级成控制宿主机 root）：特权、加能力、设备、和宿主机共用 pid / ipc / uts / userns / cgroup、关掉安全配置、借别的容器的卷；
-# 挂载只许 crm 自己的命名卷（crm-mysql、crm-kyc、测试的 crm-mt5-sim）、tmpfs，和 家目录（环境变量 HOME_DIR） 下的宿主机目录（compose.public.yml 的证书目录）
+# 能从容器拿到宿主机的配置一律拒绝（crm-a-batch#3#8 / #3#9，#301、#305 审查：编排可能从镜像标签来，镜像被攻破时执行人照告警 --confirm 一次，
+# 就从控制容器升级成控制宿主机 root）。同一机制的入口逐个列：
+#   ① 服务的配置项、顶层项按白名单（SERVICE_KEYS、TOP_KEYS；x- 开头的扩展项是不起作用的数据，放行，
+#      引用它的地方照样按下面的规则核），现有两份编排用到的加几项无害的）；不在里面的一律拒（privileged、cap_add、devices、gpus、
+#      use_api_socket、post_start / pre_stop、provider、volumes_from、cgroup_parent、runtime……先给具体原因，再兜底）；
+#   ② 挂载：命名卷只许 VOLS；宿主机目录只许 BINDS 列出的（家目录下的证书目录 certbot、tls），而且必须只读
+#      （#305 审查 🔴1-a：只按"在家目录下"放行时，可写挂进 /opt/crm/crm（systemd 以 root 每分钟执行）或 .env（全部密钥）就是提权）；
+#   ③ secrets 一律拒；configs 只许 content（写在编排里的内容），file / environment / external 都拒
+#      （🔴1-b：file: /etc/shadow 会把宿主机文件挂进容器）；服务里引用的 configs 必须是顶层这种；
+#   ④ 命名卷、网络：不许 external、driver、driver_opts，卷的 name 要等于卷名（不许指向别人的卷）；网络 driver 只许默认 / bridge；
+#      network_mode 只许空或 service:<crm 自己的服务>；pid / uts / userns_mode / cgroup 只许空，ipc 只许空、private、shareable、none 或 service:<crm 的服务>；
+#      security_opt 只许 no-new-privileges。
+# 看不到的：镜像自己里面的东西（那是镜像的事，靠 Amos 批准移动 production 标签）。
 VOLS = {"crm-mysql", "crm-kyc", "crm-mt5-sim"}
+BINDS = {"certbot", "tls"}
+SERVICE_KEYS = {"image", "command", "entrypoint", "environment", "healthcheck", "depends_on", "restart", "mem_limit", "memswap_limit",
+    "networks", "ports", "volumes", "configs", "network_mode", "build", "labels", "logging", "cap_drop", "read_only", "tmpfs", "init",
+    "stop_grace_period", "stop_signal", "working_dir", "expose", "ulimits", "container_name", "hostname", "shm_size", "pull_policy",
+    "profiles", "security_opt", "ipc", "pid", "uts", "userns_mode", "cgroup", "user"}
 home = os.path.realpath(os.environ.get("HOME_DIR") or "/nonexistent-crm-home")
+TOP_KEYS = {"name", "services", "networks", "volumes", "configs"}
+for k in cfg:
+    if k == "secrets": print("编排里有 secrets（file: 能把宿主机文件挂进容器），不许"); sys.exit(0)
+    if k not in TOP_KEYS and not k.startswith("x-"): print(f"编排顶层有不认识的项 {k}（只许 {chr(12289).join(sorted(TOP_KEYS))}）"); sys.exit(0)
+okcfg = set()
+for cname, c in (cfg.get("configs") or {}).items():
+    c = c or {}
+    bad = sorted(set(c) - {"name", "content"})
+    if bad or "content" not in c: print(f"configs 的 {cname} 只许写 content（写在编排里的内容），不许 {chr(12289).join(bad) or chr(31354)}（file: 会把宿主机文件挂进容器）"); sys.exit(0)
+    okcfg.add(cname)
 for vname, v in (cfg.get("volumes") or {}).items():
     v = v or {}
     if v.get("driver_opts") or (v.get("driver") not in (None, "", "local")):
         print(f"数据卷 {vname} 带了 driver / driver_opts（可以把宿主机目录伪装成命名卷）"); sys.exit(0)
+    if v.get("external"): print(f"数据卷 {vname} 是 external（指向编排以外的卷），不许"); sys.exit(0)
+    if v.get("name") not in (None, vname): print(f"数据卷 {vname} 的 name 是 {v.get(chr(110) + chr(97) + chr(109) + chr(101))}（要和卷名一样，不许指向别的卷）"); sys.exit(0)
+for nname, nw in (cfg.get("networks") or {}).items():
+    nw = nw or {}
+    if nw.get("external"): print(f"网络 {nname} 是 external，不许"); sys.exit(0)
+    if nw.get("driver") not in (None, "", "bridge") or nw.get("driver_opts"): print(f"网络 {nname} 的 driver 是 {nw.get(chr(100) + chr(114) + chr(105) + chr(118) + chr(101) + chr(114))}（只许默认的 bridge）"); sys.exit(0)
+def own(v):
+    v = str(v or "")
+    return v.startswith("service:") and v[8:] in svcs
 for name, s in svcs.items():
     if s.get("privileged"): print(f"{name} 是特权容器（privileged），能控制宿主机"); sys.exit(0)
     cap = s.get("cap_add")
     if cap: print(f"{name} 加了能力 cap_add {cap}，不许"); sys.exit(0)
-    if s.get("devices") or s.get("device_cgroup_rules"): print(f"{name} 挂了宿主机设备（devices），不许"); sys.exit(0)
-    for k in ("pid", "ipc", "uts", "userns_mode", "cgroup"):
-        if str(s.get(k) or "").lower() == "host": print(f"{name} 的 {k} 是 host（和宿主机共用），不许"); sys.exit(0)
+    if s.get("devices") or s.get("device_cgroup_rules") or s.get("gpus"): print(f"{name} 挂了宿主机设备（devices），不许"); sys.exit(0)
+    if s.get("use_api_socket"): print(f"{name} 开了 use_api_socket（把 Docker 的控制口给容器），等于宿主机 root，不许"); sys.exit(0)
+    for k in ("pid", "uts", "userns_mode", "cgroup"):
+        v = str(s.get(k) or "")
+        if v.lower() == "host": print(f"{name} 的 {k} 是 host（和宿主机共用），不许"); sys.exit(0)
+        if v and not (k == "cgroup" and v == "private"): print(f"{name} 的 {k} 是 {v}，只许不写"); sys.exit(0)
+    ipc = str(s.get("ipc") or "")
+    if ipc.lower() == "host": print(f"{name} 的 ipc 是 host（和宿主机共用），不许"); sys.exit(0)
+    if ipc not in ("", "private", "shareable", "none") and not own(ipc): print(f"{name} 的 ipc 是 {ipc}，只许 private、shareable、none 或 service:<crm 的服务>"); sys.exit(0)
+    nm = str(s.get("network_mode") or "")
+    if nm and not own(nm): print(f"{name} 用了 network_mode: {nm}（host 会让容器直接听宿主机所有地址，端口核对管不住；只许不写或 service:<crm 的服务>）"); sys.exit(0)
     for o in s.get("security_opt") or []:
         if "unconfined" in str(o).lower() or "disable" in str(o).lower(): print(f"{name} 关掉了安全配置 security_opt {o}，不许"); sys.exit(0)
+        if not str(o).startswith("no-new-privileges"): print(f"{name} 的 security_opt {o} 不许（只许 no-new-privileges）"); sys.exit(0)
     if s.get("volumes_from"): print(f"{name} 用了 volumes_from（借别的容器的卷），不许"); sys.exit(0)
+    if s.get("secrets"): print(f"{name} 用了 secrets（file: 能把宿主机文件挂进容器），不许"); sys.exit(0)
+    for c in s.get("configs") or []:
+        src = c.get("source") if isinstance(c, dict) else c
+        if src not in okcfg: print(f"{name} 引用的 configs {src} 不是写在编排里的内容（只许顶层只写了 content 的那几个）"); sys.exit(0)
     for m in s.get("volumes") or []:
         if not isinstance(m, dict): print(f"{name} 的挂载写法读不懂：{m!r}"); sys.exit(0)
         t, src = m.get("type"), str(m.get("source") or "")
@@ -616,9 +663,13 @@ for name, s in svcs.items():
             continue
         if t == "bind":
             real = os.path.realpath(src)
-            if real == home or not real.startswith(home + "/"): print(f"{name} 挂了宿主机路径 {src}（只许 {home} 下面的目录）"); sys.exit(0)
+            allowed = {os.path.join(home, b) for b in BINDS}
+            if real not in allowed: print(f"{name} 挂了宿主机路径 {src}（只许 {home} 下的 {chr(12289).join(sorted(BINDS))}）"); sys.exit(0)
+            if m.get("read_only") is not True: print(f"{name} 可写挂载了宿主机路径 {src}（证书目录只许只读挂）"); sys.exit(0)
             continue
         print(f"{name} 的挂载类型 {t!r} 不许"); sys.exit(0)
+    extra = sorted(k for k in set(s) - SERVICE_KEYS if not k.startswith("x-"))
+    if extra: print(f"{name} 有不认识的配置项 {chr(12289).join(extra)}（只许白名单 SERVICE_KEYS 里的，可能是让容器碰宿主机的写法；确实要用先改 deploy/crm）"); sys.exit(0)
 LOOP = {"127.0.0.1", "::1", "localhost"}
 for name, s in svcs.items():
     if str(s.get("network_mode") or "").lower() == "host": print(f"{name} 用了 network_mode: host（容器直接听宿主机所有地址，端口核对管不住）"); sys.exit(0)
@@ -2410,8 +2461,9 @@ compose_state() {
   elif [ "$cs_have" = "$cs_rec" ]; then cs_state=old
   else cs_state=local
   fi
-  # 回滚暂停中（crm rollback 写了 .paused）：正在跑的是旧镜像，它配套的是旧编排；本机编排比它新是正常的，不能照它"更新"（那是降级）
-  if [ "$cs_state" != same ] && [ -e "$CRM_HOME/.paused" ]; then cs_state=rollback; fi
+  # 回滚暂停中（crm rollback 写了 .paused）：正在跑的是旧镜像，它配套的是旧编排；本机编排比它新是正常的，不能照它"更新"（那是降级）。
+  # 只改判"旧了"（本机 = 装的那一版）：手工改过（local）、不知道哪一版（unknown）照旧报，暂停好几天里被改了也能发现（#305 审查 🟡1）
+  if [ "$cs_state" = old ] && [ -e "$CRM_HOME/.paused" ]; then cs_state=rollback; fi
 }
 # 不一致时的一句话（先调 compose_state）
 compose_problem() {

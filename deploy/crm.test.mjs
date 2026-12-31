@@ -2264,10 +2264,52 @@ test('crm-a-batch#3#8 check_resolved 拒绝能从容器拿到宿主机的配置�
     [mount('/:/host'), /挂载写法读不懂/],
     [topVol('crm-mysql', { name: 'crm-mysql', driver_opts: { type: 'none', o: 'bind', device: '/' } }), /^数据卷 crm-mysql 带了 driver/],
     [topVol('crm-kyc', { driver: 'evil-plugin' }), /^数据卷 crm-kyc 带了 driver/],
+    // crm-a-batch#3#9（#305 审查 🔴1）：家目录下也只许证书目录、只读；secrets / configs 的 file:；同类入口逐个列
+    [mount({ type: 'bind', source: join(home, 'crm'), target: '/hostcrm' }), /^crm-app 挂了宿主机路径 \S+\/crm（只许 \S+ 下的 certbot、tls）/, '工具本身（systemd 以 root 每分钟执行）'],
+    [mount({ type: 'bind', source: join(home, '.env'), target: '/env', read_only: true }), /^crm-app 挂了宿主机路径 \S+\/\.env/, '.env（全部密钥），只读也不行'],
+    [mount({ type: 'bind', source: join(home, 'backups'), target: '/b', read_only: true }), /挂了宿主机路径/, '家目录下别的目录'],
+    [mount({ type: 'bind', source: join(home, 'tls'), target: '/t' }), /^crm-app 可写挂载了宿主机路径 \S+\/tls/, '证书目录可写也不行'],
+    [mount({ type: 'bind', source: join(home, 'tls'), target: '/t', read_only: false }), /可写挂载/],
+    [(b) => JSON.stringify({ ...b, secrets: { s: { file: '/etc/shadow' } } }), /^编排里有 secrets/],
+    [svc({ secrets: [{ source: 's', target: 'x' }] }), /^crm-app 用了 secrets/],
+    [(b) => JSON.stringify({ ...b, configs: { c: { file: '/etc/shadow' } } }), /^configs 的 c 只许写 content.*不许 file/],
+    [(b) => JSON.stringify({ ...b, configs: { c: { environment: 'X' } } }), /^configs 的 c 只许写 content/],
+    [(b) => JSON.stringify({ ...b, configs: { c: { content: 'x', external: true } } }), /^configs 的 c 只许写 content.*external/],
+    [svc({ configs: [{ source: 'nope', target: '/x' }] }), /^crm-app 引用的 configs nope 不是写在编排里的内容/],
+    [(b) => JSON.stringify({ ...b, include: ['x'] }), /^编排顶层有不认识的项 include/],
+    [(b) => JSON.stringify({ ...b, models: { m: {} } }), /^编排顶层有不认识的项 models/],
+    [topVol('crm-kyc', { name: 'crm-kyc', external: true }), /^数据卷 crm-kyc 是 external/],
+    [topVol('crm-kyc', { name: 'someone-else' }), /^数据卷 crm-kyc 的 name 是 someone-else/],
+    [(b) => JSON.stringify({ ...b, networks: { 'crm-net': { driver: 'host' } } }), /^网络 crm-net 的 driver 是 host/],
+    [(b) => JSON.stringify({ ...b, networks: { 'crm-net': { external: true } } }), /^网络 crm-net 是 external/],
+    [svc({ network_mode: 'container:abc' }), /^crm-app 用了 network_mode: container:abc/],
+    [svc({ network_mode: 'service:evil' }), /network_mode: service:evil/],
+    [svc({ pid: 'service:mysql' }), /^crm-app 的 pid 是 service:mysql，只许不写/],
+    [svc({ ipc: 'container:x' }), /^crm-app 的 ipc 是 container:x/],
+    [svc({ security_opt: ['seccomp=/tmp/x.json'] }), /^crm-app 的 security_opt seccomp=\/tmp\/x\.json 不许/],
+    [svc({ use_api_socket: true }), /^crm-app 开了 use_api_socket/],
+    [svc({ gpus: 'all' }), /挂了宿主机设备/],
+    [svc({ post_start: [{ command: 'id', privileged: true }] }), /^crm-app 有不认识的配置项 post_start/],
+    [svc({ provider: { type: 'x' } }), /不认识的配置项 provider/],
+    [svc({ runtime: 'x' }), /不认识的配置项 runtime/],
+    [svc({ cgroup_parent: '/' }), /不认识的配置项 cgroup_parent/],
+    [svc({ deploy: { resources: { reservations: { devices: [{ capabilities: ['gpu'] }] } } } }), /不认识的配置项 deploy/],
   ];
   for (const mode of ['production', 'staging']) {
     for (const [cfg, want, why] of bad) assert.match(chk(cfg(mkBase(mode)), mode, home), want, `${mode}：${why ?? want}`);
+    // 正例：指向 crm 自己的服务、只读证书目录、只写 content 的 configs、no-new-privileges
+    for (const ok of [svc({ ipc: 'service:mysql' }), svc({ security_opt: ['no-new-privileges:true'] }), svc({ cgroup: 'private' }),
+      (b) => JSON.stringify({ ...b, configs: { c: { name: 'crm_c', content: 'x' } }, services: { ...b.services, mysql: { ...b.services.mysql, configs: [{ source: 'c', target: '/x' }] } } })]) {
+      assert.match(chk(ok(mkBase(mode)), mode, home), /^OK /, `${mode} 正例`);
+    }
   }
+  // 审查员的实测：叠一个文件用 x- 锚点把 ./crm 挂进容器 → 真 docker compose 解析后拒
+  const evilHome = prodHome({ ...PUB, CRM_COOKIE_SECURE: 'true' });
+  writeFileSync(join(evilHome, 'compose.yml'), readFileSync(join(dirname(CRM), 'compose.prod.yml')));
+  writeFileSync(join(evilHome, 'evil.yml'), 'x-m: &m\n  - ./crm:/hostcrm\nservices:\n  crm-app:\n    volumes: *m\n');
+  const evil = spawnSync('docker', ['compose', '-p', 'crm', '-f', join(evilHome, 'compose.yml'), '-f', join(evilHome, 'evil.yml'), '--env-file', join(evilHome, '.env'), 'config', '--format', 'json'], { encoding: 'utf8', env: clean });
+  assert.equal(evil.status, 0, evil.stderr);
+  assert.match(chk(evil.stdout, 'production', evilHome), /^crm-app 挂了宿主机路径 \S+\/crm（只许 /);
   // 软链：家目录里的软链指到家目录以外 → 按真实路径算，拒
   symlinkSync('/etc', join(home, 'link'));
   assert.match(chk(mount({ type: 'bind', source: join(home, 'link'), target: '/x' })(mkBase('production')), 'production', home), /挂了宿主机路径/);
@@ -3941,6 +3983,16 @@ test('crm-a-batch#3#8 update-compose 计划默认打印差别（不只两个校�
   assert.match(r.stdout, /拒绝：回滚中，编排比镜像新/);
   assert.equal(readFileSync(join(h3, 'compose.yml'), 'utf8'), NEW_COMPOSE);
   assert.deepEqual(readdirSync(h3).filter((f) => f.startsWith('compose.yml.bak-') || f.startsWith('.compose.new')), []);
+  // crm-a-batch#3#9（#305 审查 🟡1）：暂停中只把"旧了"改判回滚；手工改过、不知道哪一版的照旧报（暂停几天里被改了也能发现）
+  for (const [rec, want] of [[sha256(OLD_COMPOSE), /本机这份还被手工改过/], [null, /不知道本机装的是哪一版/]]) {
+    const h4 = composeHome(NEW_COMPOSE + '# 暂停期间有人改了\n', rec, () => prodHome());
+    writeFileSync(join(h4, '.paused'), '2026-12-31T10:00:00 UTC 由 Amos 回滚到 1111111\n');
+    const r4 = uc(['--check'], { d: dold, home: h4 });
+    assert.equal(r4.status, 1);
+    assert.match(r4.stdout, want);
+    assert.doesNotMatch(r4.stdout, /回滚中/);
+    assert.deepEqual(readdirSync(h4).filter((f) => f.startsWith('compose.yml.bak-') || f.startsWith('.compose.new')), []);
+  }
   // crm update 在暂停期间整个跳过；比对函数自己遇到回滚状态也只提醒、不告警、不记"已告警过"
   const cc = spawnSync('bash', ['-c', 'source "$1"; source "$2"; CRM_HOME="$3"; DRY=0; compose_check', '_', CRM, sys(), h3], { encoding: 'utf8', env: { ...process.env, PATH: `${dold.bin}:${process.env.PATH}` } });
   assert.equal(cc.status, 0, cc.stderr);
