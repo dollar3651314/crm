@@ -804,7 +804,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       return false;
     }
     // B115：TopUP 回不认识的状态，不能继续当作付款中；转付款状态不明等人工处理。
-    markUnknown(row, attempts(row), "TopUP 未知状态：" + s);
+    // 本事务已按"客户行 → 钱包 → 出金单"锁住这张单（之后还锁了挂起原因），不再重锁出金单（LockOrder 规则 1）。
+    // 走到这里单子一定是付款中：进来时只认付款中 / 状态不明，状态不明的上面已经转回付款中
+    markPayoutUnknownLocked(row, PAYING, attempts(row), "UNKNOWN", 0, "TopUP 未知状态：" + s);
     return true;
   }
 
@@ -1059,28 +1061,31 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /**
    * 转付款状态不明（含查回对不上）。crm-async-dispatch#4（#284 审查 🟡1）：这里不经过 {@code transitionLocked}，以前没写状态变更审计；
-   * 现在按原状态逐个条件更新（付款中 / 待付款 / 已经是状态不明），改到了就知道原状态，真变了状态的写一条"资金单状态变更"（系统经办，同 transitionLocked 的格式）。
-   * 本来就是状态不明的只改付款状态 / 次数，状态没变不写。
+   * 真变了状态的写一条"资金单状态变更"（系统经办，同 transitionLocked 的格式）；本来就是状态不明的只改付款状态 / 次数，状态没变不写。
+   * crm-a-batch#2（#286 审查 🟡2）：先锁住这张出金单读原状态，再按读到的原状态条件更新一次——不靠"三次条件更新之间没人插进来"
+   * （那要可重复读；读已提交下三次都可能改不到）。只有付款中 / 待付款 / 已是状态不明的转，别的状态（已退回、已完成……）不动。
    */
   private void markPayoutUnknown(WithdrawalRepo.Row row, int attempt, String payoutState, int mismatch, String reason, String failLog) {
     try {
       tx.executeWithoutResult(s -> {
-        LocalDateTime now = ClockConfig.utc(clock);
-        String why = trim(reason, 500);
-        for (String from : List.of(PAYING, WAIT_PAYMENT, PAYOUT_UNKNOWN)) {
-          int n = jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, unknown_at_utc=COALESCE(unknown_at_utc, ?),"
-              + " status='PAYOUT_UNKNOWN', payout_state=?, payout_mismatch=?, reason=?, updated_at=?"
-              + " WHERE id=? AND type='WITHDRAW' AND status=?",
-              attempt, now, now, payoutState, mismatch, why, now, row.id(), from);
-          if (n > 0) {
-            if (!PAYOUT_UNKNOWN.equals(from)) auditStatus(row, from, PAYOUT_UNKNOWN, why);
-            return;
-          }
-        }
+        WithdrawalRepo.Row cur = repo.lockForUpdate(row.id());
+        if (cur != null) markPayoutUnknownLocked(row, cur.status(), attempt, payoutState, mismatch, reason);
       });
     } catch (RuntimeException e) {
       log.error("出金 {} " + failLog, row.id(), e);
     }
+  }
+
+  /** 调用方已在本事务锁住这张出金单、知道它此刻的状态 {@code from}：按它条件更新一次，真变了状态的写审计 */
+  private void markPayoutUnknownLocked(WithdrawalRepo.Row row, String from, int attempt, String payoutState, int mismatch, String reason) {
+    if (!PAYING.equals(from) && !WAIT_PAYMENT.equals(from) && !PAYOUT_UNKNOWN.equals(from)) return;
+    LocalDateTime now = ClockConfig.utc(clock);
+    String why = trim(reason, 500);
+    int n = jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, unknown_at_utc=COALESCE(unknown_at_utc, ?),"
+        + " status='PAYOUT_UNKNOWN', payout_state=?, payout_mismatch=?, reason=?, updated_at=?"
+        + " WHERE id=? AND type='WITHDRAW' AND status=?",
+        attempt, now, now, payoutState, mismatch, why, now, row.id(), from);
+    if (n > 0 && !PAYOUT_UNKNOWN.equals(from)) auditStatus(row, from, PAYOUT_UNKNOWN, why);
   }
 
   /** crm-async-dispatch#4（#284 审查 🟡1）：不经过 transitionLocked 的出金状态变化，补一条和它同格式的"资金单状态变更"审计（系统经办；和改状态同一事务） */
