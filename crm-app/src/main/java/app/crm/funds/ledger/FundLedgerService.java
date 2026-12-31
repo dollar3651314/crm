@@ -175,7 +175,7 @@ public class FundLedgerService {
     m.put("topupNo", rs.getString("provider_event_id"));
     m.put("payoutNo", rs.getString("payout_no"));
     m.put("mt5Deal", rs.getString("mt5_deal"));
-    m.put("reason", rs.getString("reason"));
+    m.put("reason", app.crm.funds.transfer.CustomerTransfersService.maskWallets(rs.getString("reason"))); // 原因里的钱包地址前 6 后 4（LB-11，crm-scope-fix#1）
     if (FundTxType.DEPOSIT.name().equals(type)) {
       BigDecimal paid = paidRaw(rs.getString("paid_raw"));
       m.put("paidAmount", paid == null ? null : paid.toPlainString());
