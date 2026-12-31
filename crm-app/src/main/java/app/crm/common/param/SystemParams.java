@@ -49,12 +49,17 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p><b>不接受的国家可以设成空</b>（同一派工第 2 项）：和 .env 的规矩一致——非生产允许空（= 不排除任何国家，要 {@code confirmEmpty} 二次确认、照记高危审计），
  * 生产必须至少 1 个（{@link ProductionGuard} 对 {@code CRM_EXCLUDED_COUNTRIES} 的要求），后台也拒绝空。后台存的空串在非生产读出来就是"不排除"，
  * 在生产按读不懂处理、退回 .env（生产的 .env 一定非空）。
+ * <p><b>生产明确"不排除任何国家"</b>（crm-a-batch#1#2，Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤）：.env 写
+ * {@code CRM_EXCLUDED_COUNTRIES=NONE}（只能单独写，不能和国家混写）= 空名单；生产也允许后台设成空（照样要二次确认、记高危审计）。
+ * 真留空（忘了填）照旧由 {@link ProductionGuard} 拒绝启动。
  */
 @Component
 public class SystemParams {
   private static final Logger log = LoggerFactory.getLogger(SystemParams.class);
 
   public static final String EXCLUDED_COUNTRIES = "registration.excluded-countries";
+  /** .env 里明确写"不排除任何国家"用的值（区别于没填） */
+  public static final String COUNTRIES_NONE = "NONE";
   public static final String ACCOUNT_LIMIT = "tradeacct.account-limit";
   public static final String LARGE_AMOUNT = "alert.large-amount";
   public static final String LARGE_TIER = "alert.large-tier";
@@ -105,7 +110,12 @@ public class SystemParams {
       @Value("${crm.registration.excluded-countries:}") String envCountries,
       @Value("${crm.approval.claim-minutes:30}") int envClaimMinutes,
       @Value("${crm.params.import-env:true}") boolean importEnv, Environment env) {
-    this(params, audit, txm, envCountries, envClaimMinutes, importEnv, env != null && !ProductionGuard.isProduction(env));
+    this(params, audit, txm, envCountries, envClaimMinutes, importEnv, env != null && (!ProductionGuard.isProduction(env) || countriesNone(envCountries)));
+  }
+
+  /** .env 是不是明确写了 NONE（不排除任何国家；大小写、前后空白不计） */
+  public static boolean countriesNone(String spec) {
+    return spec != null && spec.strip().equalsIgnoreCase(COUNTRIES_NONE);
   }
 
   SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, boolean importEnv,
@@ -114,7 +124,7 @@ public class SystemParams {
     this.params = params;
     this.audit = audit;
     this.tx = txm == null ? null : new TransactionTemplate(txm);
-    this.envCountries = envCountries == null ? "" : envCountries;
+    this.envCountries = envCountries == null || countriesNone(envCountries) ? "" : envCountries;
     this.envClaimMinutes = envClaimMinutes;
     this.importEnv = importEnv;
     this.allowEmptyCountries = allowEmptyCountries;
