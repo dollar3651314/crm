@@ -68,6 +68,9 @@ crm:
     # crm-proto-gap-2 新 15：没确认的提醒每天再提醒不自己跑，用例直接调 MtAlerts.remindUnacked；登记进调度器由 AlertReminderJobRegisteredTest 核对
     alert-remind-ms: 3600000
     alert-remind-initial-delay-ms: 3600000
+    # crm-sync-stale#1：MT5 定时同步不自己跑（测试里没有网关，用例手动调 MtSync.sync）；主配置是启动 1 分钟后第一轮，登记由 MtSyncJobRegisteredTest 核对。
+    # 以前这里没写、靠代码里的默认值 1 小时，生产也跟着等 1 小时
+    sync-initial-delay-ms: 3600000
   # 第 5 批 B5-2：拉成交、算佣不自己跑（测试里没有网关、时钟是可设定的），用例直接调 CommissionCalcOps
   rebate:
     calc-ms: 3600000
