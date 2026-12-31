@@ -1,4 +1,4 @@
-import { dropdownOption, expect, shownSelectDropdown, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
 import { mailsTo, resetRateLimits, seedStaff, sql } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -63,8 +63,7 @@ test('AC-01-01 AC-01-51 主路径（真界面，经 Nginx）：推广链接 → 
   // ② 选国家 → 填邮箱 → 发码 → 从假邮箱读码 → 填码、密码 → 注册
   await expect(page.getByLabel('邮箱')).toBeDisabled();
   await pickCountry(page, '泰国');
-  await page.getByLabel('邮箱').fill(email);
-  await page.getByRole('button', { name: '发送验证码' }).click();
+  await sendRegisterCode(page, email);
   await expect(page.getByTestId('code-sent')).toContainText(`验证码正在发往 ${email}，5 分钟内有效；60 秒后可重发`);
   await expect(page.getByRole('button', { name: /秒后可重发/ })).toBeDisabled();
   await page.getByLabel('验证码').fill(await codeFor(email));
