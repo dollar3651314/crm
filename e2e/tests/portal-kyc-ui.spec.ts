@@ -1,4 +1,4 @@
-import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, type Page, sendRegisterCode, shownDialog, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { pdf, png } from '../support/kycFiles';
 import { randomBytes } from 'node:crypto';
@@ -64,8 +64,7 @@ test('AC-02-01 AC-02-02 整条主流程（真界面）：注册 → 登录 → �
   // ① 门户注册（选国家 → 发码 → 读假邮箱 → 填码、密码）
   await page.goto('/register');
   await pick(page, '居住国家', '泰国');
-  await page.getByLabel('邮箱').fill(email);
-  await page.getByRole('button', { name: '发送验证码' }).click();
+  await sendRegisterCode(page, email);
   await page.getByLabel('验证码').fill(await codeFor(email));
   await page.getByLabel('密码', { exact: true }).fill(PASSWORD);
   await page.getByRole('button', { name: /^注\s?册$/ }).click();
