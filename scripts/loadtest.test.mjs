@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createServer as createHttpsServer } from 'node:https';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { createDecipheriv, createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -485,6 +485,30 @@ function LT_CERT(domain = LT_DOMAIN) {
   if (domain === LT_DOMAIN) ltCert = c;
   return c;
 }
+/**
+ * 和正式证书同形状的三级链（crm-a-batch#4#2，#292 复审 🔴1）：根（自签 CA）→ 中间（CA）→ 叶（domain）。
+ * fullchain = 叶 + 中间、不含根（Let's Encrypt 的 fullchain.pem 就是这样）；web 发的也是叶 + 中间
+ */
+const chains = new Map();
+function LT_CHAIN(domain = LT_DOMAIN, tag = 'a') {
+  const k = `${domain}|${tag}`;
+  if (chains.has(k)) return chains.get(k);
+  const dir = mkdtempSync(join(tmpdir(), 'lt-chain-'));
+  const f = (n) => join(dir, n);
+  const ossl = (...a) => { const r = spawnSync('openssl', a, { encoding: 'utf8' }); assert.equal(r.status, 0, `openssl ${a[0]} 失败：${r.stderr}`); };
+  writeFileSync(f('ca.ext'), 'basicConstraints=critical,CA:true\nkeyUsage=critical,keyCertSign,cRLSign\n');
+  writeFileSync(f('leaf.ext'), `basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:${domain}\n`);
+  ossl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=LT Root ${tag}`, '-addext', 'basicConstraints=critical,CA:true', '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', f('root.key'), '-out', f('root.pem'));
+  ossl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=LT Intermediate ${tag}`, '-keyout', f('int.key'), '-out', f('int.csr'));
+  ossl('x509', '-req', '-in', f('int.csr'), '-CA', f('root.pem'), '-CAkey', f('root.key'), '-CAcreateserial', '-days', '2', '-extfile', f('ca.ext'), '-out', f('int.pem'));
+  ossl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${domain}`, '-keyout', f('leaf.key'), '-out', f('leaf.csr'));
+  ossl('x509', '-req', '-in', f('leaf.csr'), '-CA', f('int.pem'), '-CAkey', f('int.key'), '-CAcreateserial', '-days', '1', '-extfile', f('leaf.ext'), '-out', f('leaf.pem'));
+  const full = Buffer.concat([readFileSync(f('leaf.pem')), readFileSync(f('int.pem'))]);
+  writeFileSync(f('fullchain.pem'), full);
+  const c = { domain, certPath: f('fullchain.pem'), cert: full, key: readFileSync(f('leaf.key')), root: readFileSync(f('root.pem')) };
+  chains.set(k, c);
+  return c;
+}
 /** 本机假 web（HTTPS，证书默认给 LT_DOMAIN）：reply(req, res)；返回 { addr（给 inspect 的 IPAddress：host:port/ ，run.mjs 拼上 :443 后按网址解析，端口取这里的）, close } */
 async function fakeAdmin(reply, cert = LT_CERT()) {
   const srv = createHttpsServer({ cert: cert.cert, key: cert.key }, reply);
@@ -614,4 +638,43 @@ test('crm-a-batch#4 prelaunchWeb：目标是 web 容器的地址:443、网址是
   assert.doesNotMatch(run, /:8080`/, '不再直连 crm-app 的 8080');
   assert.match(read('scripts/loadtest/lists.k6.js'), /hosts: JSON\.parse\(__ENV\.CRM_LT_HOSTS\)/);
   assert.doesNotMatch(read('scripts/loadtest/lists.k6.js'), /insecureSkipTLSVerify/, '不跳过证书校验');
+});
+
+test('crm-a-batch#4#2（#292 复审 🔴1）正式证书形状的三级链：web 发叶 + 中间、信任的 fullchain 不含根 → pinnedFetch 照样通；只信 fullchain、不许部分链（改前的写法）就握手失败', async () => {
+  const chain = LT_CHAIN();
+  const admin = await fakeAdmin((req, res) => { res.writeHead(200); res.end('{"ok":true}'); }, chain);
+  try {
+    const addr = admin.addr.replace(/\/$/, '');
+    const r = await pinnedFetch({ domain: LT_DOMAIN, addr, ca: chain.cert })(`https://${LT_DOMAIN}/api/ping`);
+    assert.equal(r.status, 200);
+    // 改前的写法（ca = fullchain，不带 allowPartialTrustChain）：链要终止在自签的根上，fullchain 里没有根 → 失败（复审原话 UNABLE_TO_GET_ISSUER_CERT）
+    const [host, port] = addr.split(':');
+    const old = await new Promise((res) => {
+      const q = httpsRequest({ host, port: Number(port), servername: LT_DOMAIN, ca: chain.cert, path: '/', headers: { host: LT_DOMAIN } }, (x) => { x.resume(); res('通'); });
+      q.on('error', (e) => res(e.code || e.message));
+      q.end();
+    });
+    assert.match(old, /UNABLE_TO_GET_ISSUER_CERT/);
+    // 另一条链（别的根、别的中间，同一个域名）发的证书：不信
+    const other = LT_CHAIN(LT_DOMAIN, 'b');
+    await assert.rejects(pinnedFetch({ domain: LT_DOMAIN, addr, ca: other.cert })(`https://${LT_DOMAIN}/x`), /certificate|issuer|verify/i);
+    // 域名不对：照样拒
+    await assert.rejects(pinnedFetch({ domain: 'other.example.com', addr, ca: chain.cert })('https://other.example.com/x'), /altnames|Hostname|certificate/i);
+  } finally {
+    admin.close();
+  }
+});
+
+test('crm-a-batch#4#2 run.mjs 整条走三级链：CRM_LOADTEST_CA 是不含根的 fullchain，登录、预检经 web 的 443 通（压测在登录之后才起 k6，这里看到登录打到假 web 就够）', async () => {
+  const chain = LT_CHAIN();
+  let login = 0;
+  const admin = await fakeAdmin((req, res) => { if (req.url === '/api/admin/auth/login') login++; res.writeHead(500); res.end('{}'); }, chain);
+  try {
+    const f = fakeRun(admin.addr, { ca: chain.certPath });
+    const r = await done(f.start());
+    assert.equal(login, 1, `登录经三级链打到了假 web：${r.out}`);
+    assert.doesNotMatch(r.out, /UNABLE_TO_GET_ISSUER_CERT|unable to get issuer/i);
+  } finally {
+    admin.close();
+  }
 });

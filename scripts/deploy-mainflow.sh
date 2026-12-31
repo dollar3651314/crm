@@ -255,12 +255,25 @@ set +e; out=$(as_operator loadtest run --operator CI --scripts "$LT_DIR" --smoke
 echo "$out" | tail -3
 [ "$rc" != 0 ] && grep -q 'web 还没有证书' <<<"$out" || fail "没有证书时 crm loadtest run 应拒并说先申请证书（退出码 $rc）"
 $CRM admin-ip list | grep -q '白名单是空的' || fail "没证书被拒后白名单里压测那一行应已删掉"
-# CI 没有 Let's Encrypt：给 .env 里的正式域名签一张自签证书，放在 certbot 的位置，照运维手册第 8 节执行 crm reload-web（web 换成 HTTPS）
+# CI 没有 Let's Encrypt：照正式证书的形状造一条三级链（根 → 中间 → 叶，crm-a-batch#4#2，#292 复审 🔴1：以前用一张自签证书，叶自己就是根，
+# 测不出"fullchain 不含根时校验失败"）。fullchain.pem = 叶 + 中间、不含根（和 Let's Encrypt 的一样），放在 certbot 的位置，照运维手册第 8 节执行 crm reload-web
 LT_DOMAIN=$(sudo sed -n 's/^CRM_DOMAIN=//p' "$HOME_DIR/.env" | tail -1)
 [ -n "$LT_DOMAIN" ] || fail ".env 里没有 CRM_DOMAIN"
+LT_PKI=$(mktemp -d)
+printf 'basicConstraints=critical,CA:true\nkeyUsage=critical,keyCertSign,cRLSign\n' > "$LT_PKI/ca.ext"
+printf 'basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$LT_DOMAIN" > "$LT_PKI/leaf.ext"
+{
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=CI LT Root" -addext basicConstraints=critical,CA:true -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$LT_PKI/root.key" -out "$LT_PKI/root.pem" &&
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=CI LT Intermediate" -keyout "$LT_PKI/int.key" -out "$LT_PKI/int.csr" &&
+    openssl x509 -req -in "$LT_PKI/int.csr" -CA "$LT_PKI/root.pem" -CAkey "$LT_PKI/root.key" -CAcreateserial -days 2 -extfile "$LT_PKI/ca.ext" -out "$LT_PKI/int.pem" &&
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=$LT_DOMAIN" -keyout "$LT_PKI/leaf.key" -out "$LT_PKI/leaf.csr" &&
+    openssl x509 -req -in "$LT_PKI/leaf.csr" -CA "$LT_PKI/int.pem" -CAkey "$LT_PKI/int.key" -CAcreateserial -days 1 -extfile "$LT_PKI/leaf.ext" -out "$LT_PKI/leaf.pem"
+} 2>/dev/null || fail "生成三级证书链失败"
 sudo install -d -m 700 /etc/letsencrypt/live/crm
-sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$LT_DOMAIN" -addext "subjectAltName=DNS:$LT_DOMAIN" \
-  -keyout /etc/letsencrypt/live/crm/privkey.pem -out /etc/letsencrypt/live/crm/fullchain.pem 2>/dev/null || fail "生成自签证书失败"
+cat "$LT_PKI/leaf.pem" "$LT_PKI/int.pem" | sudo tee /etc/letsencrypt/live/crm/fullchain.pem >/dev/null
+sudo install -m 600 "$LT_PKI/leaf.key" /etc/letsencrypt/live/crm/privkey.pem
+rm -rf "$LT_PKI"
+[ "$(sudo grep -c 'BEGIN CERTIFICATE' /etc/letsencrypt/live/crm/fullchain.pem)" = 2 ] || fail "fullchain 应是叶 + 中间两张、不含根"
 $CRM reload-web || fail "crm reload-web 没成功"
 as_operator loadtest run --operator CI --scripts "$LT_DIR" --smoke --vus 4 --duration 20s || fail "crm loadtest run 没成功"
 sudo test -s "$HOME_DIR/loadtest/loadtest-report.md" || fail "没有压测报告"

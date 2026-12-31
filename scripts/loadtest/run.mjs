@@ -18,6 +18,18 @@ import { render } from './report.mjs';
 import { DISABLED_BCRYPT, MARK_DOMAIN, containerOf, docker, target } from './seed.mjs';
 import { spawn } from 'node:child_process';
 import { request as httpsRequest } from 'node:https';
+import { rootCertificates } from 'node:tls';
+
+/**
+ * pinnedFetch 信任什么（crm-a-batch#4#2，#292 复审 🔴1）：web 正在用的 fullchain（叶 + 中间，Let's Encrypt 的不含根），外加 Node 自带的公共根证书；
+ * 并许"部分链"（allowPartialTrustChain，Node ≥ 22.9，压测镜像 node:22 是 22.24）：链停在 fullchain 里的中间证书上也算通。
+ * 只信 fullchain、不许部分链（改前）时，OpenSSL 要求链终止在自签的根上，fullchain 里没有根 → UNABLE_TO_GET_ISSUER_CERT，正式证书一定握手失败；
+ * CI 以前全用自签证书（叶自己就是根）测不出来。公共根那一份让老版本 Node（不认 allowPartialTrustChain）对正式证书也通。
+ * 域名照样按 servername 核（checkServerIdentity 默认），不跳过校验
+ */
+export function trustOf(pin) {
+  return { ca: [...rootCertificates, pin.ca], allowPartialTrustChain: true };
+}
 import { mergeSummaries } from './report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -195,7 +207,7 @@ export function pinnedFetch(pin) {
       if (u.hostname !== pin.domain) return reject(new Error(`只连 ${pin.domain}：${u.hostname}`));
       const body = opts.body ?? null;
       const req = httpsRequest(
-        { host: at.hostname, port: Number(at.port || 443), path: u.pathname + u.search, method: opts.method || 'GET', servername: pin.domain, ca: pin.ca, headers: { Host: pin.domain, ...(opts.headers || {}), ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) } },
+        { host: at.hostname, port: Number(at.port || 443), path: u.pathname + u.search, method: opts.method || 'GET', servername: pin.domain, ...trustOf(pin), headers: { Host: pin.domain, ...(opts.headers || {}), ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) } },
         (res) => {
           const chunks = [];
           res.on('data', (c) => chunks.push(c));
