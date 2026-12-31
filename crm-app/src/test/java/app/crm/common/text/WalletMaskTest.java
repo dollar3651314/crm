@@ -101,17 +101,84 @@ class WalletMaskTest {
     assertThat(WalletMask.mask(noDigit)).isEqualTo(noDigit);
     String noUpper = "Thats great news from yours 2389 updates";
     assertThat(WalletMask.mask(noUpper)).isEqualTo(noUpper);
+    String longWord = "订单备注 TransferNoteForCustomerAccountWhatsappGroup";
+    assertThat(WalletMask.mask(longWord)).as("贴字的 TRON 也要像随机串：长英文词不算").isEqualTo(longWord);
+    String oneLetter = "编号 a 52908400098527886E0F7030069857D2E4169EE";
+    assertThat(WalletMask.mask(oneLetter)).as("只有 1 位的段不并").isEqualTo(oneLetter);
   }
 
   @Test
-  @DisplayName("不打码：41 位十六进制整词、有一段少于 4 位的不并（0x 单独一段时后面 40 位自己打码）")
+  @DisplayName("不打码：41 位十六进制整词、中间有一段少于 4 位的不并；0x 单独一段照样并")
   void 边界() {
     String hex41 = HEX + "A";
     assertThat(WalletMask.mask("编号 " + hex41)).isEqualTo("编号 " + hex41);
     // 并起来正好 0x + 40 位，但中间有两段只有 2 位：不并
     String pieces = "编号 0x5290 8400 09 85 2788 6E0F 7030 0698 57D2 E416 9EE7";
     assertThat(WalletMask.mask(pieces)).isEqualTo(pieces);
+    // "0x" 单独一段（第一段可以只有 2 位）：并起来是完整地址，整段打码
     String head = "编号 0x 52908400098527886E0F7030069857D2E4169EE7";
-    assertThat(WalletMask.mask(head)).isEqualTo("编号 0x 529084…9EE7");
+    assertThat(WalletMask.mask(head)).isEqualTo("编号 0x5290…9EE7");
+  }
+
+  @Test
+  @DisplayName("TRON 贴着英文或数字写（addrT…、T…ok、1T…）：整段打码（#285 审查 🟡1）")
+  void TRON贴字() {
+    assertThat(WalletMask.mask("addr" + TRON)).isEqualTo("addrTvd9ER…eSZv");
+    assertThat(WalletMask.mask(TRON + "ok")).isEqualTo("Tvd9ER…eSZvok");
+    assertThat(WalletMask.mask("钱包1" + TRON + "已核")).isEqualTo("钱包1Tvd9ER…eSZv已核");
+  }
+
+  @Test
+  @DisplayName("TRON 按 4 位一组空格隔开（最后一段只剩 2 位）、第一段只有 2 位：整段打码（#285 审查 🟡1）")
+  void TRON短段() {
+    assertThat(WalletMask.mask("地址 Tvd9 ERMQ iVtG xUa8 hzkc 1kY3 ZFmv tCeS Zv 已核")).isEqualTo("地址 Tvd9ER…eSZv 已核");
+    assertThat(WalletMask.mask("地址 Tv d9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv")).isEqualTo("地址 Tvd9ER…eSZv");
+    assertThat(WalletMask.mask("地址 0x52 9084 0009 8527 886E 0F70 3006 9857 D2E4 169E E7")).isEqualTo("地址 0x5290…9EE7");
+  }
+
+  /**
+   * 新旧对比（#285 审查 🟡1）：一组固定的探针——#279 / #283 审查实测过的写法加 #285 审查找到的漏打，每条都必须打码。
+   * 以后改认法，跑这一组就知道有没有退回去。核法：把输出折成半角、去掉空白和零宽字符后，地址中段一个字都不剩，且有"…"。
+   */
+  static final java.util.List<String> PROBES = java.util.List.of(
+      "到账 " + EVM,
+      "到账 0X52908400098527886E0F7030069857D2E4169EE7",
+      "到账 0x52908400098527886e0f7030069857d2e4169ee7",
+      "地址" + HEX + "已核",
+      "addr" + HEX + "ok",
+      "(" + EVM + ")",
+      "address=" + EVM + "&chain=ERC20",
+      "地址：" + EVM + "。",
+      "地址 0x5290 8400 0985 2788 6E0F 7030 0698 57D2 E416 9EE7 已核",
+      "地址 5290 8400 0985 2788 6E0F 7030 0698 57D2 E416 9EE7 已核",
+      "地址 0x52908400 09852788 6E0F7030 069857D2 E4169EE7",
+      "地址 0x5290\u30008400\u30000985\u30002788\u30006E0F\u30007030\u30000698\u300057D2\u3000E416\u30009EE7",
+      "地址 0x5290\u00a08400\u00a00985\u00a02788\u00a06E0F\u00a07030\u00a00698\u00a057D2\u00a0E416\u00a09EE7",
+      "地址 0x5290840009852788\u200B6E0F7030069857D2E4169EE7",
+      "地址\n0x5290 8400 0985 2788\n6E0F 7030 0698 57D2 E416 9EE7",
+      "地址 ０ｘ52908400098527886E0F7030069857D2E4169EE7",
+      "地址 ０ｘ５２９０８４０００９８５２７８８６Ｅ０Ｆ７０３００６９８５７Ｄ２Ｅ４１６９ＥＥ７",
+      "收到 " + TRON,
+      "地址" + TRON + "已核",
+      "地址 Ｔvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv",
+      "地址 Tvd9ER\u3000MQiVtGxUa8hzkc1kY3ZF\u200Bmvt CeSZv",
+      "地址 Tvd9ERMQ iVtGxUa8 hzkc1kY3 ZFmvtCeS Zv",
+      "两个地址 " + EVM + " 和 " + TRON,
+      "addr" + TRON,
+      TRON + "ok",
+      "1" + TRON,
+      "地址 Tvd9 ERMQ iVtG xUa8 hzkc 1kY3 ZFmv tCeS Zv",
+      "地址 Tv d9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv",
+      "地址 0x 5290 8400 0985 2788 6E0F 7030 0698 57D2 E416 9EE7");
+
+  @Test
+  @DisplayName("新旧对比：固定的一组探针（#279 / #283 / #285 审查实测的写法）每条都打码")
+  void 探针都打码() {
+    for (String probe : PROBES) {
+      String shown = WalletMask.mask(probe);
+      String flat = java.text.Normalizer.normalize(shown, java.text.Normalizer.Form.NFKC).replaceAll("[\\s\\u200B]", "");
+      assertThat(shown).as("探针：%s", probe).contains("…");
+      assertThat(flat).as("探针：%s → %s", probe, shown).doesNotContainIgnoringCase("8527886E0F7030069857D2").doesNotContain("MQiVtGxUa8hzkc1kY3");
+    }
   }
 }

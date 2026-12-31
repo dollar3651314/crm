@@ -13,9 +13,11 @@ import java.util.regex.Pattern;
  * <p>认法：
  * <ol>
  *   <li>先按 NFKC 把全角折成半角（{@code Ｔ}、{@code ０ｘ}、全角空格），去掉零宽、方向控制这类看不见的字；
- *   <li>按"字母数字连成的一段"切词（汉字、标点都是边界），一个词整段是地址才算（贴着英文字母写的，词里前后不挨十六进制的 40～44 位十六进制段也算，见 {@link #GLUED_EVM}）——EVM：可有可无的 {@code 0x / 0X} + <b>正好</b> 40 位十六进制；
+ *   <li>按"字母数字连成的一段"切词（汉字、标点都是边界），一个词整段是地址才算（贴着字母数字写的也认：词里前后不挨十六进制的 40～44 位十六进制段，见 {@link #GLUED_EVM}；
+ *       词里从某个 T 起的 34 位 base58、像随机串的，见 {@link #gluedTron}）——EVM：可有可无的 {@code 0x / 0X} + <b>正好</b> 40 位十六进制；
  *       TRON：{@code T} + <b>正好</b> 33 位 base58。64 位的交易哈希不是地址，不打（公开的链上数据，对账要用）；
- *   <li>地址被空格拆成几段时（"0x5290 8400 …"）：相邻几段只隔着空白、每段至少 4 位，并起来整体符合上面的格式才算；
+ *   <li>地址被空格拆成几段时（"0x5290 8400 …"）：相邻几段只隔着空白，第一段、最后一段至少 2 位（"0x"、"TQ"、TRON 按 4 位一组剩下的 2 位），中间每段至少 4 位，
+ *       并起来整体符合上面的格式才算（crm-scope-fix#3#2，#285 审查 🟡1）；
  *       而且 EVM 不带 0x 时要有 a～f 字母、TRON 要有数字和 T 以外的大写字母——空格隔开的金额、单号、英文句子不会被并成"地址"。
  * </ol>
  * 找到的地址在原文里从第一个字到最后一个字整段换成"前 6 + … + 后 4"（按折好的写法），夹在中间的空格一起换掉。
@@ -33,8 +35,12 @@ public final class WalletMask {
    * 64 位交易哈希够不上；整个词正好是哈希的也不会被这里认成地址。
    */
   static final Pattern GLUED_EVM = Pattern.compile("(?<![0-9a-fA-F])(?:0[xX])?[0-9a-fA-F]{40,44}(?![0-9a-fA-F])");
-  /** 并段时每段最少几位 */
+  /** 并段时中间每段最少几位 */
   static final int MIN_PIECE = 4;
+  /** 并段时第一段、最后一段最少几位 */
+  static final int MIN_EDGE = 2;
+  /** TRON 地址的长度（T + 33 位） */
+  static final int TRON_LEN = 34;
   /** 最长的地址（0x + 40 位） */
   static final int MAX_LEN = 42;
 
@@ -73,12 +79,14 @@ public final class WalletMask {
         joined.append(word(sk, words.get(e)));
         if (joined.length() > MAX_LEN) break;
         boolean split = e > w;
-        // 拆开写的每一段都要够长：有一段短的，这一串就不再往后并
-        if (split && (words.get(e).len() < MIN_PIECE || words.get(w).len() < MIN_PIECE)) break;
+        // 拆开写的：第一段至少 2 位（"0x"、"TQ"），中间每段至少 4 位；最后一段可以短（34 位 TRON 按 4 位一组，最后剩 2 位），
+        // 短的那段只能当最后一段，并完这段就不再往后并
+        if (split && (words.get(w).len() < MIN_EDGE || words.get(e).len() < MIN_EDGE)) break;
         if (address(joined.toString(), split)) {
           hit = e;
           hitText = joined.toString();
         }
+        if (split && words.get(e).len() < MIN_PIECE) break;
       }
       if (hit >= 0) {
         int from = sk.get(words.get(w).start()).from();
@@ -91,6 +99,17 @@ public final class WalletMask {
       // 贴着英文字母的（"addr<40 位>ok"）：词里面找十六进制段，前后不是十六进制
       Word one = words.get(w);
       String ws = word(sk, one);
+      // 贴着字母数字的 TRON（"addrT…"、"T…ok"、"1T…"）：base58 没有分隔符可借，从词里每个 T 起取 34 位，
+      // 整段是 base58、像随机串（有数字、有 T 以外的大写）才算；从左往右取第一个
+      int t = gluedTron(ws);
+      if (t >= 0) {
+        int from = sk.get(one.start() + t).from();
+        int to = sk.get(one.start() + t + TRON_LEN - 1).to();
+        out.append(text, copied, from).append(cut(ws.substring(t, t + TRON_LEN)));
+        copied = to;
+        w++;
+        continue;
+      }
       Matcher m = GLUED_EVM.matcher(ws);
       while (m.find()) {
         // 整个词就是这一段的不归这里管（整词已按"正好 40 位"判过）；纯数字的是单号金额，不是地址
@@ -104,6 +123,16 @@ public final class WalletMask {
     }
     if (copied == 0) return text;
     return out.append(text, copied, text.length()).toString();
+  }
+
+  /** 词里第一个贴着别的字的 TRON 地址的起点；没有为 -1。整个词正好是地址的已按整词判过，这里只管词比地址长的 */
+  static int gluedTron(String ws) {
+    if (ws.length() <= TRON_LEN) return -1;
+    for (int i = ws.indexOf('T'); i >= 0 && i + TRON_LEN <= ws.length(); i = ws.indexOf('T', i + 1)) {
+      String c = ws.substring(i, i + TRON_LEN);
+      if (TRON.matcher(c).matches() && address(c, true)) return i;
+    }
+    return -1;
   }
 
   /** 有 a～f 字母或 0x 前缀（十六进制地址几乎不会全是数字） */
