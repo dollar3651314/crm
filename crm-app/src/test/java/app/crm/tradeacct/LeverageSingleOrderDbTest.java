@@ -47,9 +47,16 @@ class LeverageSingleOrderDbTest {
   }
 
   @Autowired MtLeverageService service;
+  @Autowired app.crm.common.dispatch.AfterCommitDispatcher dispatcher;
   @Autowired Customers customers;
   @Autowired JdbcTemplate jdbc;
   @Autowired Environment env;
+  @Autowired javax.sql.DataSource ds;
+
+  /** crm-async-dispatch#1：档位内发 MT5 交给了发送线程，等它做完再看结果（只等、不改断言） */
+  private void idle() {
+    app.crm.testsupport.DispatchIdle.await(dispatcher);
+  }
 
   long customerId;
 
@@ -70,9 +77,10 @@ class LeverageSingleOrderDbTest {
     CountDownLatch h = GW.updateHold.getAndSet(null);
     if (h != null) h.countDown();
     assertThat(GW.badParams).isEmpty();
-    jdbc.update("DELETE FROM mt_change WHERE login=?", LOGIN);
-    jdbc.update("DELETE FROM mt_leverage_order WHERE login=?", LOGIN);
-    jdbc.update("DELETE FROM mt_account WHERE login=?", LOGIN);
+    idle();
+    jdbc.update("DELETE FROM mt_change WHERE login BETWEEN ? AND ?", LOGIN, LOGIN + 10);
+    jdbc.update("DELETE FROM mt_leverage_order WHERE login BETWEEN ? AND ?", LOGIN, LOGIN + 10);
+    jdbc.update("DELETE FROM mt_account WHERE login BETWEEN ? AND ?", LOGIN, LOGIN + 10);
   }
 
   private long orders() {
@@ -105,6 +113,7 @@ class LeverageSingleOrderDbTest {
       assertThat(orders()).isEqualTo(1);
       hold.countDown();
       assertThat(first.get(30, TimeUnit.SECONDS).get("direct")).isEqualTo(true);
+      idle();
     } finally {
       ex.shutdownNow();
     }
@@ -112,6 +121,51 @@ class LeverageSingleOrderDbTest {
     GW.updateHold.set(null);
     assertThat(code(() -> service.apply(customerId, LOGIN, 500, null, null))).as("上一张结束了，可以再交").isEqualTo("OK");
     assertThat(orders()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("crm-async-dispatch#1（#273 审查 🟡1）：10 位客户同时档位内改杠杆、MT5 卡着不回：10 个请求都在 MT5 回应前返回（池 10 条），"
+      + "发 MT5 时不占连接；放开后 10 张都改好、MT5 各收到 1 次")
+  void tenConcurrentInTierDoNotStarve() throws Exception {
+    int n = 10;
+    long[] cust = new long[n];
+    for (int i = 0; i < n; i++) {
+      String email = "levpool-" + i + "-" + System.nanoTime() + "@example.test";
+      cust[i] = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "改杠杆并发",
+          null, null, "自然流量", null, "127.0.0.1", LocalDateTime.of(2026, 12, 30, 1, 0)));
+      customers.setStatus(cust[i], Customers.ACTIVE, "STAFF", 1L, LocalDateTime.now());
+      jdbc.update("INSERT INTO mt_account (login, customer_id, account_type_code, group_name, leverage, balance, credit, status, synced_at)"
+          + " VALUES (?,?,'STANDARD','real\\\\standard',100,0,0,'ACTIVE',?)", LOGIN + 1 + i, cust[i], LocalDateTime.now());
+    }
+    com.zaxxer.hikari.HikariDataSource hikari = (com.zaxxer.hikari.HikariDataSource) java.util.Objects.requireNonNullElse(
+        org.springframework.aop.framework.AopProxyUtils.getSingletonTarget(ds), ds);
+    CountDownLatch hold = new CountDownLatch(1);
+    GW.updateHold.set(hold);
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService ex = Executors.newFixedThreadPool(n);
+    try {
+      List<Future<String>> fs = new ArrayList<>();
+      for (int i = 0; i < n; i++) {
+        int k = i;
+        fs.add(ex.submit(() -> {
+          start.await(10, TimeUnit.SECONDS);
+          return code(() -> service.apply(cust[k], LOGIN + 1 + k, 200, "并发", null));
+        }));
+      }
+      start.countDown();
+      List<String> out = new ArrayList<>();
+      for (Future<String> f : fs) out.add(f.get(20, TimeUnit.SECONDS));
+      assertThat(out).as("10 个请求都在 MT5 回应前返回").containsOnly("OK").hasSize(n);
+      assertThat(GW.updateEntered.tryAcquire(3, 20, TimeUnit.SECONDS)).as("3 个发送线程正卡在 MT5 上").isTrue();
+      assertThat(hikari.getHikariPoolMXBean().getActiveConnections()).as("发 MT5 时不占连接").isZero();
+    } finally {
+      ex.shutdownNow();
+    }
+    hold.countDown();
+    idle();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE login BETWEEN ? AND ? AND status='DONE'", Long.class, LOGIN + 1, LOGIN + n))
+        .isEqualTo(n);
+    assertThat(GW.params("user/update")).hasSize(n);
   }
 
   @Test
@@ -144,6 +198,7 @@ class LeverageSingleOrderDbTest {
       assertThat(out).as(out.toString()).containsOnlyOnce("OK");
       assertThat(out.stream().filter("LEVERAGE_PENDING"::equals).count()).isEqualTo(threads - 1L);
       assertThat(orders()).isEqualTo(1);
+      idle();
       assertThat(GW.params("user/update")).hasSize(1);
     } finally {
       ex.shutdownNow();

@@ -5,6 +5,7 @@ import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
+import app.crm.common.dispatch.AfterCommitDispatcher;
 import app.crm.common.docno.DocNo;
 import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
@@ -25,7 +26,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -41,12 +41,14 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 恢复扫描（{@link MtLeverageJob} 每分钟调 {@link #scanStale}）：已通过 60 秒还没发出去的重发；发出 30 秒没结果转不明；
  * 不明的每 5 分钟查一次 {@code user/get}，发出 30 分钟还不明转待人工（MANUAL，R-15-07）。
  *
- * <p>发送在审批通过的事务<b>提交之后</b>（{@link TransactionSynchronization#afterCommit}），网络调用不占审批事务；
+ * <p>发送在审批通过的事务<b>提交之后</b>交给发送线程（{@link AfterCommitDispatcher}，crm-async-dispatch#1），网络调用不占审批事务、也不占请求的连接；
+ * 发送线程没发成（进程重启、队列满）的由上面的扫描 60 秒后重发，{@link #send} 的条件更新认领保证只发一次；
  * 发送前先把自己的变更记成 CRM（{@link MtSync#noteLocalChange}），B2-2 同步不会把自己的改杠杆当成外部篡改。
  */
 @Service
 public class MtLeverageService {
   private static final Logger log = LoggerFactory.getLogger(MtLeverageService.class);
+  private final AfterCommitDispatcher dispatcher;
   public static final String TYPE = "MT_LEV";
   static final int LEV_MIN = 1;
   /** 杠杆上限跟 mt5-sim / MT5 一致：1～1000（🔴B：去掉 2000 档） */
@@ -82,7 +84,8 @@ public class MtLeverageService {
   private final RestoreGate restore;
 
   public MtLeverageService(JdbcTemplate jdbc, @org.springframework.context.annotation.Lazy ApprovalCenter approvals, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, java.time.Clock clock, PlatformTransactionManager txm, TradeNotices notices, RestoreGate restore) {
+      Audit audit, java.time.Clock clock, PlatformTransactionManager txm, TradeNotices notices, RestoreGate restore, AfterCommitDispatcher dispatcher) {
+    this.dispatcher = dispatcher;
     this.restore = restore;
     this.notices = notices;
     this.jdbc = jdbc;
@@ -487,17 +490,14 @@ public class MtLeverageService {
     }, admin ? new Object[0] : new Object[] {customerId});
   }
 
-  /** 审批通过后：在同一个事务里注册“提交后再发”，不占着审批事务做网络 */
+  /** 审批通过后：在同一个事务里登记"提交后交给发送线程"（crm-async-dispatch#1），不占着审批事务和请求的连接做网络 */
   public void sendAfterCommit(long orderId) {
     if (TransactionSynchronizationManager.isSynchronizationActive()) {
-      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-        @Override
-        public void afterCommit() {
-          try {
-            send(orderId);
-          } catch (RuntimeException e) {
-            log.warn("改杠杆单 {} 通过后发送失败：{}", orderId, e.getMessage());
-          }
+      dispatcher.afterCommit("改杠杆单 " + orderId + " 发 MT5", () -> {
+        try {
+          send(orderId);
+        } catch (RuntimeException e) {
+          log.warn("改杠杆单 {} 通过后发送失败：{}", orderId, e.getMessage());
         }
       });
     } else {

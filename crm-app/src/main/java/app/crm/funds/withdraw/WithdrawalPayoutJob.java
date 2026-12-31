@@ -28,6 +28,21 @@ public class WithdrawalPayoutJob {
     }
   }
 
+  /**
+   * crm-async-dispatch#1：每 1 分钟补发"付款中、没有付款编号、2 分钟没人在发"的单（提交后交给发送线程后进程重启、队列满、发到一半挂了）。
+   * TG-1 有没有上线都补（不靠按单号查）。
+   */
+  @Scheduled(fixedDelayString = "${crm.withdraw.payout-redispatch-ms:60000}",
+      initialDelayString = "${crm.withdraw.payout-redispatch-initial-delay-ms:45000}")
+  public void redispatch() {
+    try {
+      int n = service.redispatchRound();
+      if (n > 0) log.info("出金付款中补发 {} 笔", n);
+    } catch (RuntimeException e) {
+      log.warn("出金付款中补发失败，下一轮再试", e);
+    }
+  }
+
   @Scheduled(fixedDelayString = "${crm.withdraw.payout-query-ms:300000}",
       initialDelayString = "${crm.withdraw.payout-query-initial-delay-ms:60000}")
   public void query() {
