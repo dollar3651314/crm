@@ -7,8 +7,6 @@ import app.crm.common.error.BizException;
 import app.crm.funds.api.FundTxService;
 import app.crm.recon.api.ReconDiffs;
 import app.crm.sales.api.PerfEvents;
-import java.time.Clock;
-import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,12 +30,11 @@ public class WithdrawalRejudgeService {
   private final PerfEvents perf;
   private final Audit audit;
   private final JdbcTemplate jdbc;
-  private final Clock clock;
   private final TransactionTemplate tx;
   private final app.crm.customer.api.Customers customers;
 
   public WithdrawalRejudgeService(ReconDiffs diffs, WithdrawalRepo repo, WithdrawalPayoutService payouts, FundTxService funds, PerfEvents perf,
-      Audit audit, JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm, app.crm.customer.api.Customers customers) {
+      Audit audit, JdbcTemplate jdbc, PlatformTransactionManager txm, app.crm.customer.api.Customers customers) {
     this.customers = customers;
     this.diffs = diffs;
     this.repo = repo;
@@ -46,7 +43,6 @@ public class WithdrawalRejudgeService {
     this.perf = perf;
     this.audit = audit;
     this.jdbc = jdbc;
-    this.clock = clock;
     this.tx = new TransactionTemplate(txm);
   }
 
@@ -79,8 +75,7 @@ public class WithdrawalRejudgeService {
         throw new BizException(409, "WITHDRAWAL_STATE", "这张出金单不是已退回钱包（现在是 " + row.status() + "），不能改判");
       }
       funds.rejudgeWithdrawalDone(id, actor, "改判已完成（对账差异 " + diffId + "）：" + why);
-      Instant at = clock.instant();
-      perf.record(PerfEvents.WITHDRAW, row.txNo(), row.customerId(), at, row.amount().negate());
+      perf.recordNow(PerfEvents.WITHDRAW, row.txNo(), row.customerId(), row.amount().negate());
       Map<String, Object> after = new LinkedHashMap<>();
       after.put("status", "DONE");
       after.put("diffId", diffId);
