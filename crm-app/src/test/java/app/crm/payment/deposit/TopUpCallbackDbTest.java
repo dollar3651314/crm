@@ -10,6 +10,7 @@ import app.crm.common.error.BizException;
 import app.crm.common.time.ServerTime;
 import app.crm.funds.adjustment.AdjustmentService;
 import app.crm.payment.fake.FakeTopUp;
+import app.crm.testsupport.PinnableClock;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -32,6 +33,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -47,6 +51,22 @@ class TopUpCallbackDbTest {
   static {
     TOPUP.start();
   }
+
+  /**
+   * crm-fixes-c#1：服务的时钟换成平时跟着真实时间走、能按住的时钟。时间戳差 ±300 秒的边界用例按住时钟再算，
+   * 用例和服务拿到同一刻（原来用例先取 Instant.now()、服务稍后再取，跨一秒时"晚 301 秒"变成差 300 被判有效，偶发红）。
+   */
+  @TestConfiguration
+  static class PinClock {
+    @Bean
+    @Primary
+    PinnableClock pinnableClock() {
+      return new PinnableClock();
+    }
+  }
+
+  @Autowired
+  PinnableClock clock;
 
   @DynamicPropertySource
   static void props(DynamicPropertyRegistry r) {
@@ -81,6 +101,7 @@ class TopUpCallbackDbTest {
 
   @AfterEach
   void tearDown() {
+    clock.release();
     // 只增表不给运行账号 DELETE；用唯一客户号 / 事件号隔离断言，不清理生产表。
     // 入金开关是共用表 sys_param 里的两行：用例切过就删掉（照 AdminDepositSwitchHttpTest，SharedRowsGuard 核）
     jdbc.update("DELETE FROM sys_param WHERE param_key IN ('DEPOSIT_ENABLED','DEPOSIT_PAUSE_REASON')");
@@ -154,8 +175,10 @@ class TopUpCallbackDbTest {
     long c = newCustomer("TRC20");
     FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
     // B8-5（13.8 第 5 条）签名对、时间戳差 290 秒的照收：第一次投递就用 290 秒前签的（本类不为它多建客户、多入一笔——入金写只增的业绩事件，删不掉，#145 残留行）
-    FakeTopUp.Callback at290 = TOPUP.signedAt(cb, java.time.Instant.now().getEpochSecond() - 290);
+    // 按住时钟：服务验时间戳时和这里同一刻（crm-fixes-c#1）
+    FakeTopUp.Callback at290 = TOPUP.signedAt(cb, clock.pinNow().getEpochSecond() - 290);
     Map<String, Object> first = callback.handle(at290.body(), at290.headers());
+    clock.release();
     assertThat(first.get("accepted")).as("签名对、差 290 秒照收").isEqualTo(true);
     FakeTopUp.Callback again = TOPUP.redeliver(cb);
 
@@ -221,12 +244,15 @@ class TopUpCallbackDbTest {
 
     // B8-5（13.8 第 5 条）：时间戳差 300 秒以上（早 301 秒、晚 301 秒）→ 401、不入账（同一位客户另一笔，不多建客户）
     FakeTopUp.Callback cb2 = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
-    long now = java.time.Instant.now().getEpochSecond();
+    // 按住时钟（crm-fixes-c#1）：原来这里取 Instant.now()、服务验签时再取一次，中间跨一秒"晚 301 秒"就成了差 300 秒、被判有效（偶发红）。
+    // 按住后两边同一刻：差 301 一定拒；差 290 照收见上面 duplicateSameAmountIsReplayedNotBooked（同样按住）
+    long now = clock.pinNow().getEpochSecond();
     for (long at : new long[] {now - 301, now + 301}) {
       FakeTopUp.Callback old = TOPUP.signedAt(cb2, at);
       assertThatThrownBy(() -> callback.handle(old.body(), old.headers()))
           .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("TOPUP_SIGNATURE"));
     }
+    clock.release();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb2.eventId())).isZero();
   }
 
