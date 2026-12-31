@@ -27,7 +27,10 @@ const BASE = ['class XRepo {', '  void a() {', '    jdbc.update("UPDATE fund_tx 
 const LOCKED = ['class XRepo {', '  void a() {', '    jdbc.queryForObject("SELECT id FROM fund_tx WHERE id = ? FOR UPDATE", Long.class, id);', '    jdbc.update("UPDATE fund_tx SET note = ? WHERE id = ?", n, id);', '  }', '}'];
 const LOCK_DIFF = diffOf(F, BASE, LOCKED);
 const GOOD = '## 做了什么\n加锁\n\n## 回退验证\n- 回退 XRepo.java 的 FOR UPDATE → XConcurrencyTest.两个人同时提交只成功一个 红\n\n## 别的\nx';
-const run = (diff, body, event = 'pull_request') => check({ diff, body, event }).problems;
+/** 假的用例索引：类名 → 文件内容 */
+const TESTS = { XConcurrencyTest: 'class XConcurrencyTest { @Test void 两个人同时提交只成功一个() {} }', XTest: 'class XTest { @Test void a() {} }' };
+const tests = (c) => TESTS[c] ?? null;
+const run = (diff, body, event = 'pull_request') => check({ diff, body, event, tests }).problems;
 
 test('主流程：碰到 FOR UPDATE 的 PR 没写"## 回退验证" → 红，列出位置和要写什么；补上一行"回退 … → … 红" → 绿', () => {
   const p = run(LOCK_DIFF, '## 做了什么\n加锁');
@@ -115,6 +118,9 @@ test('绕过：脚本整体跑（git 仓库里真 diff、PR_BODY 环境变量）
     g('config', 'user.name', 't');
     mkdirSync(join(d, 'crm-app/src/main/java/app/crm/funds'), { recursive: true });
     writeFileSync(join(d, F), BASE.join('\n') + '\n');
+    // crm-revert-check#2：用例要在 src/test 里真有
+    mkdirSync(join(d, 'crm-app/src/test/java/app/crm/funds'), { recursive: true });
+    writeFileSync(join(d, 'crm-app/src/test/java/app/crm/funds/XConcurrencyTest.java'), TESTS.XConcurrencyTest);
     g('add', '.');
     g('commit', '-qm', 'base');
     g('checkout', '-qb', 'feature');
@@ -131,7 +137,50 @@ test('绕过：脚本整体跑（git 仓库里真 diff、PR_BODY 环境变量）
     assert.equal(r2.status, 0, r2.stdout + r2.stderr);
     assert.match(r2.stdout, /回退验证检查通过：碰到 1 处并发 \/ 状态代码/);
     assert.equal(go('', 'push').status, 0);
+    const r3 = go(GOOD.replace('XConcurrencyTest', 'YConcurrencyTest'), 'pull_request');
+    assert.equal(r3.status, 1, '用例名在仓库里找不到');
+    assert.match(r3.stdout, /YConcurrencyTest 在 src\/test 里找不到/);
   } finally {
     rmSync(d, { recursive: true, force: true });
   }
 });
+
+test('crm-revert-check#2（#295 审查 🟡1）绕过：否定写法——"→ XTest 没红 / 不红 / 未红 / 没有红 / 没变红 / 仍绿 / 还是绿"都不合格；同一节里有一行没红，别的行写红也不行', () => {
+  for (const tail of ['没红', '不红', '未红', '没有红', '没变红', '不会红', '仍绿', '仍然绿', '还是绿', '依然是绿', '照样全绿', '没红（意外）']) {
+    const b = `## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a ${tail}`;
+    const p = run(LOCK_DIFF, b);
+    assert.ok(p.length > 0, b);
+    assert.match(p[0], /写的是没红/, b);
+  }
+  const mixed = '## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a 红\n- 回退 XRepo.java 的 status 条件 → XTest.a 没红';
+  assert.match(run(LOCK_DIFF, mixed)[0], /写的是没红/);
+  // 左边出现"不"字（比如"改回不加锁"）不算否定
+  assert.deepEqual(run(LOCK_DIFF, '## 回退验证\n- 回退 XRepo.java 的 FOR UPDATE（改回不加锁）→ XConcurrencyTest.两个人同时提交只成功一个 红'), []);
+});
+
+test('crm-revert-check#2（#295 审查 🟡2）绕过：用例名不存在、方法不存在、没写用例名、左边没提触发的文件、整节写在 HTML 注释里，都不合格', () => {
+  const cases = [
+    ['## 回退验证\n- 回退 XRepo.java 的锁 → NoSuchTest 红', /NoSuchTest 在 src\/test 里找不到/],
+    ['## 回退验证\n- 回退 XRepo.java 的锁 → XTest.不存在的方法 红', /XTest 里没有 不存在的方法/],
+    ['## 回退验证\n- 回退 XRepo.java 的锁 → 并发用例 红', /箭头右边没写用例名/],
+    ['## 回退验证\n- 回退 别的Service.java 的锁 → XTest.a 红', /箭头左边没提到这次触发检查的文件（XRepo 之一）/],
+    ['## 回退验证\n- 回退 XRepository.java 的锁 → XTest.a 红', /箭头左边没提到/],
+    ['<!--\n## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a 红\n-->', /没有"## 回退验证"一节/],
+    ['## 回退验证\n<!-- - 回退 XRepo.java 的锁 → XTest.a 红 -->', /没有一行/],
+    ['## 回退验证\n<!-- 没闭合的注释\n- 回退 XRepo.java 的锁 → XTest.a 红', /没有一行/],
+  ];
+  for (const [b, want] of cases) {
+    const p = run(LOCK_DIFF, b);
+    assert.ok(p.length > 0, b);
+    assert.match(p[0], want, b);
+  }
+  // 合格的写法：文件名带不带 .java、带路径都行；只写类名（不写方法）也行；注释外面写的照算
+  for (const b of [
+    '## 回退验证\n- 回退 XRepo 第 3 行的锁 → XTest 红',
+    '## 回退验证\n- 回退 crm-app/src/main/java/app/crm/funds/XRepo.java:3 → XTest.a 红',
+    '<!-- 草稿 -->\n## 回退验证\n- 回退 XRepo.java 的锁 -> XConcurrencyTest.两个人同时提交只成功一个 红',
+  ]) assert.deepEqual(run(LOCK_DIFF, b), [], b);
+  // 只调 checkBody、不给上下文：不核文件和用例（给 #1 的单元用例用）
+  assert.equal(checkBody('## 回退验证\n- 回退 Y.java → NoSuchTest 红').ok, true);
+});
+
