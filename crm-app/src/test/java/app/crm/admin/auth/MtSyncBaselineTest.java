@@ -192,6 +192,20 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("LB-11（crm-scope-fix#3，#283 审查 🟡2）：基线页最近一条的发起原因里的钱包地址只留前 6 后 4（库里原文不动）")
+  void 原因打码() throws Exception {
+    eightThenThree();
+    Who sa = who("sa", "基线超管打码");
+    String raw = "客户 0X52908400098527886E0F7030069857D2E4169EE7 的账号已在 MT5 删除";
+    post(BASE, sa, Map.of("reason", raw)).andExpect(status().isOk());
+    long id = jdbc.queryForObject("SELECT id FROM mt_sync_baseline ORDER BY id DESC LIMIT 1", Long.class);
+    assertThat(getOk(BASE, sa).get("latest").get("reason").asString()).isEqualTo("客户 0X5290…9EE7 的账号已在 MT5 删除");
+    assertThat(jdbc.queryForObject("SELECT reason FROM mt_sync_baseline WHERE id = ?", String.class, id)).isEqualTo(raw);
+    // 收尾：取消（审批单跟着撤回，不留在审的单）
+    post(BASE + "/" + id + "/cancel", sa, Map.of("reason", "用例收尾")).andExpect(status().isOk());
+  }
+
+  @Test
   @DisplayName("项目地图第 92 条：超管自己发起、自己在审批中心确认 → 放行；基线审计标\"管理员单人完成\"、审批中心发 ADMIN_ALONE 高级提醒；下一轮同步照实际数通过")
   void 超管单人完成() throws Exception {
     eightThenThree();

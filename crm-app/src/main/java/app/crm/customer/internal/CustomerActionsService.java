@@ -70,7 +70,7 @@ public class CustomerActionsService {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong("id"));
           m.put("staffName", rs.getString("staff_name"));
-          m.put("content", rs.getString("content"));
+          m.put("content", app.crm.common.text.WalletMask.mask(rs.getString("content")));
           m.put("at", wall(at));
           return m;
         }, args.toArray());

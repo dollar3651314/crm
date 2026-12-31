@@ -150,7 +150,7 @@ public class RestoreCheckService {
         cm.put("at", wall(c.receivedAtUtc()));
         cm.put("status", c.status());
         cm.put("txid", c.txid());
-        cm.put("reason", c.reason());
+        cm.put("reason", app.crm.common.text.WalletMask.mask(c.reason())); // LB-11（crm-scope-fix#3）
         cm.put("held", "RESTORE_HELD".equals(c.handleResult()));
         list.add(cm);
       }
@@ -204,9 +204,9 @@ public class RestoreCheckService {
         + " FROM restore_payout_check WHERE fund_tx_id IN (" + in + ") AND kind=? AND restore_at_utc=?", rs -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("verdict", rs.getString("verdict"));
-          m.put("topupRef", rs.getString("topup_ref"));
+          m.put("topupRef", app.crm.common.text.WalletMask.mask(rs.getString("topup_ref"))); // LB-11（crm-scope-fix#3）
           m.put("txHash", rs.getString("tx_hash"));
-          m.put("note", rs.getString("note"));
+          m.put("note", app.crm.common.text.WalletMask.mask(rs.getString("note"))); // LB-11（crm-scope-fix#3）
           m.put("prevStatus", rs.getString("prev_status"));
           m.put("checkedAt", wall(rs.getObject("checked_at_utc", LocalDateTime.class)));
           m.put("staffName", rs.getString("staff_name"));

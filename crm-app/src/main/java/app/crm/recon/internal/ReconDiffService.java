@@ -233,7 +233,7 @@ public class ReconDiffService {
           m.put("claimedAt", rs.getObject("claimed_at_utc", LocalDateTime.class));
           m.put("adjustmentFundTxId", rs.getObject("adjustment_fund_tx_id", Long.class));
           m.put("handleMethod", rs.getString("handle_method"));
-          m.put("handleReason", rs.getString("handle_reason"));
+          m.put("handleReason", app.crm.common.text.WalletMask.mask(rs.getString("handle_reason")));
           m.put("handledAt", rs.getObject("handled_at_utc", LocalDateTime.class));
           m.put("handleFundTxId", rs.getObject("handle_fund_tx_id", Long.class));
           // R-13-06：没处理完超过 24 小时标红（含等调账的）；等调账超过 3 天另标（N17 ④）
