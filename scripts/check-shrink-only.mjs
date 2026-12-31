@@ -82,6 +82,7 @@ export const MENTIONS_ONLY = {
   [ARCH + 'AdminEndpointsListedTest.java']: '说明豁免表 adminEntryExempt.json（check-admin-entries 和目标分支比）',
   'web/admin/src/config/adminEndpoints.json': '全部接口清单（不是只减不增的名单），说明里提到豁免表',
   [ARCH + 'GapInsertTest.java']: '规则 18 的测试，名单是 GapInsertBaseline',
+  'crm-app/src/test/java/app/crm/payment/deposit/TopUpCallbackDbTest.java': '注释里说明为什么在事务里回滚（残留名单是 LeftoverRowsBaseline），自己不是名单',
   'scripts/check-shrink-only.mjs': '本检查脚本自己（名单清单 LISTS 就在这里）',
   'scripts/check-shrink-only.test.mjs': '本检查脚本的测试（反例里写的是假名单）',
   'scripts/check-leak-baseline.mjs': '编号泄露基线的比对脚本，名单在 ExternalIdLeakContractTest（已登记 coveredBy）',

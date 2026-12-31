@@ -74,8 +74,9 @@ public class TopUpCallbackService {
   private final MtAlerts alerts;
   private final TemplateMailer mailer;
   /**
-   * 回调"迟到"的门槛（秒，默认 60；crm-a-batch#2#6，#302 审查 🟡1）：TopUP 给的到账时刻和 crm 现在相差超过它，业绩按 TopUP 到账时刻记（{@code record}），
-   * 不超过按"现在"的 MT5 时钟记（{@code recordNow}）。60 秒的理由：正常回调到账后几秒内就到，网关取样的时钟偏差告警线也在秒级，60 秒远大于两者；
+   * 回调"迟到"的门槛（秒，默认 60，application.yml 的 crm.payment.topup.callback-late-seconds；crm-a-batch#2#6，#302 审查 🟡1）：crm 现在比 TopUP 给的到账时刻
+   * 晚了超过它，业绩按 TopUP 到账时刻记（{@code record}），否则按"现在"的 MT5 时钟记（{@code recordNow}）。只看"晚"这一边（crm-a-batch#2#7，#302 复审 🟢2）：
+   * TopUP 时刻在未来（TopUP 时钟快）按现在记，业绩时刻不会落在未来、跨到第二天。60 秒的理由：正常回调到账后几秒内就到，网关取样的时钟偏差告警线也在秒级，60 秒远大于两者；
    * 超过 60 秒基本是 TopUP 重发（crm 回错、超时）——这时 TopUP 的到账时刻才是钱真正到的时候，按"现在"记会把中途换了销售的入金记给新销售。
    * 门槛内仍用 MT5 时钟，是为了和销售分配段同一把钟（TopUP 时钟和 MT5 时钟的差没取样）。
    */
@@ -149,12 +150,9 @@ public class TopUpCallbackService {
     String crmChain = chain(data);
     String address = data.path("address").asString(null);
     String txid = data.path("txid").asString(null);
-    // TopUP 给的到账时刻；没给或解析不出为 null（crm-a-batch#2#6：以前解析不出整个回调抛错）
-    Instant topUpAt = topUpTime(data);
-    // ftdAt：首次入金时刻（customer.ftd_at）用；TopUP 没给时用 crm 时钟兜底。这个兜底值只写 ftd_at，不当业绩时刻（#302 审查 🟢2）：
-    // 业绩时刻看 perfAt——TopUP 时刻迟到超过门槛才用它，否则（含没给）为 null，book 里按"现在"的 MT5 时钟记
-    Instant at = topUpAt != null ? topUpAt : clock.instant();
-    Instant perfAt = perfAt(topUpAt);
+    Times times = times(data);
+    Instant at = times.at();
+    Instant perfAt = times.perfAt();
     String no = docNo.next(FundTxType.DEPOSIT.docNoType(), ServerTime.serverDay(clock.instant()));
     NewFundTx cmd = NewFundTx.of(FundTxType.DEPOSIT).customer(customer.id()).amount(paid)
         .provider("TOPUP", eventId).paid(paidRaw.toPlainString(), paid, fee).source("CALLBACK")
@@ -206,11 +204,19 @@ public class TopUpCallbackService {
 
 
   /**
-   * 入金入账的公共一段（回调入账和补单入账共用，B6-4 任务书"抽成一个方法，不复制"）：建入金单 → 标首次入金 → {@link WalletOps#credit}（先还欠款）
-   * → 业绩入金事件（按 TopUP 到账时刻 {@code at}，7.7）/ 首次入金事件 → 客户入账通知（首次入金另通知销售、上级 IB）→ 把调用方先插的占位回调记录
-   * （{@code callbackId}，{@link #insertPending}）按主键改成已接受、指向这张入金单（{@code message} 为 null 时保留占位行原来的说明）。
-   * <b>必须在调用方事务里、调用方已锁客户行（和上级 IB，{@code customer.parentIbId()} 要是锁住时读到的）并建好钱包之后调</b>（锁顺序：客户行 → 资金单 → 钱包 → 流水）。
+   * 回调入账用的两个时刻（crm-a-batch#2#7，#302 复审 🟢3：从 {@code handle} 抽出来，单元测试用固定时钟测）。
+   * {@code at}：首次入金时刻（customer.ftd_at）用；TopUP 没给、解析不出时用 crm 时钟兜底。这个兜底值只写 ftd_at，不当业绩时刻（#302 审查 🟢2）。
+   * {@code perfAt}：业绩时刻——迟到超过门槛才是 TopUP 时刻（{@link #lateAt}），否则（含没给）为 null，{@code book} 里按"现在"的 MT5 时钟记。
    */
+  record Times(Instant at, Instant perfAt) {}
+
+  Times times(JsonNode data) {
+    // TopUP 给的到账时刻；没给或解析不出为 null（crm-a-batch#2#6：以前解析不出整个回调抛错）
+    Instant topUpAt = topUpTime(data);
+    Instant now = clock.instant();
+    return new Times(topUpAt != null ? topUpAt : now, lateAt(topUpAt, now, lateSeconds));
+  }
+
   /** TopUP 回调里的到账时刻（ISO-8601）；没给、解析不出返回 null */
   static Instant topUpTime(JsonNode data) {
     String t = data.path("time").asString(null);
@@ -223,12 +229,12 @@ public class TopUpCallbackService {
   }
 
   /**
-   * 业绩按哪个时刻记（crm-a-batch#2#6，#302 审查 🟡1）：TopUP 到账时刻和 crm 现在相差超过 {@code lateSeconds}（迟到的重发）→ 返回 TopUP 时刻（{@code record}）；
-   * 没超过、没给 → null（{@code recordNow}，MT5 时钟）。
+   * 业绩按哪个时刻记（crm-a-batch#2#6，#302 审查 🟡1）：crm 现在比 TopUP 到账时刻晚了超过 {@code lateSeconds}（迟到的重发）→ 返回 TopUP 时刻（{@code record}）；
+   * 没超过、TopUP 时刻在未来、没给 → null（{@code recordNow}，MT5 时钟）。只看晚的一边（crm-a-batch#2#7，#302 复审 🟢2）。
    */
   static Instant lateAt(Instant topUpAt, Instant now, long lateSeconds) {
     if (topUpAt == null) return null;
-    return Math.abs(java.time.Duration.between(topUpAt, now).getSeconds()) > lateSeconds ? topUpAt : null;
+    return java.time.Duration.between(topUpAt, now).getSeconds() > lateSeconds ? topUpAt : null;
   }
 
   /** 实时回调的业绩时刻：按 crm 现在和 {@link #lateSeconds} 判（{@link #lateAt}） */
@@ -236,6 +242,12 @@ public class TopUpCallbackService {
     return lateAt(topUpAt, clock.instant(), lateSeconds);
   }
 
+  /**
+   * 入金入账的公共一段（回调入账和补单入账共用，B6-4 任务书"抽成一个方法，不复制"）：建入金单 → 标首次入金 → {@link WalletOps#credit}（先还欠款）
+   * → 业绩入金事件（按 TopUP 到账时刻 {@code at}，7.7）/ 首次入金事件 → 客户入账通知（首次入金另通知销售、上级 IB）→ 把调用方先插的占位回调记录
+   * （{@code callbackId}，{@link #insertPending}）按主键改成已接受、指向这张入金单（{@code message} 为 null 时保留占位行原来的说明）。
+   * <b>必须在调用方事务里、调用方已锁客户行（和上级 IB，{@code customer.parentIbId()} 要是锁住时读到的）并建好钱包之后调</b>（锁顺序：客户行 → 资金单 → 钱包 → 流水）。
+   */
   FundTx book(CustomerRow customer, NewFundTx cmd, BigDecimal paid, Instant at, Instant perfAt, long callbackId, String message, boolean ftdReversedBefore) {
     // #302 审查 🟢2：补单的业绩时刻只能是 TopUP 到账时刻（DepositMakeupService 传 it.at()），不能落到 crm 时钟兜底
     if (cmd.makeup() && perfAt == null) throw new IllegalArgumentException("补单要带 TopUP 到账时刻（不能用 crm 时钟兜底）");

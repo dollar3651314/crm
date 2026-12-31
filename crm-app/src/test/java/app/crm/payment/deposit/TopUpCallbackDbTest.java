@@ -169,7 +169,7 @@ class TopUpCallbackDbTest {
         .contains("Your deposit of 10.123456 USDT paid, 10.12 USD has been credited")
         .contains("这不是你本人的操作？请马上联系客服。").doesNotContain(address(c, "TRC20"))
         .doesNotContain(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c));
-    // crm-a-batch#2#6：迟到回调的业绩归属接着用这位客户验（入金写只增的业绩事件，客户删不掉；残留名单不许调高，不再多造客户）
+    // crm-a-batch#2#6：迟到回调的业绩归属接着用这位客户验（入金写只增的业绩事件，客户删不掉；残留名单只减不增，不再多造客户）
     lateCallbackAttribution(c);
   }
 
@@ -178,7 +178,7 @@ class TopUpCallbackDbTest {
    * 延迟 5 秒的回调（TopUP 到账 = 现在 − 5 秒，在 T 之前）没超过 60 秒门槛 → 按"现在"的 MT5 时钟记 → 新销售；
    * 延迟 10 分钟的回调（中间换了销售）超过门槛 → 按 TopUP 到账时刻记 → 原销售。
    * 入账走 {@code book}（回调入口的入账那一段），业绩时刻用回调入口同一个 {@code perfAt}；整段在事务里做完看结果、回滚——
-   * 入金会写只增的钱包流水、业绩事件，资金单和客户都删不掉，残留名单（fund_tx 11 行）不许调高。按住时钟，清掉时钟样本（偏差按 0）。
+   * 入金会写只增的钱包流水、业绩事件，资金单和客户都删不掉，残留名单（fund_tx 11 行）只减不增。按住时钟，清掉时钟样本（偏差按 0）。
    */
   private void lateCallbackAttribution(long c) {
     jdbc.update("DELETE FROM clock_sample");

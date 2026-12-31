@@ -145,7 +145,9 @@ class DepositMailUnitTest {
     assertThat(TopUpCallbackService.lateAt(now.minusSeconds(60), now, 60)).as("刚好 60 秒不算迟到").isNull();
     assertThat(TopUpCallbackService.lateAt(now.minusSeconds(61), now, 60)).isEqualTo(now.minusSeconds(61));
     assertThat(TopUpCallbackService.lateAt(now.minusSeconds(600), now, 60)).as("延迟 10 分钟").isEqualTo(now.minusSeconds(600));
-    assertThat(TopUpCallbackService.lateAt(now.plusSeconds(600), now, 60)).as("TopUP 时刻在将来").isEqualTo(now.plusSeconds(600));
+    // crm-a-batch#2#7（#302 复审 🟢2）：只看晚的一边，TopUP 时刻在将来按现在记（业绩时刻不落在将来、不跨到第二天）
+    assertThat(TopUpCallbackService.lateAt(now.plusSeconds(600), now, 60)).as("TopUP 时刻在将来 10 分钟").isNull();
+    assertThat(TopUpCallbackService.lateAt(now.plusSeconds(86_400), now, 60)).as("TopUP 时刻在将来 1 天").isNull();
     assertThat(TopUpCallbackService.lateAt(null, now, 60)).as("没给").isNull();
     assertThat(service.lateSeconds).as("单元测试里没有 Spring，也是默认 60").isEqualTo(60);
     // 回调入口用的那一个（服务的时钟固定在 08:00:00）
@@ -162,6 +164,29 @@ class DepositMailUnitTest {
     assertThat(TopUpCallbackService.topUpTime(m.readTree("{}"))).isNull();
     assertThat(TopUpCallbackService.topUpTime(m.readTree("{\"time\":\" \"}"))).isNull();
     assertThat(TopUpCallbackService.topUpTime(m.readTree("{\"time\":\"昨天\"}"))).isNull();
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#2#7（#302 复审 🟢3）：回调入口的两个时刻 times()——迟到、不迟到、解析不出（固定时钟 08:00:00，不碰数据库）")
+  void 回调入口的时刻() throws Exception {
+    tools.jackson.databind.json.JsonMapper m = tools.jackson.databind.json.JsonMapper.builder().build();
+    Instant now = Instant.parse("2027-01-05T08:00:00Z");
+    // 迟到 10 分钟：首次入金和业绩都按 TopUP 到账时刻
+    TopUpCallbackService.Times late = service.times(m.readTree("{\"time\":\"2027-01-05T07:50:00Z\"}"));
+    assertThat(late.at()).isEqualTo(Instant.parse("2027-01-05T07:50:00Z"));
+    assertThat(late.perfAt()).as("迟到：业绩按 TopUP 时刻").isEqualTo(Instant.parse("2027-01-05T07:50:00Z"));
+    // 不迟到（晚 5 秒）：首次入金按 TopUP 时刻，业绩按现在（null → recordNow）
+    TopUpCallbackService.Times onTime = service.times(m.readTree("{\"time\":\"2027-01-05T07:59:55Z\"}"));
+    assertThat(onTime.at()).isEqualTo(Instant.parse("2027-01-05T07:59:55Z"));
+    assertThat(onTime.perfAt()).as("不迟到：业绩按现在").isNull();
+    // 解析不出：首次入金用 crm 时钟兜底，业绩按现在——兜底值不当业绩时刻
+    TopUpCallbackService.Times bad = service.times(m.readTree("{\"time\":\"昨天\"}"));
+    assertThat(bad.at()).isEqualTo(now);
+    assertThat(bad.perfAt()).as("解析不出：业绩按现在").isNull();
+    // TopUP 时刻在将来 10 分钟：首次入金照 TopUP 给的写，业绩按现在
+    TopUpCallbackService.Times future = service.times(m.readTree("{\"time\":\"2027-01-05T08:10:00Z\"}"));
+    assertThat(future.at()).isEqualTo(Instant.parse("2027-01-05T08:10:00Z"));
+    assertThat(future.perfAt()).as("将来：业绩按现在").isNull();
   }
 
   @Test
