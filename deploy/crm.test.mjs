@@ -433,8 +433,9 @@ test('update：按 compose 解析后的配置核对 profile 白名单（这份�
     const d = fakeDocker('crm-crm-app-1\n', resolved({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt-gateway': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt5-sim': { environment: { SPRING_PROFILES_ACTIVE: sim } } }));
     assert.equal(update(homeWithEnv({}), d).status, 0, app);
     assert.match(d.calls(), /^compose/m, app);
-    // crm-a-batch#3#10：解析加 --profile "*"（藏起来的服务也核）和 --no-env-resolution（env_file 留下来拒）
-    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env --profile \* config --format json --no-env-resolution$/m);
+    // crm-a-batch#3#10：解析两份，都加 --profile "*"（藏起来的服务也核）；第二份 --no-interpolate（env_file、label_file 原样留着，用来核读文件项）
+    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env --profile \* config --format json$/m);
+    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env --profile \* config --format json --no-interpolate$/m);
   }
 });
 
@@ -2227,7 +2228,8 @@ test('crm-a-batch#3#10 门禁按真实 docker compose 解析：env_file、includ
       ['services:\n  evil:\n    image: busybox\n    privileged: true\n    mem_limit: 8m\n    memswap_limit: 8m\n    profiles: [hidden]\n', /^evil /, '被 profile 藏起来的服务也解析出来核'],
       ['services:\n  crm-app:\n    build:\n      context: /\n', /crm-app 带了 build/, '🟡1 build'],
       ['services:\n  crm-app:\n    pull_policy: build\n', /pull_policy 是 build/],
-      [`services:\n  crm-app:\n    label_file: ${join(outside, 'host.env')}\n`, /label_file/],
+      // 老版本 compose（2.30）不认 label_file，解析失败 → 照"读不到"拒；新版本解析出来 → 按 label_file 拒。两种都是拒
+      [`services:\n  crm-app:\n    label_file: ${join(outside, 'host.env')}\n`, /用了 label_file|^读不到 compose 解析后的配置/],
       ['networks:\n  crm-net:\n    name: other_project_net\n', /^网络 crm-net 的 name 是 other_project_net/, '🟡2 网络 name'],
       [`services:\n  crm-app:\n    extends:\n      file: ${join(outside, 'ext.yml')}\n      service: e\n`, /^crm-app 是特权容器/, 'extends 合并进来的内容照样核'],
       ['x-m: &m\n  - ./crm:/hostcrm\nservices:\n  crm-app:\n    volumes: *m\n', /^crm-app 挂了宿主机路径 \S+\/crm（只许 /, '#305 审查的 x- 锚点实测'],
@@ -2242,12 +2244,23 @@ test('crm-a-batch#3#10 门禁按真实 docker compose 解析：env_file、includ
       assert.match(verdict(home, mode, 1), want, `${mode}：${why ?? want}`);
     }
     rmSync(join(home, 'compose.rollback.yml'));
-    // 服务器上的 compose 不认 --no-env-resolution：解析失败 → 照"读不到"拒，只调一次（不退回不带参数的写法）
+    // compose_struct_check 单独核：不管哪个版本把 env_file 展开、删掉，多出来的环境变量名都拒；列表写法的 environment 也认
+    const sc = (full, raw) => spawnSync('bash', ['-c', `source "$1"; compose_struct_check`, '_', CRM], { input: JSON.stringify(full) + '\n\x1e\n' + JSON.stringify(raw), encoding: 'utf8' }).stdout.trim();
+    assert.match(sc({ services: { a: { environment: { K: 'v', OTHER_SECRET: 'leak123' } } } }, { services: { a: { environment: { K: '${X}' } } } }), /^a 解析后多出编排里没写的环境变量 OTHER_SECRET/);
+    assert.equal(sc({ services: { a: { environment: { K: 'v' } } } }, { services: { a: { environment: ['K=${X}'] } } }), '');
+    assert.match(sc({ services: { a: {} } }, { services: { a: { label_file: ['/x'] } } }), /^a 用了 label_file/);
+    assert.match(sc({ services: { a: { environment: { K: 'v' } } } }, { services: { a: { environment: { K: 'v' }, env_file: [{ path: '/empty' }] } } }), /^a 用了 env_file/, '空的 env_file 也拒');
+    assert.match(sc({ services: { a: {}, b: {} } }, { services: { a: {} } }), /两次解析的服务不一样/);
+    assert.match(sc({ services: {} }, 'x'), /读不到/);
+    // 服务器上的 compose 不认 --no-interpolate：解析失败 → 照"读不到"拒，不换参数重试（只调了平常那份和这一份）
     const fb = tmp('crm-fakebin-');
-    writeFileSync(join(fb, 'docker'), `#!/bin/bash\necho "$*" >> "${fb}/calls"\ncase "$*" in *--no-env-resolution*) echo "unknown flag: --no-env-resolution" >&2; exit 1 ;; esac\nexit 1\n`, { mode: 0o755 });
+    const realDocker = spawnSync('sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(fb, 'docker'), `#!/bin/bash\necho "$*" >> "${fb}/calls"\ncase "$*" in *--no-interpolate*) echo "unknown flag: --no-interpolate" >&2; exit 1 ;; esac\nexec "${realDocker}" "$@"\n`, { mode: 0o755 });
     const r = verdict(home, mode, 1, { ...clean, PATH: `${fb}:${clean.PATH}` });
-    assert.match(r, /^读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --no-env-resolution/);
-    assert.equal(readFileSync(join(fb, 'calls'), 'utf8').trim().split('\n').length, 1, '只调了一次，没有退回');
+    assert.match(r, /^读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --profile \* \/ --no-interpolate/);
+    const calls = readFileSync(join(fb, 'calls'), 'utf8').trim().split('\n');
+    assert.equal(calls.length, 2, '没有换参数重试');
+    assert.match(calls[1], /--no-interpolate$/);
   }
 });
 
@@ -2349,7 +2362,7 @@ test('crm-a-batch#3#8 check_resolved 拒绝能从容器拿到宿主机的配置�
     [svc({ cgroup_parent: '/' }), /不认识的配置项 cgroup_parent/],
     [svc({ deploy: { resources: { reservations: { devices: [{ capabilities: ['gpu'] }] } } } }), /不认识的配置项 deploy/],
     // crm-a-batch#3#10（#305 复审第 2 轮）：整份配置逐层按白名单核，同类入口一次过完
-    [svc({ env_file: [{ path: '/etc/other/.env' }] }), /^crm-app 用了 env_file/, '🔴1 env_file（--no-env-resolution 留下来的样子）'],
+    [svc({ env_file: [{ path: '/etc/other/.env' }] }), /^crm-app 用了 env_file/, '🔴1 env_file（老版本 compose 解析后还留着的样子）'],
     [svc({ label_file: ['/etc/x'] }), /^crm-app 用了 label_file/],
     [svc({ build: { context: '/' } }), /crm-app 带了 build/, '🟡1 build（两种模式都拒）'],
     [svc({ build: { context: '.', dockerfile_inline: 'FROM x' } }), /带了 build/],
@@ -2398,6 +2411,8 @@ test('crm-a-batch#3#8 check_resolved 拒绝能从容器拿到宿主机的配置�
     for (const ok of [svc({ ipc: 'service:mysql' }), svc({ security_opt: ['no-new-privileges:true'] }), svc({ security_opt: ['no-new-privileges'] }), svc({ cgroup: 'private' }),
       svc({ pull_policy: 'always' }), svc({ logging: { driver: 'local', options: { 'max-size': '10m' } } }), svc({ healthcheck: { test: ['CMD', 'true'], interval: '5s' } }),
       svc({ depends_on: { mysql: { condition: 'service_healthy', required: true } } }), svc({ 'x-note': { anything: 1 } }),
+      // 老版本 compose（2.24）解析后 environment 是列表写法：统一成字典再核
+      (b) => { const c = structuredClone(b); const e = c.services['crm-app'].environment; c.services['crm-app'].environment = Object.entries(e).map(([k, v]) => `${k}=${v}`); return JSON.stringify(c); },
       (b) => JSON.stringify({ ...b, configs: { c: { name: 'crm_c', content: 'x' } }, services: { ...b.services, mysql: { ...b.services.mysql, configs: [{ source: 'c', target: '/x' }] } } })]) {
       assert.match(chk(ok(mkBase(mode)), mode, home), /^OK /, `${mode} 正例`);
     }

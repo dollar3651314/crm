@@ -567,20 +567,48 @@ for f in sys.argv[1:]:
         if k not in TOP and not k.startswith("x-"): print(f"{f} 第 {n} 行：编排顶层有不认识的项 {k}"); sys.exit(0)
 ' "$@"
 }
-# 门禁用的解析结论（crm update、crm update-compose 都用这个；DC_MAIN 前缀赋值时核新编排）：先扫原文件顶层，再解析核对。
-# 解析加 --no-env-resolution（env_file 不展开、留下来让 check_resolved 拒，#305 复审 🔴1）和 --profile "*"（被 profile 藏起来的服务也解析出来核）；
-# 服务器上的 compose 不认这两个参数时解析失败，照"读不到"拒绝，不退回不带参数的写法
+# 解析阶段被展开、删掉的服务级读文件项（crm-a-batch#3#10，#305 复审 🔴1）：env_file 默认展开进 environment 再删掉，check_resolved 看不到。
+# --no-env-resolution 靠不住（本机实测：compose 2.30 不认，2.36 / 2.39 认了照样展开，只有 5.x 保留），所以另解析一份 --no-interpolate 的
+# （2.24～5.7 都保留 env_file、label_file 原样）：① 里面有 env_file / label_file 就拒；② 每个服务解析后的环境变量名必须都是编排里写的
+# （多出来的就是 env_file 之类读进来的，和 compose 版本无关）。标准输入：解析后的 JSON，一行 \x1e，再 --no-interpolate 的 JSON
+compose_struct_check() {
+  python3 -c '
+import json, sys
+try:
+    a, b = sys.stdin.read().split(chr(30), 1)
+    full, raw = json.loads(a), json.loads(b)
+    assert isinstance(full, dict) and isinstance(raw, dict)
+except Exception:
+    print("读不到 compose 解析后的配置"); sys.exit(0)
+def names(env):
+    if isinstance(env, dict): return set(env)
+    if isinstance(env, list): return {str(x).split("=", 1)[0] for x in env}
+    return set()
+fs, rs = full.get("services") or {}, raw.get("services") or {}
+if set(fs) != set(rs): print("两次解析的服务不一样，核对不了"); sys.exit(0)
+for n, s in rs.items():
+    for k in ("env_file", "label_file"):
+        if k in (s or {}): print(f"{n} 用了 {k}（root 能读的任何 KEY=VAL 文件都能读进容器），不许，变量直接写在 environment 里"); sys.exit(0)
+    extra = sorted(names(fs[n].get("environment")) - names((s or {}).get("environment")))
+    if extra: print(f"{n} 解析后多出编排里没写的环境变量 {chr(12289).join(extra[:5])}（env_file 之类从宿主机文件读进来的），不许"); sys.exit(0)
+'
+}
+# 门禁用的解析结论（crm update、crm update-compose 都用这个；DC_MAIN 前缀赋值时核新编排）：
+#   ① 扫原文件顶层（compose_raw_check：include）；② 解析两份——平常的和 --no-interpolate 的，核读文件项（compose_struct_check：env_file、label_file）；
+#   ③ 平常那份逐层核（check_resolved）。两次解析都加 --profile "*"（被 profile 藏起来的服务也解析出来核）；解析失败照"读不到"拒，不换参数重试
 resolved_verdict() {
-  local raw json files=("${DC_MAIN:-$CRM_HOME/compose.yml}")
+  local raw json plain files=("${DC_MAIN:-$CRM_HOME/compose.yml}")
   if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && [ -f "$CRM_HOME/compose.public.yml" ]; then files+=("$CRM_HOME/compose.public.yml"); fi
   if [ -f "$CRM_HOME/compose.rollback.yml" ]; then files+=("$CRM_HOME/compose.rollback.yml"); fi
   if [ -n "$RESTORE_OVERLAY" ]; then files+=("$RESTORE_OVERLAY"); fi
   raw="$(compose_raw_check "${files[@]}")" || raw="核对不了编排原文件"
   if [ -n "$raw" ]; then printf '%s\n' "$raw"; return 0; fi
-  if ! json="$(crm_dc --profile '*' config --format json --no-env-resolution 2>/dev/null)"; then
-    echo "读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --no-env-resolution / --profile * 时也会这样，先升级 compose）"
+  if ! json="$(crm_dc --profile '*' config --format json 2>/dev/null)" || ! plain="$(crm_dc --profile '*' config --format json --no-interpolate 2>/dev/null)"; then
+    echo "读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --profile * / --no-interpolate 时也会这样，先升级 compose）"
     return 0
   fi
+  raw="$(printf '%s\n\036\n%s' "$json" "$plain" | compose_struct_check)" || raw="核对不了解析结果"
+  if [ -n "$raw" ]; then printf '%s\n' "$raw"; return 0; fi
   printf '%s' "$json" | check_resolved "$1" "$2"
 }
 check_resolved() {
@@ -598,6 +626,10 @@ def size(v):
     if not m: return None
     return int(float(m.group(1)) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[m.group(2)])
 svcs = cfg.get("services") or {}
+# 老版本 compose（Ubuntu 的 docker-compose-v2 2.24）解析后 environment 还是列表写法（"K=V"），统一成字典再核（crm-a-batch#3#10）
+for _s in svcs.values():
+    if isinstance(_s, dict) and isinstance(_s.get("environment"), list):
+        _s["environment"] = {str(x).split("=", 1)[0]: (str(x).split("=", 1)[1] if "=" in str(x) else None) for x in _s["environment"]}
 if os.environ.get("MODE") == "production":
     miss = [n for n in ("mysql", "redis", "mt-gateway", "crm-app", "web") if n not in svcs]
     if miss: print("生产编排里缺服务：" + chr(12289).join(miss)); sys.exit(0)
@@ -639,7 +671,7 @@ else:
 #   - 命名卷、网络不许 external / driver_opts，name 必须等于自己的名字或 compose 默认起的 crm_<名字>（不许接到别的项目的卷、网络）；网络 driver 只许 bridge；
 #   - network_mode / ipc 只许指向 crm 自己的服务；pid / uts / userns_mode 只许不写；cgroup 只许 private；
 #     security_opt 只许 no-new-privileges / no-new-privileges:true；logging.driver 只许 json-file、local；pull_policy 只许 always、missing、never。
-# 解析阶段会展开或删掉、这里看不到的项：env_file（调用处加 --no-env-resolution 保留下来再拒）、被 profile 藏起来的服务（调用处加 --profile "*"）、
+# 解析阶段会展开或删掉、这里看不到的项：env_file / label_file（调用处另解析一份 --no-interpolate 的核，见 compose_struct_check）、被 profile 藏起来的服务（调用处加 --profile "*"）、
 # include（调用处先扫原文件顶层，见 compose_raw_check）、extends（内容已合并进来，照样核）、变量替换（值已替换，照样核）。
 # 看不到的：镜像自己里面的东西（那是镜像的事，靠 Amos 批准移动 production 标签）。
 VOLS = {"crm-mysql", "crm-kyc", "crm-mt5-sim"}
