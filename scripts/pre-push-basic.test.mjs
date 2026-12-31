@@ -46,3 +46,13 @@ test('真仓库：basic 里的脚本测试（scripts/*.test.mjs）和项目索�
 test('读不出 basic 报错，不悄悄当成"没有步骤、全部通过"', () => {
   assert.throws(() => basicSteps('jobs:\n  other:\n    steps: []\n'), /jobs.basic.steps/);
 });
+
+test('crm-revert-check#1：basic 里有回退验证检查（会跑、正文经 PR_BODY 传）；--body 读 PR 正文文件当 PR_BODY', () => {
+  const steps = basicSteps(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  const s = steps.find((x) => x.run?.includes('node scripts/check-revert-proof.mjs'));
+  assert.ok(s, 'basic 里要有 check-revert-proof');
+  assert.equal(shouldRun(s, false), true);
+  const src = readFileSync(new URL('./pre-push-basic.mjs', import.meta.url), 'utf8');
+  assert.match(src, /a === '--body' && argv\[i \+ 1\]\) body = readFileSync\(argv\[\+\+i\], 'utf8'\)/);
+  assert.match(src, /PR_BODY: body \}/);
+});
