@@ -320,6 +320,41 @@ public class ApprovalCenter {
   }
 
   /**
+   * 客户数据范围（R-31-02、TZ-9；crm-scope-fix#1）：这张单涉及的客户（处理器的 {@link ApprovalTypeHandler#involvedCustomers}）都在 scope 里才算看得到；
+   * 不涉及客户的单（系统类、配置类）只按权限点；发起人自己总看得到自己发起的单（撤回要用）。普通读客户表，<b>只在事务外调</b>（规则 15）。
+   */
+  private static boolean inScope(CustomerScope scope, long staffId, Approval a, Kind k) {
+    if (scope.seesAll() || a.initiatedByStaff(staffId)) return true;
+    List<Long> ids = k.handler().involvedCustomers(a);
+    return ids.isEmpty() || scope.visible(ids).containsAll(ids);
+  }
+
+  /** 一批单按数据范围过滤（一条查询查完所有涉及的客户）；全部范围原样返回 */
+  private List<Approval> scoped(Reviewer r, List<Approval> rows) {
+    if (r.scope().seesAll() || rows.isEmpty()) return rows;
+    Map<Long, List<Long>> involved = new HashMap<>();
+    java.util.Set<Long> all = new java.util.HashSet<>();
+    for (Approval a : rows) {
+      Kind k = kind(a.type());
+      List<Long> ids = k == null || a.initiatedByStaff(r.staffId()) ? List.of() : k.handler().involvedCustomers(a);
+      involved.put(a.id(), ids);
+      all.addAll(ids);
+    }
+    java.util.Set<Long> ok = all.isEmpty() ? java.util.Set.of() : r.scope().visible(all);
+    List<Approval> out = new ArrayList<>();
+    for (Approval a : rows) if (ok.containsAll(involved.get(a.id()))) out.add(a);
+    return out;
+  }
+
+  /**
+   * 后台在事务外定位好单子之后、进事务之前核对数据范围（crm-scope-fix#1）：范围外的单和"没有这张单"一样 404（不让人分出"单号存在、只是不在我的范围"），
+   * 被拦下时还没锁任何东西、没写任何东西。领取、批量领取、放弃、通过、驳回、撤回都走这里。
+   */
+  public void requireInScope(CustomerScope scope, long staffId, Located located) {
+    if (located == null || !inScope(scope, staffId, located.approval, located.kind)) throw notFound();
+  }
+
+  /**
    * r 不为空时（员工操作），先用普通读判断他看不看得到，看不到 → 404，<b>不去锁业务单</b>（无权的人不能借这个接口反复锁业务单、和正常流程抢锁，🟡1）。
    * r 为空是系统 / 测试接口（挂起、解除挂起），不判。普通读之后权限点不会再变：调用方已经按全局顺序给操作人的角色、权限点加了共享锁
    */
@@ -1023,7 +1058,7 @@ public class ApprovalCenter {
     m.put("no", a.no());
     m.put("type", a.type());
     m.put("typeName", Map.of("zh", k.row().nameZh(), "en", k.row().nameEn()));
-    m.put("summary", a.summary());
+    m.put("summary", app.crm.common.text.WalletMask.mask(a.summary())); // 摘要里带着员工写的原因（调账等）：LB-11 打码（crm-scope-fix#2）
     m.put("initiatorType", a.initiatorType());
     m.put("initiatorName", a.initiatorName());
     m.put("createdAt", wall(a.createdAt()));
@@ -1062,7 +1097,7 @@ public class ApprovalCenter {
     Map<String, TypeRow> types = reviewable(r);
     LocalDateTime now = now();
     List<Map<String, Object>> rows = new ArrayList<>();
-    for (Approval a : repo.list(types.keySet(), mine ? r.staffId() : null, LIST_MAX, range)) {
+    for (Approval a : scopedList(r, types.keySet(), mine ? r.staffId() : null, range)) {
       Kind k = kind(a.type());
       if (k != null) rows.add(row(r, a, k, now));
     }
@@ -1081,13 +1116,33 @@ public class ApprovalCenter {
       out.put("to", range.to().toString());
       // "我的待办"被时间段挡掉的单数（页面顶部提示"另有 N 条待办早于所选时间段"，可一键看全部）
       // 不限时间（"我的待办"选"全部"）时没有被挡掉的，不用查
-      if (mine) out.put("olderMine", range.from() == null ? 0L : repo.mineBefore(types.keySet(), r.staffId(), range.startUtc()));
+      if (mine) out.put("olderMine", range.from() == null ? 0L
+          : r.scope().seesAll() ? repo.mineBefore(types.keySet(), r.staffId(), range.startUtc())
+          : scoped(r, repo.mineBeforeRows(types.keySet(), r.staffId(), range.startUtc())).size());
     }
     return out;
   }
 
-  /** 角标、首页待办：能领的单数（待领取、能审的类型、不是自己发起的） */
+  /**
+   * 列表的单（最多 {@link #LIST_MAX} 张）：全部范围一条查询；按范围看的人一页一页取、过滤掉范围外的，直到凑满或取完
+   * （不能先取 500 张再过滤：范围内的单会被范围外的挤掉）
+   */
+  private List<Approval> scopedList(Reviewer r, java.util.Set<String> types, Long mineOf, app.crm.common.web.DayRange range) {
+    if (r.scope().seesAll()) return repo.list(types, mineOf, LIST_MAX, range);
+    List<Approval> out = new ArrayList<>();
+    for (int offset = 0;; offset += LIST_MAX) {
+      List<Approval> page = repo.list(types, mineOf, LIST_MAX, range, offset);
+      for (Approval a : scoped(r, page)) {
+        if (out.size() >= LIST_MAX) return out;
+        out.add(a);
+      }
+      if (page.size() < LIST_MAX) return out;
+    }
+  }
+
+  /** 角标、首页待办：能领的单数（待领取、能审的类型、不是自己发起的；按数据范围） */
   public long badge(Reviewer r) {
+    if (!r.scope().seesAll()) return scoped(r, repo.claimableRows(reviewable(r).keySet(), r.staffId())).size();
     return repo.claimableCount(reviewable(r).keySet(), r.staffId());
   }
 
@@ -1095,6 +1150,10 @@ public class ApprovalCenter {
   public record ClaimableSummary(long count, LocalDateTime earliestDeadlineUtc) {}
 
   public ClaimableSummary claimableSummary(Reviewer r) {
+    if (!r.scope().seesAll()) {
+      List<Approval> rows = scoped(r, repo.claimableRows(reviewable(r).keySet(), r.staffId()));
+      return new ClaimableSummary(rows.size(), rows.stream().map(Approval::deadlineAt).min(java.util.Comparator.naturalOrder()).orElse(null));
+    }
     var c = repo.claimable(reviewable(r).keySet(), r.staffId());
     return new ClaimableSummary(c.count(), c.earliestDeadline());
   }
@@ -1102,6 +1161,7 @@ public class ApprovalCenter {
   /** "我的待办"标签上的数（产品审查 PR #17 🟡6）：能领的 + 我领取着的（菜单角标、首页待办仍只数能领的） */
   public long mineCount(Reviewer r) {
     var types = reviewable(r).keySet();
+    if (!r.scope().seesAll()) return badge(r) + scoped(r, repo.claimedByRows(types, r.staffId())).size();
     return repo.claimableCount(types, r.staffId()) + repo.claimedByCount(types, r.staffId());
   }
 
@@ -1110,13 +1170,13 @@ public class ApprovalCenter {
     Approval a = repo.peek(id);
     if (a == null) throw notFound();
     Kind k = kind(a.type());
-    if (k == null || !visible(r, a, k)) throw notFound();
+    if (k == null || !visible(r, a, k) || !inScope(r.scope(), r.staffId(), a, k)) throw notFound();
     LocalDateTime now = now();
     Map<String, Object> m = row(r, a, k, now);
     m.put("refId", a.refId());
-    m.put("resultReason", a.resultReason());
+    m.put("resultReason", app.crm.common.text.WalletMask.mask(a.resultReason())); // LB-11（crm-scope-fix#2）
     m.put("canWithdraw", a.initiatedByStaff(r.staffId()) && !a.finished() && k.handler().withdrawableIn(expired(a, now) ? Approval.PENDING : a.status()));
-    m.put("suspends", repo.activeSuspends(id).stream().map(s -> Map.<String, Object>of("id", s.id(), "reason", s.reason(), "at", wall(s.addedAt()), "by", s.addedBy()))
+    m.put("suspends", repo.activeSuspends(id).stream().map(s -> Map.<String, Object>of("id", s.id(), "reason", app.crm.common.text.WalletMask.mask(s.reason()), "at", wall(s.addedAt()), "by", s.addedBy()))
         .toList());
     List<Map<String, Object>> hist = new ArrayList<>();
     for (ApprovalRepo.History h : repo.history(id)) {
@@ -1125,8 +1185,9 @@ public class ApprovalCenter {
       x.put("actor", h.actorName());
       x.put("actorType", h.actorType());
       x.put("action", h.action());
-      if (h.reason() != null) x.put("reason", h.reason());
-      x.put("after", h.afterJson());
+      // 驳回原因、新建时记下的摘要（带员工写的原因）：LB-11 打码（crm-scope-fix#2）
+      if (h.reason() != null) x.put("reason", app.crm.common.text.WalletMask.mask(h.reason()));
+      x.put("after", app.crm.common.text.WalletMask.mask(h.afterJson()));
       hist.add(x);
     }
     m.put("history", hist);

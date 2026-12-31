@@ -1341,7 +1341,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     m.put("payoutState", r.payoutState());
     m.put("payoutMismatch", r.payoutMismatch());
     m.put("unknownAt", r.unknownAt());
-    m.put("reason", r.reason());
+    m.put("reason", app.crm.common.text.WalletMask.mask(r.reason())); // LB-11（crm-scope-fix#2）
     m.put("manualCheckResult", r.manualCheckResult());
     m.put("refundedAt", r.refundedAt());
     m.put("refundedBy", r.refundedBy());
@@ -1467,6 +1467,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         + " FROM approval WHERE type='WITHDRAW' AND ref_id=? ORDER BY id DESC LIMIT 1", String.valueOf(id));
     if (!approvals.isEmpty()) {
       Map<String, Object> a = new LinkedHashMap<>(approvals.get(0));
+      a.put("summary", app.crm.common.text.WalletMask.mask((String) a.get("summary"))); // LB-11（crm-scope-fix#2）
       out.put("approval", a);
       try {
         String payload = (String) a.get("payload_json");

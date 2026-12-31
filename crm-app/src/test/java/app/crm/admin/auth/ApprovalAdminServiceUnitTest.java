@@ -38,7 +38,7 @@ class ApprovalAdminServiceUnitTest {
     when(repo.rolePermsForShare(3)).thenReturn(List.of("SP-01"));
     when(repo.reviewerForShare(7)).thenReturn(me);
     for (long id = 1; id <= 3; id++) when(center.locate(id)).thenReturn(approval(id));
-    return new ApprovalAdminService(repo, center, txm);
+    return new ApprovalAdminService(repo, center, txm, null);
   }
 
   /** 事务外定位到的审批单（规则 15）：每个单号一个替身，按单号认 */

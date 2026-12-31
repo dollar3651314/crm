@@ -230,7 +230,7 @@ public class AdjustmentService implements AdjustmentOps {
           m.put("direction", rs.getString("direction"));
           m.put("source", rs.getString("adj_source"));
           m.put("walletKind", Wallets.COMMISSION.equals(rs.getString("wallet_kind")) ? Wallets.COMMISSION : Wallets.MAIN);
-          m.put("reason", rs.getString("reason"));
+          m.put("reason", app.crm.common.text.WalletMask.mask(rs.getString("reason"))); // LB-11（crm-scope-fix#2）
           m.put("reconDiffId", rs.getObject("recon_diff_id", Long.class));
           m.put("actualAmount", rs.getBigDecimal("actual_amount"));
           m.put("debtAmount", rs.getBigDecimal("debt_amount"));
@@ -263,13 +263,17 @@ public class AdjustmentService implements AdjustmentOps {
     out.put("amount", d.amount());
     out.put("direction", d.direction());
     out.put("source", d.source());
-    out.put("reason", d.reason());
+    out.put("reason", app.crm.common.text.WalletMask.mask(d.reason())); // LB-11（crm-scope-fix#2）
     out.put("reconDiffId", d.reconDiffId());
     out.put("actualAmount", d.actualAmount());
     out.put("debtAmount", d.debtAmount());
     List<Map<String, Object>> approvals = jdbc.queryForList("SELECT id, approval_no, status, summary, deadline_at_utc"
         + " FROM approval WHERE type=? AND ref_id=? ORDER BY id DESC LIMIT 1", AdjustmentApprovalHandler.TYPE, String.valueOf(id));
-    if (!approvals.isEmpty()) out.put("approval", approvals.get(0));
+    if (!approvals.isEmpty()) {
+      Map<String, Object> a = new LinkedHashMap<>(approvals.get(0));
+      a.put("summary", app.crm.common.text.WalletMask.mask((String) a.get("summary"))); // 摘要带调账原因：LB-11（crm-scope-fix#2）
+      out.put("approval", a);
+    }
     return out;
   }
 

@@ -225,7 +225,7 @@ public class RestoreOrphanService implements RestoreOrphans {
 
   /**
    * 数据范围（crm-scope-fix#1，#161 审查 🟡4）：不是全部范围的员工导入，文件里写了客户（customer_id 列是数字）的每一行，这位客户都要在他的数据范围里；
-   * 有一行不在（库里没有的也算，不让人用导入试客户号）就整份拒绝（403），列出行号，什么都不写——导入会给认出来的客户加"恢复后差异"限制、挡出金开关，
+   * 有一行不在（库里没有的也算，不让人用导入试客户号）就整份拒绝（403），列出行号，除一条"越权访问"审计（被拒行数，不带客户号）外什么都不写——导入会给认出来的客户加"恢复后差异"限制、挡出金开关，
    * 不能让范围小的人限制范围外的客户。customer_id 为空、不是数字的行认不出客户、不加限制，照常导入。全部范围不查。
    */
   private void requireInScope(AdminContext ctx, List<PayoutRow> rows) {
@@ -253,6 +253,9 @@ public class RestoreOrphanService implements RestoreOrphans {
     java.util.Collections.sort(bad);
     String list = bad.subList(0, Math.min(bad.size(), OUT_OF_SCOPE_LIST)).stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("、"))
         + (bad.size() > OUT_OF_SCOPE_LIST ? " 等 " + bad.size() + " 行" : "");
+    // crm-scope-fix#2（#279 审查 🟡1）：和别处范围外访问一样记一条"越权访问"（借第二个连接，这里还没开事务）；只写接口和被拒的行数，不写客户号
+    audit.writeAlone(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "账号与权限", "restore_orphan_import", null, "越权访问", null, null,
+        Map.of("api", "POST /api/admin/funds/restore-check/orphans/import", "why", "不在数据范围", "rows", bad.size()), ctx.ip(), null, false));
     throw new BizException(403, "IMPORT_OUT_OF_SCOPE", "第 " + list + " 行的客户不在你的数据范围里，整份没有导入；请让能看全部客户的同事导入");
   }
 
