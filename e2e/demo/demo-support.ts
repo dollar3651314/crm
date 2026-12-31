@@ -44,8 +44,11 @@ export function customer(key: string) {
 }
 
 /** 和服务器上一样执行装好的 crm 命令（要 root：CI 的虚拟机免密 sudo） */
+// 同步调用都设上限（crm-a-batch#1#3）：execFileSync / spawnSync 会挡住整个测试进程，Playwright 自己的用例超时这时不起作用——
+// #289 同步 staging 后 CI 的 demo-persist 卡在这类调用里 21 分钟、没有任何输出，直到作业被取消。超过上限就当场失败（或 status 为 null），看得出卡在哪一条命令
+const CRM_CALL_MS = 180_000;
 export function crm(...args: string[]): string {
-  return execFileSync('sudo', ['-n', 'bash', '-c', 'source "$1"; CRM_HOME="$2"; shift 2; main "$@"', '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8' });
+  return execFileSync('sudo', ['-n', 'bash', '-c', 'source "$1"; CRM_HOME="$2"; shift 2; main "$@"', '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8', timeout: CRM_CALL_MS });
 }
 
 export async function portalLogin(page: Page, email: string) {
@@ -58,7 +61,7 @@ export async function portalLogin(page: Page, email: string) {
 
 /** 执行 crm 命令、不管退出码（拒绝类用例要核对退出码和提示） */
 export function crmStatus(...args: string[]): { status: number | null; stdout: string } {
-  const r = spawnSync('sudo', ['-n', 'bash', '-c', 'source "$1"; CRM_HOME="$2"; shift 2; main "$@"', '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8' });
+  const r = spawnSync('sudo', ['-n', 'bash', '-c', 'source "$1"; CRM_HOME="$2"; shift 2; main "$@"', '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8', timeout: CRM_CALL_MS });
   return { status: r.status, stdout: r.stdout };
 }
 
@@ -69,7 +72,7 @@ export function crmStatus(...args: string[]): { status: number | null; stdout: s
 export function crmStatusCi(...args: string[]): { status: number | null; stdout: string } {
   const r = spawnSync('sudo', ['-n', 'bash', '-c',
     'source "$1"; CRM_HOME="$2"; check_operator() { identify; say "（CI：执行人核对放行，登录身份 $id_path；真核对见 deploy/crm.test.mjs）"; }; shift 2; main "$@"',
-    '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8' });
+    '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8', timeout: 900_000 });
   return { status: r.status, stdout: r.stdout };
 }
 
