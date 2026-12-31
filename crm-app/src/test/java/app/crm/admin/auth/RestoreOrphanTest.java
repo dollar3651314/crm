@@ -686,6 +686,23 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     restore();
     FakeTopUp.Withdrawal x = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("70.00"), String.valueOf(c), "WDR-M-1", "completed",
         point.plus(Duration.ofMinutes(3)));
+    // crm-a-batch#3（#161 审查 🟡7）：记差异、导入记录、审计在一个事务里——写导入记录时出错（触发器模拟），差异、TopUP 状态、限制、审计都不留，再导一次照常
+    long au = count("SELECT COUNT(*) FROM audit_log");
+    long imports = count("SELECT COUNT(*) FROM restore_orphan_import");
+    try (java.sql.Connection m = app.crm.arch.TestRows.connectMigrate(); java.sql.Statement st = m.createStatement()) {
+      st.execute("DROP TRIGGER IF EXISTS trg_a3_import_fail");
+      st.execute("CREATE TRIGGER trg_a3_import_fail BEFORE INSERT ON restore_orphan_import FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'a3 probe'");
+      try {
+        int st0 = post(BASE + "/import", imp, Map.of("fileName", "m-fail.csv", "content", TOPUP.exportWithdrawalsCsv())).andReturn().getResponse().getStatus();
+        assertThat(st0).as("写导入记录出错 → 整个导入失败").isGreaterThanOrEqualTo(500);
+      } finally {
+        st.execute("DROP TRIGGER IF EXISTS trg_a3_import_fail");
+      }
+    }
+    assertThat(count("SELECT COUNT(*) FROM recon_diff WHERE diff_type LIKE 'RESTORE_ORPHAN_%' AND ref_no = ?", x.no)).as("差异没留下半截").isZero();
+    assertThat(count("SELECT COUNT(*) FROM restore_orphan_import")).isEqualTo(imports);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("没有审计").isEqualTo(au);
+    assertThat(restricted(c)).as("没加限制").isFalse();
     importCsv(imp, "m.csv", TOPUP.exportWithdrawalsCsv());
     long d = diffId(x.no);
     Map<String, Object> row = jdbc.queryForMap("SELECT customer_id, detail FROM recon_diff WHERE id = ?", d);

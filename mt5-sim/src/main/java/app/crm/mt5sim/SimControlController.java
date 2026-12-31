@@ -106,6 +106,21 @@ public class SimControlController {
   }
 
   /** 登记异常：{path, mode, delayMs?, status?, times?}，见 Faults。 */
+  /** crm-a-batch#3：模拟 MT5 后台直接删账号 {logins: [..]} → {deleted: [..]}；/admin/users/undelete 原样放回 */
+  @PostMapping("/admin/users/delete")
+  public Map<String, Object> deleteUsers(@RequestBody Map<String, Object> b) {
+    return WebApiController.ok(Map.of("deleted", sim.deleteUsers(logins(b))));
+  }
+
+  @PostMapping("/admin/users/undelete")
+  public Map<String, Object> undeleteUsers(@RequestBody Map<String, Object> b) {
+    return WebApiController.ok(Map.of("restored", sim.undeleteUsers(logins(b))));
+  }
+
+  private static java.util.List<Long> logins(Map<String, Object> b) {
+    return ((java.util.List<?>) b.get("logins")).stream().map(x -> Long.parseLong(String.valueOf(x))).toList();
+  }
+
   @PostMapping("/faults")
   public Map<String, Object> addFault(@RequestBody Map<String, Object> b) {
     faults.add(Faults.fromJson(b));

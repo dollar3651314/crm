@@ -146,6 +146,10 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     JsonNode r = body(post(BASE, sa, Map.of("reason", "MT5 运维确认清理了 5 个测试账号")).andExpect(status().isOk()));
     assertThat(r.get("status").asString()).isEqualTo("PENDING");
     String no = r.get("approvalNo").asString();
+    // crm-a-batch#3 遗留 ⑤：新基线 3 个（少于 4 个）——审批中心详情的摘要写明"以后再少一半也不报"，同步记录页有 lowBase
+    assertThat(jdbc.queryForObject("SELECT summary FROM approval WHERE approval_no = ?", String.class, no))
+        .startsWith("以同步 #").contains("（3 个账号，少于 4 个：确认后以后再少一半也不报）").endsWith("MT5 运维确认清理了 5 个测试账号");
+    assertThat(getOk(BASE, sa).get("latest").get("lowBase").asBoolean()).isTrue();
     assertThat(highAudits("发起以本轮为新基线")).isEqualTo(1);
     assertThat(guardMails("有人发起 MT5 同步以本轮为新基线")).isEqualTo(1);
     long au1 = count("SELECT COUNT(*) FROM audit_log");
@@ -217,6 +221,17 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     long denied0 = count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", fn.id());
     post(BASE, fn, Map.of("reason", "想自己发起")).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", fn.id())).isEqualTo(denied0 + 1);
+    // crm-a-batch#3：带非法参数（原因空、超长）也先拒权限——不让没权限的人用 400 / 403 的区别试出接口在校验什么
+    post(BASE, fn, Map.of("reason", " ")).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    post(BASE, fn, Map.of("reason", "长".repeat(app.crm.mtsync.internal.MtBaselineService.REASON_MAX + 1))).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", fn.id())).isEqualTo(denied0 + 3);
+    // 有 MT-01、不是超管的运维：过了权限点那层，走到服务里的超管判断——原因空、超长也是 403，不是 400
+    Who op = who("op", "基线运维发起");
+    long opDenied0 = count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", op.id());
+    post(BASE, op, Map.of("reason", " ")).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    post(BASE, op, Map.of("reason", "长".repeat(app.crm.mtsync.internal.MtBaselineService.REASON_MAX + 1))).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    post(BASE, op, Map.of()).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", op.id())).isEqualTo(opDenied0 + 3);
     assertThat(count("SELECT COUNT(*) FROM mt_sync_baseline")).isZero();
     assertThat(count("SELECT COUNT(*) FROM approval WHERE type = 'MT_BASELINE' AND status <> 'WITHDRAWN'")).isZero();
   }
@@ -243,6 +258,14 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     post("/api/admin/approvals/" + aid + "/reject", fn, Map.of("reason", "MT5 那边没删，查网关")).andExpect(status().isOk());
     assertThat(baselineStatus()).isEqualTo("REJECTED");
     assertThat(highAudits("驳回以本轮为新基线")).isEqualTo(1);
+    // crm-a-batch#3（#234 审查 🟡4 / 遗留 ⑥）：驳回、撤回也发高级提醒
+    assertThat(guardMails("MT5 同步新基线被驳回")).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM mt_alert WHERE category = 'SYNC_BASELINE' AND level = 'HIGH' AND title_zh = 'MT5 同步新基线被驳回'")).isEqualTo(1);
+    no = body(post(BASE, sa, Map.of("reason", "发起后自己撤回")).andExpect(status().isOk())).get("approvalNo").asString();
+    post("/api/admin/approvals/" + approvalOf(no) + "/withdraw", sa).andExpect(status().isOk());
+    assertThat(baselineStatus()).isEqualTo("WITHDRAWN");
+    assertThat(highAudits("撤回以本轮为新基线")).isEqualTo(1);
+    assertThat(guardMails("MT5 同步新基线被撤回")).isEqualTo(1);
 
     no = body(post(BASE, sa, Map.of("reason", "第二次")).andExpect(status().isOk())).get("approvalNo").asString();
     aid = approvalOf(no);
@@ -259,6 +282,18 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     assertThat(baselineStatus()).as("没少一半，用不上，作废").isEqualTo("EXPIRED");
     assertThat(highAudits("新基线作废")).isEqualTo(1);
     assertThat(count("SELECT COUNT(*) FROM mt_account WHERE missing_since IS NOT NULL")).isZero();
+
+    // 遗留 ⑤ 反例：8 → 4 以外（10 → 4）新基线 4 个，不到门槛以下，摘要不带提示、lowBase 为 false
+    dir.accounts.add(acc(8_300_108L, "100.00"));
+    dir.accounts.add(acc(8_300_109L, "100.00"));
+    assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+    dir.accounts.subList(4, 10).clear();
+    assertThat(sync.sync("SCHEDULE").result()).isEqualTo("FAILED");
+    no = body(post(BASE, sa, Map.of("reason", "第四次")).andExpect(status().isOk())).get("approvalNo").asString();
+    assertThat(jdbc.queryForObject("SELECT summary FROM approval WHERE approval_no = ?", String.class, no)).contains("（4 个账号）为新基线").doesNotContain("少于");
+    assertThat(getOk(BASE, sa).get("latest").get("lowBase").asBoolean()).isFalse();
+    long id4 = jdbc.queryForObject("SELECT id FROM mt_sync_baseline ORDER BY id DESC LIMIT 1", Long.class);
+    post(BASE + "/" + id4 + "/cancel", sa, Map.of("reason", "用完收掉")).andExpect(status().isOk());
   }
 
   /** MT5 只剩前 n 个（余额照旧），同步一轮，回结果 */
@@ -397,8 +432,10 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     long denied = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND object_type = 'mt_sync_baseline' AND object_id = ?", String.valueOf(id));
     Who op = who("op", "基线运维取消"); // 有 MT-01、不是超管：走到服务里的超管判断（财务没有 MT-01，在权限点那层就 403 了）
     post(cancel, op, Map.of("reason", "运维想取消")).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    // crm-a-batch#3：非法参数（原因空）也是先拒权限
+    post(cancel, op, Map.of("reason", " ")).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND object_type = 'mt_sync_baseline' AND object_id = ?", String.valueOf(id)))
-        .isEqualTo(denied + 1);
+        .isEqualTo(denied + 2);
     post(cancel, sa, Map.of("reason", " ")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REASON_REQUIRED"));
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权访问'")).as("被拒不记审计").isEqualTo(au);
     assertThat(baselineStatus()).isEqualTo("CONFIRMED");
@@ -418,5 +455,45 @@ class MtSyncBaselineTest extends ApprovalTestSupport {
     post(BASE + "/" + id2 + "/cancel", sa, Map.of("reason", "发错了")).andExpect(status().isOk());
     assertThat(approvalStatus(no2)).as("等确认的取消后审批单由系统撤回").isEqualTo("WITHDRAWN");
     assertThat(systemWithdrawn(no2)).isEqualTo(1);
+  }
+
+  static final String GATE_BASELINE = "SELECT id FROM mt_sync_baseline WHERE id = ? FOR UPDATE";
+
+  @Test
+  @DisplayName("crm-a-batch#3（#234 复审 🟡2 / 遗留 ⑩）：作废和确认同时进行（真并发，闸门锁住基线行）——确认在前：确认成功、同步成功后照样作废（status IN 不漏已确认的）；"
+      + "同步在前：作废、确认 409 改不到（单子还开着，随后由系统撤回）")
+  void 作废和确认同时() throws Exception {
+    List<Long> logins = eightOk();
+    Who sa = who("sa", "基线超管并发");
+    Who fn = who("fn", "基线财务并发");
+    for (boolean confirmFirst : new boolean[] {true, false}) {
+      assertThat(onlyFirst(logins, 3).result()).isEqualTo("FAILED");
+      String no = body(post(BASE, sa, Map.of("reason", "并发 " + confirmFirst)).andExpect(status().isOk())).get("approvalNo").asString();
+      long aid = approvalOf(no);
+      long id = jdbc.queryForObject("SELECT id FROM mt_sync_baseline ORDER BY id DESC LIMIT 1", Long.class);
+      post("/api/admin/approvals/" + aid + "/claim", fn).andExpect(status().isOk());
+      // MT5 恢复 8 个：这一轮同步成功，要把没结束的基线（等确认、已确认）都作废
+      dir.accounts.clear();
+      for (int i = 0; i < 8; i++) dir.accounts.add(acc(logins.get(i), (100 + i) + ".00"));
+      java.util.concurrent.Callable<Object> approve = () -> post("/api/admin/approvals/" + aid + "/approve", fn).andReturn();
+      java.util.concurrent.Callable<Object> syncOk = () -> {
+        assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
+        return null;
+      };
+      List<Res> r = confirmFirst ? race(GATE_BASELINE, id, approve, syncOk) : race(GATE_BASELINE, id, syncOk, approve);
+      Res ap = confirmFirst ? r.get(0) : r.get(1);
+      Res sy = confirmFirst ? r.get(1) : r.get(0);
+      assertThat(sy).as("同步成功").isEqualTo(new Res(200, "OK"));
+      assertThat(baselineStatus()).as("不管谁先，最后都是作废（同步成功过，基线用不上）").isEqualTo("EXPIRED");
+      assertThat(highAudits("新基线作废")).as("作废审计一条").isEqualTo(confirmFirst ? 1 : 2);
+      if (confirmFirst) {
+        assertThat(ap).isEqualTo(new Res(200, "OK"));
+        assertThat(approvalStatus(no)).isEqualTo("APPROVED");
+      } else {
+        assertThat(ap.status()).as("基线已作废，确认改不到").isEqualTo(409);
+        assertThat(highAudits("确认以本轮为新基线")).as("没确认上").isEqualTo(1);
+        assertThat(approvalStatus(no)).as("单子由系统撤回，不留待办").isEqualTo("WITHDRAWN");
+      }
+    }
   }
 }

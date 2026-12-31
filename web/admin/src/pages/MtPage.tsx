@@ -240,7 +240,7 @@ function Mt({ me, tab, tabs }: { me: Me | null; tab: string; tabs: string[] }) {
       <MtTabs tab={tab} tabs={tabs} alerts={sync.overview ? sync.overview.openHigh + sync.overview.openMedium : undefined} mailLink={mt01 && can(me, 'XT-04')} />
       {tab === '' && <OverviewTab s={sync} />}
       {tab === 'accounts' && <AccountsTab />}
-      {tab === 'sync' && <RunsTab version={sync.version} superAdmin={!!me?.superAdmin} />}
+      {tab === 'sync' && <RunsTab version={sync.version} superAdmin={!!me?.superAdmin} sync={can(me, 'MT-02') ? sync : undefined} />}
       {tab === 'alerts' && <AlertsTab me={me} onChanged={sync.reload} version={sync.version} />}
       {tab === 'changes' && <ChangesTab version={sync.version} />}
       {tab === 'groups' && <GroupsTab version={sync.version} />}
@@ -507,6 +507,9 @@ export interface SyncBaselineView {
     confirmedAt: string | null;
     finishedAt: string | null;
     usedRun: number | null;
+    /** crm-a-batch#3 遗留 ⑤：发起这一轮的账号数；少于"少了一半"的门槛（4 个）时 lowBase，确认后以后再少一半也不报 */
+    pulled: number;
+    lowBase: boolean;
   };
 }
 
@@ -514,7 +517,7 @@ export interface SyncBaselineView {
  * crm-sync-baseline#1"确认账号变少、以本轮为新基线"：最近一轮同步因为"账号比上次少了一半以上"作废时出现；超管写原因发起 → 审批中心有调账审核（ZJ-08）的同事确认
  * （项目地图第 92 条：超管也可以自己确认）→ 下一轮同步照 MT5 实际数通过。读不到就不显示（不挡同步记录）
  */
-function BaselineCard({ version, superAdmin }: { version: number; superAdmin: boolean }) {
+function BaselineCard({ version, superAdmin, sync }: { version: number; superAdmin: boolean; sync?: { running: boolean; start: () => Promise<void> } }) {
   const { t } = useTranslation();
   const [v, setV] = useState<SyncBaselineView | null>(null);
   const [open, setOpen] = useState(false);
@@ -545,6 +548,19 @@ function BaselineCard({ version, superAdmin }: { version: number; superAdmin: bo
             {l.confirmer && <> · {t('mt.baseline.confirmedBy', { who: l.confirmer, at: at(l.confirmedAt) })}</>}
           </div>
           <div className="subtle">{t('mt.baseline.reason')}：{l.reason}</div>
+          {/* crm-a-batch#3 遗留 ⑤：新基线账号太少，以后再少一半不报 */}
+          {(l.status === 'PENDING' || l.status === 'CONFIRMED') && l.lowBase && (
+            <Alert type="warning" showIcon message={t('mt.baseline.lowBase', { n: l.pulled })} style={{ marginTop: 6 }} data-testid="mt-baseline-lowbase" />
+          )}
+          {/* crm-a-batch#3 遗留 ③：已确认的要等下一轮同步才生效（最多 15 分钟）；有"立即同步"权限的可以马上跑一轮 */}
+          {l.status === 'CONFIRMED' && (
+            <Alert type="info" showIcon message={t('mt.baseline.confirmedHint')} style={{ marginTop: 6 }} data-testid="mt-baseline-confirmed-hint"
+              action={sync ? (
+                <Button size="small" type="primary" onClick={() => void sync.start()} disabled={sync.running} loading={sync.running} data-testid="mt-baseline-sync">
+                  {t('mt.syncNow')}
+                </Button>
+              ) : undefined} />
+          )}
           {/* #234 复审 🔴1 b：超管取消没结束的基线（等确认、已确认），写原因 */}
           {superAdmin && (l.status === 'PENDING' || l.status === 'CONFIRMED') && (
             <Button size="small" danger style={{ marginTop: 6 }} onClick={() => setCancelling(true)} data-testid="mt-baseline-cancel">{t('mt.baseline.cancel')}</Button>
@@ -585,7 +601,7 @@ function BaselineCard({ version, superAdmin }: { version: number; superAdmin: bo
   );
 }
 
-function RunsTab({ version, superAdmin }: { version: number; superAdmin: boolean }) {
+function RunsTab({ version, superAdmin, sync }: { version: number; superAdmin: boolean; sync?: { running: boolean; start: () => Promise<void> } }) {
   const { t } = useTranslation();
   const url = (f: ListState, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
@@ -595,7 +611,7 @@ function RunsTab({ version, superAdmin }: { version: number; superAdmin: boolean
   const result = (r: SyncRun) => <St ns="result" v={r.result} color={{ OK: 'green', FAILED: 'red', RUNNING: 'cyan' }} />;
   return (
     <section className="card">
-      <BaselineCard version={version} superAdmin={superAdmin} />
+      <BaselineCard version={version} superAdmin={superAdmin} sync={sync} />
       <p className="hint">{t('mt.runs.hint')}</p>
       <DataList<SyncRun, object, ListState>
         key={version}
