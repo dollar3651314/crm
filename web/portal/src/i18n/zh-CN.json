@@ -110,6 +110,7 @@
     "KYC_REQUIRED": "认证通过后才能查看入金地址",
     "ADDRESS_TEMPORARY": "入金地址暂时取不到，请稍后重试",
     "CHAIN_INVALID": "当前网络不支持，请换一个",
+    "ADDRESS_INVALID": "收款地址不对，请核对网络和地址。",
     "WITHDRAW_ADDRESS_BLOCKED": "这个收款地址已停用，不能再出金到它。请换一个地址；有疑问请联系客服",
     "WITHDRAW_RESTRICTED": "暂不能出金，请联系客服",
     "RESTORE_DIFF": "账户有恢复数据后的差异待处理，暂时不能划转，请联系客服",

@@ -10,7 +10,7 @@ import { twoDecimals } from './WithdrawPage';
 // B4-1 门户出金页：验证码、金额、地址、请求编号、付款处理中提示、记录和撤回入口；钱和状态机由 crm-app 的契约 C / 出金测试管。
 vi.setConfig({ testTimeout: 30_000 });
 
-const ADDRESS = 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv';
+const ADDRESS = 'TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu';
 const ROW = {
   requestId: 'req-1', status: 'PAYING', statusText: '付款处理中', chain: 'TRC20', address: ADDRESS,
   amount: '100.00', fee: '0.00', currency: 'USDT', txHash: null, createdAt: '2026-12-18T08:00:00', sentAt: null,
@@ -155,6 +155,43 @@ test('crm-a-batch#3（B6-11b ⑥）地址已停用：门户按自己的文案提
   await i18n.changeLanguage('en');
   await userEvent.click(screen.getByTestId('wd-submit'));
   await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent('This payout address has been disabled'));
+  await i18n.changeLanguage('zh-CN');
+});
+
+test('crm-a-batch#3#2（#293 审查 🟡3）：TRC20 地址抄错一位（字符、长度都对，校验位不对）前端就拦，不发请求；后端回 ADDRESS_INVALID 时提示"收款地址不对"，不是"操作没有成功"，中英都有', async () => {
+  const calls = backend({ 'GET /api/portal/withdrawals': { body: { items: [] } }, 'POST /api/portal/withdrawals': { body: ROW } });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  const typo = ADDRESS.slice(0, 10) + (ADDRESS[10] === 'a' ? 'b' : 'a') + ADDRESS.slice(11);
+  for (const bad of [typo, 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv']) {
+    await userEvent.clear(screen.getByTestId('wd-address'));
+    await userEvent.type(screen.getByTestId('wd-address'), bad);
+    await userEvent.clear(screen.getByTestId('wd-amount'));
+    await userEvent.type(screen.getByTestId('wd-amount'), '100');
+    await userEvent.clear(screen.getByTestId('wd-code'));
+    await userEvent.type(screen.getByTestId('wd-code'), '123456');
+    await userEvent.click(screen.getByTestId('wd-submit'));
+    await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent('TRC20 地址格式不对'));
+  }
+  expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toBe(false);
+});
+
+test('crm-a-batch#3#2（#293 审查 🟡3）：后端回 400 ADDRESS_INVALID（前端没拦住的情况）→ 门户按自己的文案提示，中英都有', async () => {
+  backend({
+    'GET /api/portal/withdrawals': { body: { items: [] } },
+    'POST /api/portal/withdrawals': { status: 400, body: { code: 'ADDRESS_INVALID', message: '后端原文' } },
+  });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '100');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('收款地址不对，请核对网络和地址');
+  expect(screen.getByTestId('wd-notice')).not.toHaveTextContent('操作没有成功');
+  await i18n.changeLanguage('en');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent('This is not a valid payout address'));
   await i18n.changeLanguage('zh-CN');
 });
 

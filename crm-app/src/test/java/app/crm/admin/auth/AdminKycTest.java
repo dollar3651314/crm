@@ -892,8 +892,9 @@ class AdminKycTest extends ApprovalTestSupport {
     long app = submit(cid);
     long approval = approvalOf(app);
     post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
-    // crm-a-batch#3（#144 审查 🟡4）：禁用和认证通过同时（闸门卡客户行；超管禁用先排队、客服通过后排队）→ 两个都 200，客户还是禁用（以前通过按事务开头的
-    // 快照读到"已注册"，把刚禁用的客户改回"已认证"）；认证时刻照记（AC-02-59）。放在这个用例里是为了不多建员工（LeftoverRowsGuard）
+    // crm-a-batch#3（#144 审查 🟡4）：禁用和认证通过同时（闸门卡客户行；超管禁用先排队、客服通过后排队）→ 两个都 200，客户还是禁用；认证时刻照记（AC-02-59）。
+    // 这是防回退用例：现有写法里 lockForReview 先锁客户行，原来"先普通读状态再写"的写法在这个顺序下也读到禁用（#293 审查 🟡1 实测区分不出新旧代码）；
+    // 防的是以后有人去掉 / 挪后那把锁、又按旧值写 status。放在这个用例里是为了不多建员工（LeftoverRowsGuard）
     var r = race("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", cid,
         () -> post("/api/admin/customers/" + cid + "/disable", sa, Map.of("reason", "风控要求禁用")).andReturn(),
         () -> post("/api/admin/approvals/" + approval + "/approve", cs).andReturn());
