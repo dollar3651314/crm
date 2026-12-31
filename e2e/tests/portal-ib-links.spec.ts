@@ -1,4 +1,4 @@
-import { dropdownOption, expect, shownSelectDropdown, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, sql } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -72,12 +72,13 @@ test('AC-01-01 IB 推广链接主流程（真界面，经 Nginx）：IB 的推�
   await guest.goto(new URL(link).pathname);
   await expect(guest).toHaveURL(/\/register$/);
   await expect(guest.getByLabel('推广码（选填）')).toHaveValue(promo);
+  // crm-e2e-sendcode#1：推荐人条先稳定（打码名出来了）再填表，免得填的时候它在重新渲染
+  await expect(guest.getByTestId('referrer-bar')).toContainText('推荐人：I**');
   const country = guest.getByRole('combobox', { name: '居住国家' });
   await country.click();
   await country.fill('泰国');
   await dropdownOption(await shownSelectDropdown(guest), '泰国').first().click();
-  await guest.getByLabel('邮箱').fill(email);
-  await guest.getByRole('button', { name: '发送验证码' }).click();
+  await sendRegisterCode(guest, email);
   await guest.getByLabel('验证码').fill(await codeFor(email));
   await guest.getByLabel('密码', { exact: true }).fill(E2E_PASSWORD);
   await guest.getByRole('button', { name: /^注\s?册$/ }).click();
