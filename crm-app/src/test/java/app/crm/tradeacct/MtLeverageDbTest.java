@@ -45,6 +45,13 @@ class MtLeverageDbTest {
   @Autowired
   MtLeverageService service;
   @Autowired
+  app.crm.common.dispatch.AfterCommitDispatcher dispatcher;
+
+  /** crm-async-dispatch#1：档位内 / 审批通过后发 MT5 交给了发送线程，等它做完再看结果（只等、不改断言） */
+  private void idle() {
+    app.crm.testsupport.DispatchIdle.await(dispatcher);
+  }
+  @Autowired
   Customers customers;
   @Autowired
   JdbcTemplate jdbc;
@@ -96,6 +103,7 @@ class MtLeverageDbTest {
   @DisplayName("提交改杠杆：单 PENDING、审批单 MT_LEV 同事务建好、记录原杠杆")
   void applyCreatesApproval() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, "想加仓", "127.0.0.1");
+    idle();
     assertThat(r.get("from")).isEqualTo(100);
     assertThat(r.get("to")).isEqualTo(200);
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("PENDING");
@@ -107,6 +115,7 @@ class MtLeverageDbTest {
   @DisplayName("AC-15-05 审批中不能重复提交；杠杆没变直接拒")
   void duplicateBlocked() {
     service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     assertThatThrownBy(() -> service.apply(customerId, 8_200_001L, 300, null, null))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("LEVERAGE_PENDING"));
     assertThatThrownBy(() -> service.apply(customerId, 8_200_001L, 100, null, null))
@@ -117,6 +126,7 @@ class MtLeverageDbTest {
   @DisplayName("AC-15-04 a 审批通过：提交之后才发送，成功 DONE，本方变更记为 CRM")
   void approvedThenSent() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     long orderId = (Long) r.get("orderId");
     jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", orderId);
     String status = service.send(orderId);
@@ -132,6 +142,7 @@ class MtLeverageDbTest {
   @DisplayName("B7-2 恢复数据待确认：已通过的单不发 user/update（留在已通过，确认后扫描再发）；新提交 409 RESTORE_PENDING、不建单、审计不变")
   void restorePending() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     long orderId = (Long) r.get("orderId");
     jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", orderId);
     jdbc.update("DELETE FROM restore_state");
@@ -157,6 +168,7 @@ class MtLeverageDbTest {
   @DisplayName("AC-15-06 明确拒绝：单 REFUSED，不再重发")
   void refused() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     long orderId = (Long) r.get("orderId");
     jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", orderId);
     GW.updateMode.set("REFUSED");
@@ -168,6 +180,7 @@ class MtLeverageDbTest {
   @DisplayName("结果不明：只查不重发；查到杠杆已是目标值才转完成")
   void unknownThenCheck() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     long orderId = (Long) r.get("orderId");
     jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", orderId);
     GW.updateMode.set("UNKNOWN");
@@ -182,6 +195,7 @@ class MtLeverageDbTest {
   @DisplayName("AC-15-04 b 驳回：单 REJECTED，终态；不能再人工改")
   void rejected() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     long id = (Long) r.get("orderId");
     new TransactionTemplate(txm).executeWithoutResult(st -> {
       var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC(), customers);
@@ -205,6 +219,7 @@ class MtLeverageDbTest {
   @DisplayName("🟡10：发送成功同事务更新账号快照杠杆")
   void doneUpdatesSnapshot() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     long id = (Long) r.get("orderId");
     jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", id);
     assertThat(service.send(id)).isEqualTo("DONE");
@@ -222,6 +237,7 @@ class MtLeverageDbTest {
   void withinTierGoesStraightThrough() {
     typed("STANDARD");
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 500, null, "127.0.0.1");
+    idle();
     assertThat(r.get("direct")).isEqualTo(true);
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("DONE");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type='MT_LEV' AND ref_id=?", Long.class, r.get("orderNo"))).isZero();
@@ -229,6 +245,7 @@ class MtLeverageDbTest {
     assertThat(jdbc.queryForObject("SELECT leverage FROM mt_account WHERE login=8200001", Integer.class)).isEqualTo(500);
     // 档位外（STANDARD 没有 300）照样走审批
     Map<String, Object> out = service.apply(customerId, 8_200_001L, 300, null, null);
+    idle();
     assertThat(out.get("direct")).isEqualTo(false);
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, out.get("orderId"))).isEqualTo("PENDING");
     assertThatThrownBy(() -> service.apply(customerId, 8_200_001L, 2000, null, null))
@@ -240,6 +257,7 @@ class MtLeverageDbTest {
   void blankNameDoesNotBreakApproval() {
     jdbc.update("UPDATE customer SET name=NULL WHERE id=?", customerId);
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 300, null, null);
+    idle();
     String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, customerId);
     assertThat(jdbc.queryForObject("SELECT initiator_name FROM approval WHERE type='MT_LEV' AND ref_id=?", String.class, r.get("orderNo"))).isEqualTo(no);
     assertThat(jdbc.queryForObject("SELECT actor_name FROM audit_log WHERE object_type='mt_leverage_order' AND object_id=? ORDER BY id DESC LIMIT 1",
@@ -250,6 +268,7 @@ class MtLeverageDbTest {
   @DisplayName("🟡7：MT5 明确拒绝、人工标失败，都把本方待对账记录作废（IGNORED）")
   void refusedAndManualVoidLocalChange() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     long id = (Long) r.get("orderId");
     jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", id);
     GW.updateMode.set("REFUSED");
@@ -257,6 +276,7 @@ class MtLeverageDbTest {
     assertThat(jdbc.queryForObject("SELECT status FROM mt_change WHERE order_ref=?", String.class, r.get("orderNo"))).isEqualTo("IGNORED");
 
     Map<String, Object> r2 = service.apply(customerId, 8_200_001L, 300, null, null);
+    idle();
     long id2 = (Long) r2.get("orderId");
     jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", id2);
     GW.updateMode.set("UNKNOWN");
@@ -314,6 +334,7 @@ class MtLeverageDbTest {
       Approval a = approval(approvalIdOf(orderNo));
       h.onApproved(a, null, h.lockSubject(a));
     });
+    idle();
   }
 
   private long manualTodo() {
@@ -326,6 +347,7 @@ class MtLeverageDbTest {
   @DisplayName("AC-15-01 R-15-06 超档位 1:1000：待审 → 客服通过 → 第一次 update 超时、查到仍是 1:100 → 重发成功；update 共 2 次、杠杆 1:1000、客户收到站内信")
   void timeoutStillOldThenResendSucceeds() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 1000, null, null);
+    idle();
     long id = (Long) r.get("orderId");
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, id)).isEqualTo("PENDING");
     assertThat(GW.params("user/update")).as("审批前不发").isEmpty();
@@ -343,6 +365,7 @@ class MtLeverageDbTest {
   @DisplayName("AC-15-07 R-15-06 update 超时、查到不是新值、重发又超时：update 共 2 次、状态不明；发出 30 分钟后扫描转待人工（只查不再发），客服待办 +1")
   void timeoutResendTimeoutThenManual() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 1000, null, null);
+    idle();
     long id = (Long) r.get("orderId");
     long before = manualTodo();
     GW.updateMode.set("UNKNOWN");
@@ -365,6 +388,7 @@ class MtLeverageDbTest {
     GW.updateQueue.add("UNKNOWN");
     GW.leverage.set(200);
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     assertThat(r.get("direct")).isEqualTo(true);
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("DONE");
     assertThat(GW.params("user/update")).hasSize(1);
@@ -378,6 +402,7 @@ class MtLeverageDbTest {
     GW.updateQueue.add("UNKNOWN");
     GW.leverage.set(100);
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    idle();
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("DONE");
     assertThat(GW.params("user/update")).hasSize(2);
     // 查不到（user/get 失败）：不重发，留不明给扫描只查
@@ -385,6 +410,7 @@ class MtLeverageDbTest {
     GW.leverage.set(0);
     GW.updateQueue.add("UNKNOWN");
     Map<String, Object> r2 = service.apply(customerId, 8_200_001L, 500, null, null);
+    idle();
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r2.get("orderId"))).isEqualTo("UNKNOWN");
     assertThat(GW.params("user/update")).hasSize(1);
   }
