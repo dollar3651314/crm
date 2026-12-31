@@ -368,6 +368,17 @@ public final class FakeTopUp implements AutoCloseable {
     return other;
   }
 
+  /**
+   * 同一个事件号、data.time 改成给定的到账时刻（TopUP 迟到重发：到账是早先的事，回调现在才到），签名时间戳仍用当下；不投递，测试自己发
+   *（crm-a-batch#2#8，#312 审查 🟡1）
+   */
+  @SuppressWarnings("unchecked")
+  public Callback arrivedAt(Callback cb, Instant arrivedAt) {
+    Map<String, Object> payload = JSON.readValue(cb.body(), LinkedHashMap.class);
+    ((Map<String, Object>) payload.get("data")).put("time", arrivedAt.toString());
+    return signed(cb.eventId(), cb.type(), JSON.writeValueAsString(payload), String.valueOf(wall.instant().getEpochSecond()));
+  }
+
   /** 签名被改坏的回调（不投递，测试自己发） */
   public Callback badSignature(Callback cb) {
     Map<String, String> h = new LinkedHashMap<>(cb.headers());

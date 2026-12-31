@@ -135,9 +135,39 @@ class TopUpCallbackDbTest {
   @DisplayName("验签通过：USDT 8 位小数 HALF_UP 到分，同一事务建单并入账，FTD 和业绩事件落库")
   void validDepositCreditsAndMarksFtd() {
     long c = newCustomer("TRC20");
-    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "10.12345678").orElseThrow();
-
-    Map<String, Object> result = callback.handle(cb.body(), cb.headers());
+    // crm-a-batch#2#8（#312 审查 🟡1）：这笔首次入金是 TopUP 迟到重发的——到账在 10 分钟前，5 分钟前换了销售（A → B），回调现在才到。
+    // 走真实入口 handle：业绩（入金、首次入金）要记给原销售 A，ftd_at 要等于 TopUP 到账时刻。handle 里取到的两个时刻任一接错（perfAt / at 换成 null）这里都红。
+    // 用这位客户、这一笔做（不另造客户和资金单：入金写只增的业绩事件，资金单删不掉，这个类的留行上限不许调高）；分配段和两位销售用完删掉
+    jdbc.update("DELETE FROM clock_sample");
+    long salesA = newStaff();
+    long salesB = newStaff();
+    Instant now = clock.pinNow();
+    Instant arrived = now.minusSeconds(600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    Map<String, Object> result;
+    try {
+      LocalDateTime t = LocalDateTime.ofInstant(now.minusSeconds(300), java.time.ZoneOffset.UTC).withNano(0);
+      jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at) VALUES (?,?,'POOL',NULL,?,?)",
+          c, salesA, t, t);
+      jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at) VALUES (?,?,'HANDOVER',?,NULL,?)",
+          c, salesB, t, t);
+      FakeTopUp.Callback cb0 = TOPUP.deposit("tron", address(c, "TRC20"), "10.12345678").orElseThrow();
+      FakeTopUp.Callback cb = TOPUP.arrivedAt(cb0, arrived);
+      result = callback.handle(cb.body(), cb.headers());
+      String txNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id=?", String.class, (Long) result.get("fundTxId"));
+      assertThat(jdbc.queryForObject("SELECT sales_id FROM perf_event WHERE event_type='DEPOSIT' AND source_id=?", Long.class, txNo))
+          .as("迟到 10 分钟、中间换了销售：入金业绩按 TopUP 到账时刻 → 原销售").isEqualTo(salesA);
+      assertThat(jdbc.queryForObject("SELECT sales_id FROM perf_event WHERE event_type='FIRST_DEPOSIT' AND customer_id=?", Long.class, c))
+          .as("首次入金业绩也给原销售").isEqualTo(salesA);
+      assertThat(jdbc.queryForObject("SELECT event_mt5_utc FROM perf_event WHERE event_type='DEPOSIT' AND source_id=?", LocalDateTime.class, txNo))
+          .isEqualTo(LocalDateTime.ofInstant(arrived, java.time.ZoneOffset.UTC));
+      assertThat(jdbc.queryForObject("SELECT ftd_at_utc FROM customer WHERE id=?", LocalDateTime.class, c))
+          .as("ftd_at = TopUP 到账时刻").isEqualTo(LocalDateTime.ofInstant(arrived, java.time.ZoneOffset.UTC));
+      assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId())).isEqualTo("ACCEPTED");
+    } finally {
+      clock.release();
+      jdbc.update("DELETE FROM sales_assignment_log WHERE customer_id=?", c);
+      jdbc.update("DELETE FROM staff WHERE id IN (?, ?)", salesA, salesB);
+    }
     Long fundId = (Long) result.get("fundTxId");
     assertThat(result.get("accepted")).isEqualTo(true);
     assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
@@ -153,8 +183,6 @@ class TopUpCallbackDbTest {
         .isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM perf_event WHERE customer_id=? AND event_type='DEPOSIT'", Integer.class, c))
         .isEqualTo(1);
-    assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId()))
-        .isEqualTo("ACCEPTED");
     // crm-proto-gap#1 第 2 项：E-11 客户"邮件 + 站内信"——站内信一条、邮件一封（中英两段，固定结尾），不带客户号、地址；
     // crm-usdt-wording#1（#222 审查 🟡2）/ #2（#240 审查 🟡2）：实付（TopUP 回调原始金额，假 TopUP 按 USDT 6 位小数给 10.123456）和入账 10.12 不同，
     // 站内信、邮件都写"实付 10.123456 USDT，入账 10.12 USDT"，和门户资金记录一致；邮件模板种子的单位还是"USD"（上生产前后台改成 USDT，上线检查清单 G1）
@@ -169,7 +197,7 @@ class TopUpCallbackDbTest {
         .contains("Your deposit of 10.123456 USDT paid, 10.12 USD has been credited")
         .contains("这不是你本人的操作？请马上联系客服。").doesNotContain(address(c, "TRC20"))
         .doesNotContain(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c));
-    // crm-a-batch#2#6：迟到回调的业绩归属接着用这位客户验（入金写只增的业绩事件，客户删不掉；残留名单不许调高，不再多造客户）
+    // crm-a-batch#2#6：迟到回调的业绩归属接着用这位客户验（入金写只增的业绩事件，客户删不掉；留行上限不许调高，不再多造客户）
     lateCallbackAttribution(c);
   }
 
@@ -178,7 +206,7 @@ class TopUpCallbackDbTest {
    * 延迟 5 秒的回调（TopUP 到账 = 现在 − 5 秒，在 T 之前）没超过 60 秒门槛 → 按"现在"的 MT5 时钟记 → 新销售；
    * 延迟 10 分钟的回调（中间换了销售）超过门槛 → 按 TopUP 到账时刻记 → 原销售。
    * 入账走 {@code book}（回调入口的入账那一段），业绩时刻用回调入口同一个 {@code perfAt}；整段在事务里做完看结果、回滚——
-   * 入金会写只增的钱包流水、业绩事件，资金单和客户都删不掉，残留名单（fund_tx 11 行）不许调高。按住时钟，清掉时钟样本（偏差按 0）。
+   * 入金会写只增的钱包流水、业绩事件，资金单和客户都删不掉，留行上限（fund_tx 11 行）不许调高。按住时钟，清掉时钟样本（偏差按 0）。
    */
   private void lateCallbackAttribution(long c) {
     jdbc.update("DELETE FROM clock_sample");
