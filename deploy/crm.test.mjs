@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, symlinkSync, chmodSync, mkdirSync, readdirSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, symlinkSync, chmodSync, mkdirSync, readdirSync, rmSync, realpathSync, lstatSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5932,9 +5932,50 @@ test('crm-a-batch#1#8（#300 复审 🟡2）两个锁文件都是 600（重定�
   chmodSync(victim, 0o644);
   symlinkSync(victim, join(h3, '.ops-queue.lock'));
   const r3 = raceWith(h3, addAudit('丙'), 0);
-  assert.match(r3.stdout, /不是普通文件，不用它当锁/);
+  assert.match(r3.stdout, /\.ops-queue\.lock 是软链接，不用它当锁/);
   assert.equal(statSync(victim).mode & 0o777, 0o644, '没去改链接指向的文件');
   assert.equal(pendFiles(h3).length, 1);
+});
+
+test('crm-a-batch#1#10（#300 复审 🟢3）锁文件是指向不存在路径的软链接：不顺着链接在目标处建文件、不当锁用，这条照样落成待记文件；目录也不用', () => {
+  const home = prodHome();
+  const gone = join(tmp('crm-dangle-'), 'not-here');
+  symlinkSync(gone, join(home, '.ops-queue.lock'));
+  const r = raceWith(home, addAudit('丁'), 0);
+  assert.match(r.stdout, /\.ops-queue\.lock 是软链接，不用它当锁/);
+  assert.equal(existsSync(gone), false, '没在链接目标处建出文件');
+  assert.equal(lstatSync(join(home, '.ops-queue.lock')).isSymbolicLink(), true, '链接原样留着（不替运维删）');
+  assert.equal(pendFiles(home).length, 1, '审计落成待记文件、不丢');
+  // 上报锁也一样
+  const h2 = prodHome();
+  const gone2 = join(tmp('crm-dangle-'), 'not-here');
+  symlinkSync(gone2, join(h2, '.ops-flush.lock'));
+  raceWith(h2, `${addAudit('戊')}; ops_flush`, 0);
+  assert.equal(existsSync(gone2), false);
+  // 目录：不用
+  const h3 = prodHome();
+  mkdirSync(join(h3, '.ops-queue.lock'));
+  assert.match(raceWith(h3, addAudit('己'), 0).stdout, /不是普通文件，不用它当锁/);
+  assert.equal(pendFiles(h3).length, 1);
+});
+
+test('crm-a-batch#1#10 harden-check：待记文件超过 10 分钟没合进队列时提醒"有 N 个待记文件"，刚写的不算；合进去以后不再提醒', () => {
+  const home = prodHome();
+  const old = new Date(Date.now() - 11 * 60 * 1000);
+  for (const n of ['00000000000000000001.aaaaaaaa', '00000000000000000002.bbbbbbbb']) {
+    const f = join(home, `.ops-pend.${n}`);
+    writeFileSync(f, qAudit(5) + '\n');
+    utimesSync(f, old, old);
+  }
+  writeFileSync(join(home, '.ops-pend.00000000000000000003.cccccccc'), qAudit(1) + '\n');
+  const good = `sshd_dump() { printf 'port 22\\npermitrootlogin no\\npasswordauthentication no\\nkbdinteractiveauthentication no\\n'; }; ufw_status() { printf 'Status: active\\n\\nTo Action From\\n22/tcp ALLOW Anywhere\\n80/tcp ALLOW Anywhere\\n443/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }; passwd_entries() { :; };`;
+  const hc = b8(['harden-check'], { d: fakeDocker(), home, extra: good });
+  assert.match(hc.stdout, /提醒：有 2 个待记文件超过 10 分钟没合进告警队列/);
+  assert.match(hc.stdout, /加固检查：1 条提醒/);
+  // 合进队列（拿到锁）以后：没有待记文件，不再提醒
+  assert.equal(raceWith(home, 'ops_queue_locked ops_queue_merge "$CRM_HOME/.ops-queue"', 0).status, 0);
+  assert.equal(pendFiles(home).length, 0);
+  assert.match(b8(['harden-check'], { d: fakeDocker(), home, extra: good }).stdout, /加固检查：全部通过/);
 });
 
 test('crm-a-batch#1#8（#300 复审 🟡3）同一秒同一条命令记两条一模一样的审计，上报中途再加一条一样的：最后恰好报 3 次（收尾按条数减，不是"报过就全减"）', () => {
