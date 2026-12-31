@@ -96,7 +96,7 @@ class PortalRegisterIpLimitTest extends PortalTestSupport {
     postFrom("/api/portal/auth/code", ip, Map.of("email", uniqueEmail("IpLimit2"), "purpose", "register")).andExpect(status().isTooManyRequests())
         .andExpect(jsonPath("$.code").value("REGISTER_IP_LIMITED"));
     postFrom("/api/portal/auth/register", ip, reg(email, code)).andExpect(status().isTooManyRequests())
-        .andExpect(jsonPath("$.code").value("REGISTER_IP_LIMITED")).andExpect(jsonPath("$.limit").value((int) LIMIT))
+        .andExpect(jsonPath("$.code").value("REGISTER_IP_LIMITED")).andExpect(jsonPath("$.limit").doesNotExist())
         .andExpect(jsonPath("$.window").value("hour")).andExpect(jsonPath("$.retryAfter").value(3600));
     assertThat(mailsTo(email)).as("被拒不发信").hasSize(mails);
     assertThat(customers(email)).isZero();

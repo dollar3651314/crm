@@ -56,8 +56,16 @@ class MonitorRules {
    * 写成（之前没有待处理的）返回 true。
    */
   boolean on(String type, String object, Route route, Text text) {
+    return on(type, object, route, text, () -> counts.once(type + ":" + object));
+  }
+
+  /**
+   * 同上，邮件名额由调用方给（crm-a-batch#1#11：按对象发的提醒另有"这一类每小时总名额""同一对象每天只发一次"）。mailGate 在写行的同一事务里调；
+   * 补发那条路（已有待处理行、当初没发信）拿不到名额会整个回滚，mailGate 里拿的名额一起撤回。
+   */
+  boolean on(String type, String object, Route route, Text text, java.util.function.BooleanSupplier mailGate) {
     boolean raised = alerts.raiseMonitor(new MtAlerts.Alert(route.level(), type, openKey(type, object), text.titleZh(), text.titleEn(), text.bodyZh(), text.bodyEn()),
-        route.categories(), route.security(), () -> counts.once(type + ":" + object));
+        route.categories(), route.security(), mailGate);
     if (raised) log.warn("监控：{} / {} 触发", type, object);
     return raised;
   }

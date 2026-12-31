@@ -2656,6 +2656,7 @@
     "regDayValue": "每天 {{n}} 个",
     "regRange": "要填 {{min}}～{{max}} 的整数",
     "regHourOverDay": "每小时的上限（{{hour}}）不能大于每天的（{{day}}）",
+    "regOverDay": "每小时的上限比每天的大，每天按较大的值（{{n}} 个）生效",
     "amountPositive": "金额要大于 0",
     "tierWhole": "每档要是整数金额（不带角分）",
     "srcADMIN": "后台",

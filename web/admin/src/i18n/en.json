@@ -2656,6 +2656,7 @@
     "regDayValue": "{{n}} per day",
     "regRange": "Enter a whole number from {{min}} to {{max}}",
     "regHourOverDay": "The hourly limit ({{hour}}) cannot be higher than the daily limit ({{day}})",
+    "regOverDay": "The hourly limit is higher than the daily one; the daily limit uses the higher value ({{n}})",
     "amountPositive": "The amount must be greater than 0",
     "tierWhole": "The step must be a whole amount (no cents)",
     "srcADMIN": "Admin",

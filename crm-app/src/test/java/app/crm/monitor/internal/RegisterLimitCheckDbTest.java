@@ -90,8 +90,9 @@ class RegisterLimitCheckDbTest {
     return jdbc.queryForList("SELECT status, level, title_zh, body_zh, open_key FROM mt_alert WHERE category = ? ORDER BY id", RegisterLimitCheck.T_REG);
   }
 
+  /** 发了几封（按其中一个安全提醒收件人数；同一标题不同小时的信也分开数） */
   long mails() {
-    return jdbc.queryForObject("SELECT COUNT(DISTINCT subject) FROM mail_outbox WHERE kind = 'MONITOR_ALERT'", Long.class);
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = 'alert1@example.test'", Long.class);
   }
 
   @Test
@@ -106,7 +107,7 @@ class RegisterLimitCheckDbTest {
       assertThat(e).as("第 %d 次", i + 1).isNotNull();
       assertThat(e.status()).isEqualTo(429);
       assertThat(e.code()).isEqualTo("REGISTER_IP_LIMITED");
-      assertThat(e.extra()).containsEntry("limit", 2L).containsEntry("window", "hour");
+      assertThat(e.extra()).containsEntry("window", "hour").doesNotContainKey("limit");
     }
     check.check();
     List<Map<String, Object>> a = alerts();
@@ -151,5 +152,59 @@ class RegisterLimitCheckDbTest {
         "OPEN MON:MON_REG_IP:" + ip + "@2032-05-06T08:00",
         "OPEN MON:MON_REG_IP:2001:db8:77:88::/64@2032-05-06T08:00");
     assertThat((String) a.get(1).get("title_zh")).contains("已挡 1 次");
+  }
+
+  /** 这一小时让地址 a 被挡 n 次（经 PortalRegisterIpLimit 那条路记计数） */
+  void blockedFrom(String a, int n) {
+    for (int i = 0; i < n; i++) catchThrowableOfType(BizException.class, () -> ipLimit.check(a));
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#1#11（#304 复审 🟡1）邮件总名额：25 个地址同一小时被挡、连判 3 轮 → 单独的信只发 20 封 + 1 封汇总\"另外还有 5 个\"；后台列表每轮最多 20 行；第二天同一地址又发")
+  void 每小时邮件总名额() {
+    limits(1, 1);
+    List<String> ips = new java.util.ArrayList<>();
+    for (int i = 0; i < 25; i++) {
+      // 每个 /24 一个，避开"同一网段最多 16 个子键"
+      String a = "192.0." + (2 + i) + ".9";
+      ips.add(a);
+      ipLimit.record(a);
+      blockedFrom(a, 25 - i); // 次数不同：列表按次数从多到少
+    }
+    for (int round = 0; round < 3; round++) {
+      clock.set(T0.plus(Duration.ofMinutes(round)));
+      check.check();
+    }
+    long individual = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = 'alert1@example.test' AND subject LIKE '%已挡%'", Long.class);
+    assertThat(individual).as("单独的信最多 20 封").isEqualTo(RegisterLimitCheck.MAIL_PER_HOUR);
+    List<String> more = jdbc.queryForList("SELECT subject FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND to_addr = 'alert1@example.test' AND subject LIKE '%另外还有%'", String.class);
+    assertThat(more).hasSize(1);
+    assertThat(more.get(0)).contains("这一小时另外还有 5 个地址被挡");
+    assertThat(mails()).isEqualTo(RegisterLimitCheck.MAIL_PER_HOUR + 1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ? AND open_key NOT LIKE '%MORE@%'", Long.class, RegisterLimitCheck.T_REG))
+        .as("列表每轮最多 20 个地址，同一小时同一地址一行").isEqualTo(RegisterLimitCheck.LIST_MAX);
+    // 第二天：同一地址又被挡 → 又可以单独发一封（"每天第一次"）
+    clock.set(T0.plus(Duration.ofDays(1)));
+    String a = ips.get(0);
+    ipLimit.record(a);
+    blockedFrom(a, 1);
+    long before = mails();
+    check.check();
+    assertThat(mails()).isEqualTo(before + 1);
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#1#11（#304 复审 🟡1）同一地址被每天的上限挡一整天：只有第一个小时发信，之后每小时只进后台列表（行有、信没有）；名额没用完时不发汇总")
+  void 同一地址每天只发一次() {
+    limits(1, 1);
+    ipLimit.record(ip);
+    for (int h = 0; h < 5; h++) {
+      clock.set(T0.plus(Duration.ofHours(h)));
+      blocked();
+      check.check();
+    }
+    assertThat(alerts()).as("每小时一行").hasSize(5);
+    assertThat(mails()).as("一天只第一次发信").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ? AND open_key LIKE '%MORE@%'", Long.class, RegisterLimitCheck.T_REG)).isZero();
   }
 }
