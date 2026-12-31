@@ -16,6 +16,6 @@
 | 11 | 【D 未修】主流程演示里执行人核对是放行的（CI 虚拟机既不是 SSH 也不是控制台），真核对靠 `deploy/crm.test.mjs`（B8-1 ⑨） | CI 里造不出真 SSH 登录；测试设施 |
 | 12 | 【D 未修】CI e2e-demo 的 demo-persist 在重启 mt5-sim 之后卡住 21 分钟的具体位置没查明（crm-a-batch#1#3）：证实是第 ② 步的同步调用（都经 `sim_call`），没查明是 docker exec 还是 /dev/tcp 回话 | 已给 `sim_call` 和 e2e 的同步调用加了上限；下次再卡会当场失败、看得到是哪条命令。再出现就按报错查 |
 | 13 | 【B 未修】`ops_call`（进 crm-app 的 /dev/tcp 调用，restore、demo-seed 等用）还没有上限，同样可能卡住 | restore 的有些步骤本来就慢，要先按每个端点定上限再加，不能一刀切 30 秒 |
-| 14 | 【B 已修】先换工具、后换 crm-app 镜像时，旧 crm-app 收到 `setup` 审计回 400，`ops_flush` 碰到不是 200 的就停，这一行后面的告警全部卡住；直发每小时一封，但标题写"crm-app 收不到告警"，会误导（#289 审查 🟡1，crm-a-batch-review#1） | 审查建议：`ops_flush` 遇到 server-audit 行回 400（BAD_COMMAND / BAD_AT）时，把这一行移到 `.ops-queue.rejected`，继续往下报，并告警一次。#288 加的用例核对 deploy/crm 用到的告警类别都在 crm-app 的 `ALERT_KINDS` 里，只管告警类别，管不到这一种。已修：#PRNUM（crm-a-batch#1#5）回 400 的行（server-audit 和告警都算）挪进 `.ops-queue.rejected`，后面照常报，记一条 config 告警 |
-| 15 | 【B 已修】直发 curl 失败的原因全扔掉了，告警只写"失败了"（#289 审查 🟢1） | 审查建议：带上 curl 的退出码（只是一个数字，不含密码）。已修：#PRNUM 告警带"curl 退出码 N" |
-| 16 | 【B 已修】上一封直发成功后 1 小时内又来一次新故障，要等满 1 小时才发，最多比 10 分钟晚约 50 分钟（#289 审查 🟢2） | 审查建议：队列清空时把 `.direct-mail` 一起删掉。已修：#PRNUM 队列报空时删 `.direct-mail`，直发检查看到队列空也删 |
+| 14 | 【B 已修】先换工具、后换 crm-app 镜像时，旧 crm-app 收到 `setup` 审计回 400，`ops_flush` 碰到不是 200 的就停，这一行后面的告警全部卡住；直发每小时一封，但标题写"crm-app 收不到告警"，会误导（#289 审查 🟡1，crm-a-batch-review#1） | 审查建议：`ops_flush` 遇到 server-audit 行回 400（BAD_COMMAND / BAD_AT）时，把这一行移到 `.ops-queue.rejected`，继续往下报，并告警一次。#288 加的用例核对 deploy/crm 用到的告警类别都在 crm-app 的 `ALERT_KINDS` 里，只管告警类别，管不到这一种。已修：#300（crm-a-batch#1#5）回 400 的行（server-audit 和告警都算）挪进 `.ops-queue.rejected`，后面照常报，记一条 config 告警 |
+| 15 | 【B 已修】直发 curl 失败的原因全扔掉了，告警只写"失败了"（#289 审查 🟢1） | 审查建议：带上 curl 的退出码（只是一个数字，不含密码）。已修：#300 告警带"curl 退出码 N" |
+| 16 | 【B 已修】上一封直发成功后 1 小时内又来一次新故障，要等满 1 小时才发，最多比 10 分钟晚约 50 分钟（#289 审查 🟢2） | 审查建议：队列清空时把 `.direct-mail` 一起删掉。已修：#300 队列报空时删 `.direct-mail`，直发检查看到队列空也删 |
