@@ -82,3 +82,30 @@ test('对比度检查正例（隐藏的不查）：visibility:hidden 或 collaps
   await page.setContent(HIDDEN);
   expect(await contrastProblems(page)).toEqual([]);
 });
+
+// crm-fixes-c#1：悬停态也量。亮色主按钮悬停色原来是 antd 从品牌色 #1b7f73 自动算出的 #348c7f，白字 4.04:1（本机 e2e 实测）；静止态 4.85 量不出来。
+// 悬停色写在样式表的 :hover 里、带 2 秒过渡动画（不关掉动画就会量到过渡中间的颜色）
+const HOVER = `<!doctype html><html><head><style>
+.ant-btn-primary{transition:background-color 2s}
+#old{color:#fff;background:#1b7f73}#old:hover{background:#348c7f}
+#new{color:#fff;background:#1b7f73}#new:hover{background:#187065}
+#tag{color:#fff;background:#1b7f73}#tag:hover{background:#9fd8cf}
+</style></head><body style="font:14px sans-serif;margin:0;background:#fffdf8">
+<button class="ant-btn ant-btn-primary" id="old">改前悬停</button>
+<button class="ant-btn ant-btn-primary" id="new">改后悬停</button>
+<span class="ant-tag" id="tag">标签不量悬停</span>
+<button class="ant-btn ant-btn-primary" id="dis" disabled style="color:#fff;background:#1b7f73">禁用</button>
+</body></html>`;
+
+test('对比度检查悬停态（crm-fixes-c#1）：主按钮悬停色 #348c7f 配白字 4.04:1 被抓到、写明"悬停时"；悬停色 #187065 不报；静止态都够；标签、禁用按钮不量悬停；量完撤掉强制悬停', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 400 });
+  await page.setContent(HOVER);
+  const p = await contrastProblems(page);
+  expect(p.length, p.join('\n')).toBe(1);
+  expect(p[0], p.join('\n')).toContain('悬停时');
+  expect(p[0], p.join('\n')).toContain('改前悬停');
+  expect(Number(/对比度 ([\d.]+):1/.exec(p[0])?.[1]), p.join('\n')).toBeCloseTo(4.04, 2);
+  // 量完不留痕：不再是悬停色、过渡动画还在
+  const after = await page.locator('#old').evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).transitionDuration]);
+  expect(after).toEqual(['rgb(27, 127, 115)', '2s']);
+});

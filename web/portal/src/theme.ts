@@ -37,6 +37,9 @@ export function buildAntdTheme(name: ThemeName): ThemeConfig {
     algorithm: name === 'dark' ? antdThemes.darkAlgorithm : antdThemes.defaultAlgorithm,
     token: {
       colorPrimary: t.primary,
+      // 亮色主按钮悬停色（crm-fixes-c#1）：antd 从品牌色自动算出的悬停色 #348c7f 配白字只有 4.04:1（< 4.5）；改成品牌色同色相、同饱和度、亮度低一档的 #187065（白字 5.92:1；品牌色静止态 4.85:1）。
+      // 暗色不指定（暗色主按钮是深色字，悬停变亮对比度更高）。e2e/support/contrast.ts 量悬停态
+      ...(name === 'light' ? { colorPrimaryHover: '#187065' } : {}),
       colorInfo: t.primary,
       colorError: t.danger,
       colorBgLayout: t.bg,
