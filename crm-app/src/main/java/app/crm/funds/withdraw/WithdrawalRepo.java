@@ -80,17 +80,23 @@ public class WithdrawalRepo {
    * 标了"恢复核对"的（等 B7-4 确认后按顺序发）、挂起中的不捡，同 {@link #waitPaymentIds}。
    */
   public List<Long> undispatchedIds(java.time.LocalDateTime before, java.time.LocalDateTime notBefore, int limit) {
-    // crm-async-dispatch#2（🔴1）：updated_at 在 notBefore 之后（转成付款中不到 23 小时）才补发；更早的由 expiredUndispatchedIds 转人工
+    // crm-async-dispatch#2（🔴1）：进付款中在 notBefore 之后（不到 23 小时）才补发；更早的由 expiredUndispatchedIds 转人工
+    // crm-async-dispatch#3（🟡4）：进付款中的时刻认 paying_since_utc（V75），不认谁都会改的 updated_at；为空的不补（转人工）
     return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='PAYING' AND f.payout_no IS NULL"
-        + " AND f.restore_check<>'PENDING_CHECK' AND (f.dispatch_at_utc IS NULL OR f.dispatch_at_utc < ?) AND f.updated_at < ? AND f.updated_at > ?"
+        + " AND f.restore_check<>'PENDING_CHECK' AND (f.dispatch_at_utc IS NULL OR f.dispatch_at_utc < ?) AND f.paying_since_utc < ? AND f.paying_since_utc > ?"
         + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL)"
         + " ORDER BY f.id LIMIT ?", Long.class, before, before, notBefore, limit);
   }
 
-  /** crm-async-dispatch#2（🔴1）：付款中、没有付款编号、转成付款中已超过 23 小时（updated_at 不晚于 notAfter）、没人在发的出金（不补发，转人工） */
+  /**
+   * crm-async-dispatch#2（🔴1）：付款中、没有付款编号、进付款中已超过 23 小时（paying_since_utc 不晚于 notAfter，为空也算）、没人在发的出金（不补发，转人工）。
+   * crm-async-dispatch#3（#276 复审 🟡3）：挂起中的也不转，和补发扫描一个口径——挂起中的单本来就不发，等解除挂起再按当时情况处理。
+   */
   public List<Long> expiredUndispatchedIds(java.time.LocalDateTime staleBefore, java.time.LocalDateTime notAfter, int limit) {
     return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='PAYING' AND f.payout_no IS NULL"
-        + " AND f.restore_check<>'PENDING_CHECK' AND (f.dispatch_at_utc IS NULL OR f.dispatch_at_utc < ?) AND f.updated_at <= ?"
+        + " AND f.restore_check<>'PENDING_CHECK' AND (f.dispatch_at_utc IS NULL OR f.dispatch_at_utc < ?)"
+        + " AND (f.paying_since_utc IS NULL OR f.paying_since_utc <= ?)"
+        + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL)"
         + " ORDER BY f.id LIMIT ?", Long.class, staleBefore, notAfter, limit);
   }
 
