@@ -3,7 +3,7 @@ import { E2E_PASSWORD, resetRateLimits, seedStaff, sql, totp, type Staff } from 
 import { randomBytes } from 'node:crypto';
 
 // crm-a-batch#3（遗留 后台登录与权限 第 1 条 ①）："确认账号变少、以本轮为新基线"的真环境主流程（真后端、真界面、mt5-sim 模拟器；不连真实 MT5）：
-// 模拟器里先开 5 个账号、运营点"立即同步"成功 → 模拟器后台删掉其中 crm 管的账号只留 1 个 → 再同步：整轮作废（少了一半以上）
+// 模拟器里先开 5 个账号（2 个记成 crm 的账号）、超管点"立即同步"成功 → 模拟器后台删得只留 1 个 → 再同步：整轮作废（少了一半以上）
 // → 超管在 MT5 › 同步记录发起（写原因、勾确认），提示新基线账号太少 → 财务在审批中心领取、通过 → 同步记录显示"已确认"和"立即同步"提示
 // → 超管点提示里的"立即同步" → 这一轮按新基线通过、基线"已用"、缺的账号保留"取不到"。收尾把删掉的账号放回模拟器、再同步一轮恢复原样（不影响别的用例）。
 // 测试数据只用 example.test 邮箱；员工名字带随机串。
@@ -48,11 +48,18 @@ test.beforeEach(() => resetRateLimits());
 
 test('同步基线确认流程（真 mt5-sim）：删一大半账号 → 同步作废 → 超管发起 → 财务在审批中心确认 → 点"立即同步"按新基线通过、缺的保留取不到；收尾放回账号恢复', async ({ browser }) => {
   const tag = randomBytes(3).toString('hex');
-  // 模拟器里多开 5 个 crm 管的组的账号：保证上一次成功同步的账号数 ≥ 4（"少了一半"只在这时判）
+  // 模拟器里多开 5 个 crm 管的组（real\\standard，标准账户）的账号：保证上一次成功同步的受管账号数 ≥ 4（"少了一半"只在这时判）
+  const added: number[] = [];
   for (let i = 0; i < 5; i++) {
     const r = await fetch(`${SIM}/api/user/add?group=${encodeURIComponent('real\\standard')}&leverage=100&pass_main=Main1234&pass_investor=Inv12345&name=baseline-${tag}-${i}`,
       { signal: AbortSignal.timeout(5000) });
     expect(r.status).toBe(200);
+    added.push(Number(((await r.json()) as { answer: { Login: number | string } }).answer.Login));
+  }
+  // 其中 2 个记成 crm 的账号（后台代客开户那种，没有归属客户）：删掉后算"crm 有、MT5 没有"（"少了一半"还要求至少缺 1 个）
+  const ours = added.slice(0, 2);
+  for (const l of ours) {
+    sql(`INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (${l}, NULL, 'real\\\\standard', 100, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3));`);
   }
   const sa = seedStaff(`超管基线${tag}`, 'sa');
   const fn = seedStaff(`财务基线${tag}`, 'fn');
@@ -61,14 +68,15 @@ test('同步基线确认流程（真 mt5-sim）：删一大半账号 → 同步�
   await login(page, sa);
   await page.goto('/admin/mt5');
   expect(await syncBy(page, 'mt-sync'), lastRun()).toBe('OK');
-  // 别的用例留下的"取不到"不动，只删这时候模拟器里有的
+  expect(Number(sql('SELECT accounts FROM mt_sync_run WHERE result = \'OK\' ORDER BY id DESC LIMIT 1;'))).toBeGreaterThanOrEqual(5);
+  // 别的用例留下的"取不到"不动
   const missing0 = sql('SELECT COUNT(*) FROM mt_account WHERE missing_since IS NOT NULL;');
-  const active = sql('SELECT login FROM mt_account WHERE status = \'ACTIVE\' AND missing_since IS NULL ORDER BY login;').split('\n').map(Number).filter((x) => x > 0);
-  expect(active.length).toBeGreaterThanOrEqual(5);
 
-  // MT5 后台删掉 crm 管的账号、只留 1 个：少了一半以上
-  const keep = active[active.length - 1];
-  const gone = active.filter((x) => x !== keep);
+  // MT5 后台把账号删得只剩 1 个（留一个新开的、不是 crm 账号的）：受管账号 1 个，比上次少了一半以上
+  const keep = added[added.length - 1];
+  const all = ((await (await fetch(`${SIM}/api/user/logins?group=*`, { signal: AbortSignal.timeout(5000) })).json()) as { answer: (number | string)[] }).answer.map(Number);
+  const gone = all.filter((x) => x !== keep);
+  expect(gone).toEqual(expect.arrayContaining(ours));
   const del = await simPost('/sim/admin/users/delete', { logins: gone });
   expect(((del.answer as { deleted: number[] }).deleted ?? []).length).toBe(gone.length);
   try {
@@ -111,7 +119,7 @@ test('同步基线确认流程（真 mt5-sim）：删一大半账号 → 同步�
     expect(await syncBy(page, 'mt-baseline-sync'), lastRun()).toBe('OK');
     expect(sql(`SELECT status FROM mt_sync_baseline WHERE approval_no = '${no}';`)).toBe('USED');
     const missing = sql('SELECT login FROM mt_account WHERE missing_since IS NOT NULL ORDER BY login;').split('\n').map(Number).filter((x) => x > 0);
-    expect(missing).toEqual(expect.arrayContaining(gone));
+    expect(missing).toEqual(expect.arrayContaining(ours));
     await page.reload();
     await expect(page.getByTestId('mt-baseline-latest')).toContainText('已用');
   } finally {
