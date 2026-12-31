@@ -62,14 +62,60 @@ public class AuditQuery {
   /**
    * 不是超管时，改前改后、附带信息里只照原样给这些字段（白名单，Amos 2026-12-11：资金类只给经办人名字，别的名字不给）；别的字段的值换成 {@link #HIDDEN}。
    * 只许放不会是人名、角色名的字段（金额、币种、状态、单号这类，不放 why 这类自由文字）；资金模块（第 4 批）加字段时在这里登记，AuditPageTest 的"资金类名字规则"盯着。
-   * 白名单字段也只照原样给"短值"（{@link #FUNDS_SHORT}：数字、布尔、null、大写枚举 / 单号 / 金额 / 时间这类短串），对象、数组、别的字符串一样换成 {@link #HIDDEN}
+   * 白名单字段也只照原样给"短值"（数字、布尔、null、大写枚举 / 单号 / 金额 / 时间这类短串），对象、数组、别的字符串一样换成 {@link #HIDDEN}
    * （PR #20 审查 🟡1：字段名在白名单里，套在里面的名字不能跟着出去）。
+   * crm-a-batch#2（遗留资金 A 第 4 条，PR #20 复审 🟢2）：再按字段限定值的形状（{@link #FUNDS_SHAPES}：金额只许数字、状态 / 类型只许大写枚举、
+   * 编号只许整数、截止时间只许时间格式……；以前的"短值"规则由形状取代，每种形状都比它窄，只多放了带负号的金额和带空格的时间），形状不对的照样换成 {@link #HIDDEN}；字段名本身也过滤，见 {@link #FUNDS_SAFE_KEY}。
    */
   public static final java.util.Set<String> FUNDS_VIEW_KEYS = java.util.Set.of("status", "amount", "currency", "no", "type", "deadline", "left",
       "suspendId", "approvalsReleased", "sessionsRevoked", "direction", "source", "reconDiffId", "actualAmount", "debtAmount",
       "approvalStatus");
-  /** 白名单字段里能照原样给的字符串：大写字母或数字开头，只含大写字母、数字和 _ . : -，最多 40 个字（DONE、USD、100.50、DEP-0001、2026-12-11T10:00:00） */
-  static final java.util.regex.Pattern FUNDS_SHORT = java.util.regex.Pattern.compile("[A-Z0-9][A-Z0-9_.:\\-]{0,39}");
+  /** 值的形状：大写枚举（状态、类型、方向、来源、币种） */
+  private static final java.util.regex.Pattern ENUM = java.util.regex.Pattern.compile("[A-Z][A-Z0-9_]{0,39}");
+  /** 值的形状：金额（字符串写法，最多 18 位整数、8 位小数） */
+  private static final java.util.regex.Pattern MONEY = java.util.regex.Pattern.compile("-?[0-9]{1,18}(\\.[0-9]{1,8})?");
+  /** 值的形状：单号（大写字母、数字、- _） */
+  private static final java.util.regex.Pattern DOC_NO = java.util.regex.Pattern.compile("[A-Z0-9][A-Z0-9_\\-]{0,39}");
+  /** 值的形状：时间（"2026-12-13 10:00"、"2026-12-11T10:00:00"、带秒小数和 Z） */
+  private static final java.util.regex.Pattern TIME =
+      java.util.regex.Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}([ T][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?Z?)?");
+
+  /** 一种值的形状：数字、布尔、字符串各自许不许，字符串许的话按哪个正则 */
+  record Shape(boolean number, boolean integerOnly, boolean bool, java.util.regex.Pattern text) {
+    boolean ok(tools.jackson.databind.JsonNode v) {
+      if (v.isNull()) return true;
+      if (v.isNumber()) return number && (!integerOnly || v.isIntegralNumber());
+      if (v.isBoolean()) return bool;
+      return v.isString() && text != null && text.matcher(v.asString()).matches();
+    }
+  }
+
+  private static final Shape S_ENUM = new Shape(false, false, false, ENUM);
+  private static final Shape S_MONEY = new Shape(true, false, false, MONEY);
+  private static final Shape S_ID = new Shape(true, true, false, java.util.regex.Pattern.compile("[0-9]{1,19}"));
+  /** 件数（释放了几张审批单、撤了几个会话、还剩几个挂起）：整数；老数据里有写成真假的，也照给 */
+  private static final Shape S_COUNT = new Shape(true, true, true, null);
+
+  /** 白名单每个字段的值形状（和 {@link #FUNDS_VIEW_KEYS} 一一对应，类加载时核对） */
+  static final Map<String, Shape> FUNDS_SHAPES = Map.ofEntries(Map.entry("status", S_ENUM), Map.entry("approvalStatus", S_ENUM),
+      Map.entry("type", S_ENUM), Map.entry("direction", S_ENUM), Map.entry("source", S_ENUM), Map.entry("currency", S_ENUM),
+      Map.entry("amount", S_MONEY), Map.entry("actualAmount", S_MONEY), Map.entry("debtAmount", S_MONEY),
+      Map.entry("no", new Shape(false, false, false, DOC_NO)), Map.entry("deadline", new Shape(false, false, false, TIME)),
+      Map.entry("suspendId", S_ID), Map.entry("reconDiffId", S_ID),
+      Map.entry("left", S_COUNT), Map.entry("approvalsReleased", S_COUNT), Map.entry("sessionsRevoked", S_COUNT));
+
+  static {
+    // 白名单加字段必须同时定它的形状（漏了启动就失败，所有用到审计查询的用例都会红）
+    if (!FUNDS_SHAPES.keySet().equals(FUNDS_VIEW_KEYS)) throw new IllegalStateException("FUNDS_VIEW_KEYS 和 FUNDS_SHAPES 的字段要一一对应");
+  }
+
+  /**
+   * 白名单以外的字段名能不能留着（值照样藏）：只留代码里写的那种英文小驼峰名（小写字母开头，只有字母和数字，最多 40 个字）。
+   * 别的（中文、带空格、带 @ 之类，可能是拿人名、角色名、邮箱当了键）整个并成一项 {@link #HIDDEN_KEYS}，值 {@link #HIDDEN}。
+   */
+  static final java.util.regex.Pattern FUNDS_SAFE_KEY = java.util.regex.Pattern.compile("[a-z][A-Za-z0-9]{0,39}");
+  /** 藏起来的字段名并成的那一项（前端 auditLabels.json 的 fields 里有它的中英文） */
+  public static final String HIDDEN_KEYS = "hiddenFields";
   /** 藏起来的值（前端 auditText 认这个字，显示"已隐藏 / hidden"） */
   public static final String HIDDEN = "已隐藏";
   private static final tools.jackson.databind.json.JsonMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
@@ -304,16 +350,21 @@ public class AuditQuery {
     tools.jackson.databind.JsonNode n = JSON.readTree(json);
     if (!n.isObject()) return JSON.writeValueAsString(HIDDEN);
     tools.jackson.databind.node.ObjectNode out = JSON.createObjectNode();
+    boolean hiddenKeys = false;
     for (var e : n.properties()) {
-      if (FUNDS_VIEW_KEYS.contains(e.getKey()) && shortValue(e.getValue())) out.set(e.getKey(), e.getValue());
-      else out.put(e.getKey(), HIDDEN);
+      String k = e.getKey();
+      if (FUNDS_VIEW_KEYS.contains(k) && shortValue(k, e.getValue())) out.set(k, e.getValue());
+      else if (FUNDS_SAFE_KEY.matcher(k).matches() && !HIDDEN_KEYS.equals(k)) out.put(k, HIDDEN);
+      else hiddenKeys = true;
     }
+    if (hiddenKeys) out.put(HIDDEN_KEYS, HIDDEN);
     return JSON.writeValueAsString(out);
   }
 
-  /** 白名单字段的值能不能照原样给：数字、布尔、null、{@link #FUNDS_SHORT} 这样的短串；对象、数组、别的字符串都不行 */
-  private static boolean shortValue(tools.jackson.databind.JsonNode v) {
-    return v.isNumber() || v.isBoolean() || v.isNull() || (v.isString() && FUNDS_SHORT.matcher(v.asString()).matches());
+  /** 白名单字段的值能不能照原样给：合这个字段的形状（{@link #FUNDS_SHAPES}）；对象、数组、别的字符串都不行 */
+  private static boolean shortValue(String key, tools.jackson.databind.JsonNode v) {
+    Shape shape = FUNDS_SHAPES.get(key);
+    return shape != null && shape.ok(v);
   }
 
   /** 每行加 objectName：按对象类型分组，每种类型批量查一次 */

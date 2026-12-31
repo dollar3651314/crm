@@ -292,7 +292,7 @@ as_operator admin-ip remove 127.0.0.1 --operator CI --allow-empty | grep -q '合
 [ "$(login_status)" = 403 ] || fail "删空后后台登录应回到 403"
 echo "✓ crm admin-ip 主流程走通"
 
-step "⑨ 上线前压测（crm-prod-loadtest-flow#1）：和 Amos 同一条命令 sudo crm loadtest seed / run（node 官方镜像的临时容器、接进 crm 网络直连 crm-app）"
+step "⑨ 上线前压测（crm-prod-loadtest-flow#1）：和 Amos 同一条命令 sudo crm loadtest seed / run（node 官方镜像的临时容器；run 经 web 的 443，crm-a-batch#4）"
 # 和真生产机一样的顺序：首次部署之后、建首位超管之前压（Q3）；规模只够走通（正式压测的规模、时长由 Amos 在生产机上按运维手册第 9 节给）
 # 脚本目录：Amos 按运维手册第 9 节下载到 /opt/crm/loadtest-scripts（属 root）；这里从这次检出的 scripts/loadtest 拷同一提交的文件到同一位置
 # 检出目录属 runner（不属 root）：crm loadtest 应拒（审查 🟡1，node 容器拿着 docker.sock，脚本等于 root 权限）
@@ -304,9 +304,40 @@ LT_DIR=/opt/crm/loadtest-scripts
 sudo install -d -o root -g root -m 755 "$LT_DIR"
 for f in seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json; do sudo install -o root -g root -m 644 "scripts/loadtest/$f" "$LT_DIR/$f"; done
 as_operator loadtest seed --operator CI --scripts "$LT_DIR" --scale 0.0005 --months 1 || fail "crm loadtest seed 没成功"
+# crm-a-batch#4：压测经 web 的 443（和真实客户同一条路）。还没有证书时拒绝，不退回直连 crm-app；拒了也要收尾（白名单删掉、压测管理员停用）
+set +e; out=$(as_operator loadtest run --operator CI --scripts "$LT_DIR" --smoke --vus 4 --duration 20s 2>&1); rc=$?; set -e
+echo "$out" | tail -3
+[ "$rc" != 0 ] && grep -q 'web 还没有证书' <<<"$out" || fail "没有证书时 crm loadtest run 应拒并说先申请证书（退出码 $rc）"
+$CRM admin-ip list | grep -q '白名单是空的' || fail "没证书被拒后白名单里压测那一行应已删掉"
+# CI 没有 Let's Encrypt：照正式证书的形状造一条三级链（根 → 中间 → 叶，crm-a-batch#4#2，#292 复审 🔴1：以前用一张自签证书，叶自己就是根，
+# 测不出"fullchain 不含根时校验失败"）。fullchain.pem = 叶 + 中间、不含根（和 Let's Encrypt 的一样），放在 certbot 的位置，照运维手册第 8 节执行 crm reload-web
+LT_DOMAIN=$(sudo sed -n 's/^CRM_DOMAIN=//p' "$HOME_DIR/.env" | tail -1)
+[ -n "$LT_DOMAIN" ] || fail ".env 里没有 CRM_DOMAIN"
+LT_PKI=$(mktemp -d)
+printf 'basicConstraints=critical,CA:true\nkeyUsage=critical,keyCertSign,cRLSign\n' > "$LT_PKI/ca.ext"
+printf 'basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n' "$LT_DOMAIN" > "$LT_PKI/leaf.ext"
+{
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=CI LT Root" -addext basicConstraints=critical,CA:true -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$LT_PKI/root.key" -out "$LT_PKI/root.pem" &&
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=CI LT Intermediate" -keyout "$LT_PKI/int.key" -out "$LT_PKI/int.csr" &&
+    openssl x509 -req -in "$LT_PKI/int.csr" -CA "$LT_PKI/root.pem" -CAkey "$LT_PKI/root.key" -CAcreateserial -days 2 -extfile "$LT_PKI/ca.ext" -out "$LT_PKI/int.pem" &&
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=$LT_DOMAIN" -keyout "$LT_PKI/leaf.key" -out "$LT_PKI/leaf.csr" &&
+    openssl x509 -req -in "$LT_PKI/leaf.csr" -CA "$LT_PKI/int.pem" -CAkey "$LT_PKI/int.key" -CAcreateserial -days 1 -extfile "$LT_PKI/leaf.ext" -out "$LT_PKI/leaf.pem"
+} 2>/dev/null || fail "生成三级证书链失败"
+sudo install -d -m 700 /etc/letsencrypt/live/crm
+cat "$LT_PKI/leaf.pem" "$LT_PKI/int.pem" | sudo tee /etc/letsencrypt/live/crm/fullchain.pem >/dev/null
+sudo install -m 600 "$LT_PKI/leaf.key" /etc/letsencrypt/live/crm/privkey.pem
+rm -rf "$LT_PKI"
+[ "$(sudo grep -c 'BEGIN CERTIFICATE' /etc/letsencrypt/live/crm/fullchain.pem)" = 2 ] || fail "fullchain 应是叶 + 中间两张、不含根"
+$CRM reload-web || fail "crm reload-web 没成功"
 as_operator loadtest run --operator CI --scripts "$LT_DIR" --smoke --vus 4 --duration 20s || fail "crm loadtest run 没成功"
 sudo test -s "$HOME_DIR/loadtest/loadtest-report.md" || fail "没有压测报告"
-grep -q '直连 crm-app' <(sudo cat "$HOME_DIR/loadtest/loadtest-report.md") || fail "报告里没写明直连 crm-app（不含 web 这一层）"
+grep -q '经 web 的 443，HTTPS、正式域名' <(sudo cat "$HOME_DIR/loadtest/loadtest-report.md") || fail "报告里没写明经 web 的 443（和真实客户同一条路）"
+# 真经过了 web：web 的访问日志里有压测管理员登录和列表请求（来源是 crm 网络里压测容器的地址，不是网关）
+docker logs crm-web-1 2>&1 | grep -E 'POST /api/admin/auth/login' | tail -2
+[ "$(docker logs crm-web-1 2>&1 | grep -cE '"GET /api/admin/[^ ]+ HTTP/[0-9.]+" 200')" -ge 4 ] || fail "web 的访问日志里没有压测的后台请求（压测没经过 web？）"
+gw=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' crm-net)
+if docker logs crm-web-1 2>&1 | grep -E '/api/admin/' | grep -q "^$gw "; then fail "web 看到的压测来源是网关 $gw（走了宿主机端口？按地址限流会把压测变成压限流）"; fi
+echo "✓ 压测经 web 的 443 走通（来源是压测容器各自的地址，不是网关 $gw）"
 $CRM admin-ip list | tee /dev/stderr | grep -q '白名单是空的' || fail "压完白名单里压测那一行应已删掉"
 # shellcheck disable=SC2016 # 这段在容器里展开
 lt_status=$(docker exec crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql -ucrm crm -N -B -e "SELECT status FROM staff WHERE email_lc = '"'lt-admin@loadtest.invalid'"'"')

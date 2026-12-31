@@ -130,6 +130,8 @@ public final class FakeTopUp implements AutoCloseable {
   public final List<Callback> lost = new CopyOnWriteArrayList<>();
   /** 回调交给谁；为空时攒在 {@link #pending} 里 */
   public volatile Consumer<Callback> onCallback;
+  /** 收到一个请求、还没处理时先调一次（用例模拟"发出去之后、结果回来之前别的路径改了单子"）；用完自己清掉，{@link #reset} 也清 */
+  public volatile Runnable onNextRequest;
 
   public final Map<String, Map<String, String>> customers = new ConcurrentHashMap<>();
   public final Map<String, Withdrawal> withdrawals = new ConcurrentHashMap<>();
@@ -184,6 +186,7 @@ public final class FakeTopUp implements AutoCloseable {
   public void reset() {
     down = false;
     delayMs = 0;
+    onNextRequest = null;
     java.util.concurrent.CountDownLatch h = withdrawHold;
     withdrawHold = null;
     if (h != null) h.countDown();
@@ -440,6 +443,11 @@ public final class FakeTopUp implements AutoCloseable {
       String raw = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
       String pathAndQuery = ex.getRequestURI().getRawPath() + (ex.getRequestURI().getRawQuery() == null ? "" : "?" + ex.getRequestURI().getRawQuery());
       requests.add(ex.getRequestMethod() + " " + ex.getRequestURI().getRawPath());
+      Runnable once = onNextRequest;
+      if (once != null) {
+        onNextRequest = null;
+        once.run();
+      }
       if (delayMs > 0) Thread.sleep(delayMs);
       if (down) {
         send(ex, 503, error("service_unavailable"));

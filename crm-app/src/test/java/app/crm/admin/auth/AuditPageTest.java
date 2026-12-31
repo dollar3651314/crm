@@ -346,6 +346,47 @@ class AuditPageTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("资金类白名单按字段限定值的形状、字段名也过滤（遗留资金 A 第 4 条，PR #20 复审 🟢2）：金额只许数字、状态只许大写枚举、编号只许整数、截止时间只许时间；"
+      + "中文、带空格 / @ 的字段名并成一项\"其他字段\"，名字不出去")
+  void 白名单按字段限定形状() {
+    String h = app.crm.common.audit.AuditQuery.HIDDEN;
+    String hk = app.crm.common.audit.AuditQuery.HIDDEN_KEYS;
+    // 老规则的短值里、形状不对的：金额写成单号样、状态写成数字、编号写成字母、件数写成字符串、截止时间写成单号、单号写成带冒号的
+    JsonNode v = JSON.readTree(app.crm.common.audit.AuditQuery.fundsView("{\"amount\":\"ZHANGSAN\",\"actualAmount\":\"DEP-01\",\"status\":\"100\","
+        + "\"type\":1,\"suspendId\":\"LISI\",\"reconDiffId\":1.5,\"left\":\"WANGWU\",\"deadline\":\"ZHAOLIU\",\"no\":\"A:B\","
+        + "\"currency\":true,\"direction\":\"2026-12-11\",\"debtAmount\":false}"));
+    for (String k : List.of("amount", "actualAmount", "status", "type", "suspendId", "reconDiffId", "left", "deadline", "no", "currency", "direction", "debtAmount")) {
+      assertThat(v.get(k).asString()).as(k).isEqualTo(h);
+    }
+    // 形状对的照给：金额数字 / 字符串、枚举、整数编号（数字或数字串）、时间两种写法、单号
+    JsonNode ok = JSON.readTree(app.crm.common.audit.AuditQuery.fundsView("{\"amount\":\"-100.50\",\"actualAmount\":30,\"debtAmount\":70.5,"
+        + "\"status\":\"PAYOUT_UNKNOWN\",\"source\":\"CLAWBACK\",\"suspendId\":12,\"reconDiffId\":\"34\",\"deadline\":\"2026-12-13 10:00\","
+        + "\"no\":\"WD-20261213-0001\",\"sessionsRevoked\":2}"));
+    assertThat(ok.get("amount").asString()).isEqualTo("-100.50");
+    assertThat(ok.get("actualAmount").asInt()).isEqualTo(30);
+    assertThat(ok.get("debtAmount").asDouble()).isEqualTo(70.5);
+    assertThat(ok.get("status").asString()).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(ok.get("source").asString()).isEqualTo("CLAWBACK");
+    assertThat(ok.get("suspendId").asInt()).isEqualTo(12);
+    assertThat(ok.get("reconDiffId").asString()).isEqualTo("34");
+    assertThat(ok.get("deadline").asString()).as("截止时间带空格的写法（ApprovalCenter.wall）以前算不上短值、一直被藏").isEqualTo("2026-12-13 10:00");
+    assertThat(ok.get("no").asString()).isEqualTo("WD-20261213-0001");
+    assertThat(ok.get("sessionsRevoked").asInt()).isEqualTo(2);
+    assertThat(ok.has(hk)).isFalse();
+    // 字段名：代码里的英文小驼峰名留着（值藏）；中文、带空格、带 @、大写开头、太长的、冒充"其他字段"的，都并成一项
+    JsonNode keys = JSON.readTree(app.crm.common.audit.AuditQuery.fundsView("{\"张三\":1,\"Li Si\":2,\"wang@x.test\":3,\"Zhaoliu\":4,"
+        + "\"a" + "b".repeat(40) + "\":5,\"" + hk + "\":\"钱七\",\"customerNo\":\"C1\",\"amount\":\"1.00\"}"));
+    assertThat(keys.toString()).doesNotContain("张三").doesNotContain("Li Si").doesNotContain("wang@").doesNotContain("Zhaoliu").doesNotContain("bbbb")
+        .doesNotContain("钱七");
+    assertThat(keys.get("customerNo").asString()).isEqualTo(h);
+    assertThat(keys.get("amount").asString()).isEqualTo("1.00");
+    assertThat(keys.get(hk).asString()).isEqualTo(h);
+    assertThat(keys.size()).as("customerNo、amount、其他字段 三项").isEqualTo(3);
+    // 没有要并的字段名时不多出"其他字段"
+    assertThat(JSON.readTree(app.crm.common.audit.AuditQuery.fundsView("{\"why\":\"x\"}")).has(hk)).isFalse();
+  }
+
+  @Test
   @DisplayName("对象显示名批量查（🔴1，不按行逐条查）：一页 50 行、三种类型，每种类型只查一次")
   void 对象显示名批量查() {
     String tag = "batch-" + System.nanoTime();
