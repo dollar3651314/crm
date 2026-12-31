@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Empty, Skeleton, Space, Table, Tag } from 'antd';
+import { Alert, Button, Empty, Input, Select, Skeleton, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { DEFAULT_SPAN, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, useSpanState } from '../components/ListFilters';
 import { sysText } from '../lib/sysText';
@@ -11,6 +11,9 @@ import { sysText } from '../lib/sysText';
  * 这位客户的钱包 ↔ MT5 划转和账号互转父单，默认近 30 天、新 → 旧；点单号在块内展开详情（互转列两张子单），不跳页；只看不处理。
  * 详情底部"复制单号"人人有；有 ZJ-01 多一个"在资金管理打开这张单"，没有的写"把单号发给财务"。
  * 原型是档案页的标签；现在的档案页是一列卡片（同 B6-11a / b），做成卡片，没有 KH-17 的不显示（父组件按 can 判断）。
+ * crm-a-batch#2（遗留资金 B6-11c ①～③⑥⑦）：类型、状态筛选和关键字（单号、子单号、MT5 登录号），每页 10 / 20 / 50；
+ * 打开的详情记在网址 ?xfer=单号（可以发给同事，按单号取详情，子单号打开父单）；详情列人工处理人和原因；"在资金管理打开这张单"跳过去按单号搜好；
+ * 互转"已归还欠款"写出还了多少；时间悬停看本地时间。
  */
 
 interface Row {
@@ -25,6 +28,12 @@ interface Row {
   mt5Deal: string | null;
   reason: string | null;
   at: string;
+  /** 建单时刻 UTC（悬停换成浏览器本地时间） */
+  atUtc?: string | null;
+  /** 互转"部分完成·已归还欠款"时第 1 段先还掉的欠款 */
+  debtRepaid?: number | string;
+  /** 财务最近一次人工标完成 / 标失败（详情里才有） */
+  manual?: { at: string; actorName: string; reason: string | null; action: 'DONE' | 'FAILED' } | null;
   children?: Row[];
 }
 
@@ -47,6 +56,16 @@ interface PageOf {
 }
 
 const RUNNING = ['PENDING', 'PROCESSING', 'UNKNOWN', 'MANUAL'];
+const TYPES = ['WALLET_TO_MT5', 'MT5_TO_WALLET', 'TRANSFER_PARENT'];
+const STATUSES = ['PENDING', 'PROCESSING', 'UNKNOWN', 'MANUAL', 'DONE', 'FAILED', 'FAILED_VOID', 'PARTIAL', 'PARTIAL_DEBT_REPAID'];
+const SIZES = [10, 20, 50];
+
+/** 服务器时间，悬停看浏览器本地时间（R-06-24、LB-12） */
+function At({ r }: { r: Row }) {
+  const { t } = useTranslation();
+  const local = r.atUtc ? new Date(r.atUtc).toLocaleString() : '';
+  return <span title={local ? t('cust.xfer.localTime', { t: local }) : undefined} data-testid="xf-at">{r.at}</span>;
+}
 
 /** 转出 → 转入（R-06-24）：互转写"A → B（经钱包，两段）" */
 /** 没有 KH-15 时后端不回登录号（null），显示"—" */
@@ -64,7 +83,8 @@ function Path({ r }: { r: Row }) {
 function where(t: (k: string, o?: Record<string, unknown>) => string, r: Row): string {
   const acc = r.type === 'TRANSFER_PARENT';
   const k = acc ? `parent.${r.status}` : `${r.type === 'MT5_TO_WALLET' ? 'm2w' : 'w2m'}.${r.status}`;
-  return t(`cust.xfer.where.${k}`, { defaultValue: '', login: (r.type === 'MT5_TO_WALLET' ? r.login : r.toLogin ?? r.login) ?? '—', b: r.toLogin ?? '—' });
+  return t(`cust.xfer.where.${k}`, { defaultValue: '', login: (r.type === 'MT5_TO_WALLET' ? r.login : r.toLogin ?? r.login) ?? '—', b: r.toLogin ?? '—',
+    y: r.debtRepaid ?? '—' });
 }
 
 function StatusTag({ s }: { s: string }) {
@@ -73,7 +93,7 @@ function StatusTag({ s }: { s: string }) {
   return <Tag color={color}>{t(`funds.status.${s}`, { defaultValue: s })}</Tag>;
 }
 
-function Detail({ customerId, id, canFunds, onClose }: { customerId: number; id: number; canFunds: boolean; onClose: () => void }) {
+function Detail({ customerId, no, canFunds, onClose }: { customerId: number; no: string; canFunds: boolean; onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const [d, setD] = useState<Row | null>(null);
   const [error, setError] = useState('');
@@ -81,10 +101,11 @@ function Detail({ customerId, id, canFunds, onClose }: { customerId: number; id:
   useEffect(() => {
     let live = true;
     setD(null); setError(''); setCopied(false);
-    api<Row>(`/api/admin/customers/${customerId}/transfers/${id}`).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setError(errorText(t, e)); });
+    api<Row>(`/api/admin/customers/${customerId}/transfers/no/${encodeURIComponent(no)}`).then((r) => { if (live) setD(r); })
+      .catch((e) => { if (live) setError(errorText(t, e)); });
     return () => { live = false; };
-  }, [customerId, id, t]);
-  if (error) return <Alert type="error" showIcon message={error} />;
+  }, [customerId, no, t]);
+  if (error) return <Alert type="error" showIcon message={error} action={<Button size="small" onClick={onClose}>{t('cust.xfer.close')}</Button>} />;
   if (!d) return null;
   const portal = RUNNING.includes(d.status) ? 'processing' : d.status === 'DONE' ? 'done' : d.status.startsWith('PARTIAL') ? 'partial' : 'failed';
   const copy = async () => {
@@ -102,10 +123,11 @@ function Detail({ customerId, id, canFunds, onClose }: { customerId: number; id:
         <dt>{t('cust.xfer.type')}</dt><dd>{t(`funds.type.${d.type}`, { defaultValue: d.type })}</dd>
         <dt>{t('cust.xfer.path')}</dt><dd><Path r={d} /></dd>
         <dt>{t('cust.xfer.amount')}</dt><dd>{d.amount}</dd>
-        <dt>{t('cust.xfer.submitted')}</dt><dd>{d.at}</dd>
+        <dt>{t('cust.xfer.submitted')}</dt><dd><At r={d} /></dd>
         <dt>{t('cust.xfer.comment')}</dt><dd className="mono">CRM#{d.txNo}</dd>
         {d.type !== 'TRANSFER_PARENT' && <><dt>MT5 deal</dt><dd className="mono">{d.mt5Deal ?? '—'}</dd></>}
         <dt>{t('cust.xfer.portal')}</dt><dd>{t(`cust.xfer.portalStatus.${portal}`)}</dd>
+        <dt>{t('cust.xfer.manual')}</dt><dd data-testid="xf-manual"><Manual m={d.manual} /></dd>
         {d.reason && <><dt>{t('cust.xfer.note')}</dt><dd>{sysText(d.reason, i18n.language)}</dd></>}
       </dl>
       {d.children && (
@@ -118,17 +140,25 @@ function Detail({ customerId, id, canFunds, onClose }: { customerId: number; id:
               { title: t('cust.xfer.path'), key: 'path', render: (_: unknown, r) => <Path r={r} /> },
               { title: t('cust.xfer.status'), dataIndex: 'status', render: (v: string) => <StatusTag s={v} /> },
               { title: 'MT5 deal', dataIndex: 'mt5Deal', render: (v: string | null) => <span className="mono">{v ?? '—'}</span> },
+              { title: t('cust.xfer.manual'), key: 'manual', render: (_: unknown, r) => <Manual m={r.manual} /> },
             ]} />
         </>
       )}
       <Space wrap style={{ marginTop: 12 }}>
         <Button size="small" onClick={() => void copy()} data-testid="xf-copy">{copied ? t('cust.xfer.copied') : t('cust.xfer.copy')}</Button>
         {canFunds
-          ? <Link to="/funds" data-testid="xf-go">{t('cust.xfer.openFunds')}</Link>
+          ? <Link to={`/funds?tab=transfer&no=${encodeURIComponent(d.txNo)}`} data-testid="xf-go">{t('cust.xfer.openFunds')}</Link>
           : <span className="subtle" data-testid="xf-nozj">{t('cust.xfer.noZj')}</span>}
       </Space>
     </div>
   );
+}
+
+/** 人工处理人和原因（R-06-26）：没人工处理过写"—" */
+function Manual({ m }: { m?: Row['manual'] }) {
+  const { t } = useTranslation();
+  if (!m) return <>—</>;
+  return <span>{t(`cust.xfer.manualBy.${m.action}`, { who: m.actorName, at: m.at })}{m.reason ? `：${m.reason}` : ''}</span>;
 }
 
 export function TransferCard({ customerId, canFunds }: { customerId: number; canFunds: boolean }) {
@@ -139,13 +169,29 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [open, setOpen] = useState<number | null>(null);
+  // 打开的详情记在网址 ?xfer=单号（R-06-26：可以发给同事）
+  const [params, setParams] = useSearchParams();
+  const open = params.get('xfer');
+  const setOpen = useCallback((no: string | null) => {
+    setParams((old) => {
+      const n = new URLSearchParams(old);
+      if (no) n.set('xfer', no); else n.delete('xfer');
+      return n;
+    }, { replace: true });
+  }, [setParams]);
+  const [type, setType] = useState<string | undefined>();
+  const [status, setStatus] = useState<string | undefined>();
+  const [q, setQ] = useState('');
+  const [size, setSize] = useState(20);
 
   const load = useCallback(async (after: string | null) => {
     if (rangeTooLong(span)) { setItems([]); setStats(null); setNext(null); setLoading(false); return; }
     setLoading(true); setError('');
     try {
-      const qs = new URLSearchParams(); qs.set('size', '20');
+      const qs = new URLSearchParams(); qs.set('size', String(size));
+      if (type) qs.set('type', type);
+      if (status) qs.set('status', status);
+      if (q) qs.set('q', q);
       // LB-2：默认近 30 天（后端没给时间也按近 30 天；这里照样显式发）
       const sp = explicitSpanParams(span);
       for (const k of ['span', 'from', 'to'] as const) {
@@ -160,16 +206,25 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
       if (!after) { setItems([]); setStats(null); setNext(null); }
       setError(errorText(t, e));
     } finally { setLoading(false); }
-  }, [customerId, span, t]);
-  useEffect(() => { setOpen(null); void load(null); }, [load]);
+  }, [customerId, span, t, type, status, q, size]);
+  useEffect(() => { void load(null); }, [load]);
 
-  const filtered = !!span.span && span.span !== DEFAULT_SPAN;
+  const filtered = (!!span.span && span.span !== DEFAULT_SPAN) || !!type || !!status || !!q;
+  const clear = () => { setSpan({}); setType(undefined); setStatus(undefined); setQ(''); };
   return (
     <div className="card cust-wide" data-testid="cust-transfers">
       <h2>{t('cust.xfer.title')}</h2>
       <p className="subtle">{t('cust.xfer.hint')}</p>
       <Space wrap style={{ marginBottom: 8 }}>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
+        <Select<string> allowClear placeholder={t('cust.xfer.type')} aria-label={t('cust.xfer.type')} style={{ minWidth: 140 }} value={type} onChange={setType}
+          data-testid="xf-type" options={TYPES.map((v) => ({ value: v, label: t(`funds.type.${v}`, { defaultValue: v }) }))} />
+        <Select<string> allowClear placeholder={t('cust.xfer.status')} aria-label={t('cust.xfer.status')} style={{ minWidth: 140 }} value={status} onChange={setStatus}
+          data-testid="xf-status" options={STATUSES.map((v) => ({ value: v, label: t(`funds.status.${v}`, { defaultValue: v }) }))} />
+        <Input.Search allowClear placeholder={t('cust.xfer.searchHint')} aria-label={t('cust.xfer.searchHint')} style={{ width: 240 }} data-testid="xf-q"
+          maxLength={64} onSearch={(v) => setQ(v.trim())} />
+        <Select<number> aria-label={t('cust.xfer.pageSize')} value={size} onChange={setSize} data-testid="xf-size"
+          options={SIZES.map((n) => ({ value: n, label: t('cust.xfer.perPage', { n }) }))} />
       </Space>
       {stats && stats.to && <RangeHint from={stats.from ?? null} to={stats.to} />}
       {rangeTooLong(span) && <RangeTooLong />}
@@ -185,26 +240,26 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
           <span>{t('cust.xfer.statFailed', { n: stats.failed })}</span>
         </div>
       )}
-      {open != null && <Detail customerId={customerId} id={open} canFunds={canFunds} onClose={() => setOpen(null)} />}
+      {open && <Detail customerId={customerId} no={open} canFunds={canFunds} onClose={() => setOpen(null)} />}
       {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => void load(null)}>{t('cust.xfer.reload')}</Button>} />}
       {/* 第一次加载、还没有任何行：显示骨架，不渲染只有表头的空表（#171 e2e：加载中的空表在 390 宽下每列表头只有 44px，被排版检查量到）；已有行时翻页照旧在表上转圈 */}
       {!error && items.length === 0 && loading && <div data-testid="xf-loading"><Skeleton active title={false} paragraph={{ rows: 2 }} /></div>}
       {!error && (items.length === 0 ? (loading ? null :
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtered ? t('cust.xfer.emptyFiltered') : t('cust.xfer.empty')}>
-          {filtered && <Button size="small" onClick={() => setSpan({})}>{t('cust.xfer.clear')}</Button>}
+          {filtered && <Button size="small" onClick={clear}>{t('cust.xfer.clear')}</Button>}
         </Empty>
       ) : (
         <Table<Row> size="small" rowKey="id" pagination={false} loading={loading} dataSource={items} scroll={{ x: 'max-content' }}
           columns={[
-            { title: t('cust.xfer.order'), dataIndex: 'txNo', render: (v: string, r) => <Button type="link" size="small" className="mono" onClick={() => setOpen(r.id)}>{v}</Button> },
+            { title: t('cust.xfer.order'), dataIndex: 'txNo', render: (v: string, r) => <Button type="link" size="small" className="mono" onClick={() => setOpen(r.txNo)}>{v}</Button> },
             { title: t('cust.xfer.type'), dataIndex: 'type', render: (v: string) => t(`funds.type.${v}`, { defaultValue: v }) },
             { title: t('cust.xfer.path'), key: 'path', render: (_: unknown, r) => <Path r={r} /> },
             { title: t('cust.xfer.amountUsd'), dataIndex: 'amount' },
             { title: t('cust.xfer.status'), dataIndex: 'status', render: (v: string, r) => <><StatusTag s={v} /><div className="subtle">{where(t, r)}</div></> },
-            { title: t('cust.xfer.at'), dataIndex: 'at' },
+            { title: t('cust.xfer.at'), dataIndex: 'at', render: (_: string, r) => <At r={r} /> },
           ]} />
       ))}
-      {next && <Button size="small" loading={loading} disabled={loading} onClick={() => void load(next)} style={{ marginTop: 8 }}>{t('cust.xfer.more')}</Button>}
+      {next && <Button size="small" loading={loading} disabled={loading} onClick={() => void load(next)} style={{ marginTop: 8 }}>{t('cust.xfer.moreN', { n: size })}</Button>}
     </div>
   );
 }

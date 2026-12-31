@@ -143,7 +143,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
 
   /** 造好的数据 */
   record Data(long cid, String no, long login, long login2, long top, String group, long withdrawal, long kycApp, long kycDoc, long kycApproval, long sales, long ibNode,
-      long transfer, String ibNo, long roleId, String ibApp, String reviewer, List<String> decidedAt) {
+      long transfer, String ibNo, long roleId, String ibApp, String reviewer, List<String> decidedAt, String transferNo) {
     /** 权限点 → 哨兵；每个哨兵是一组同义写法（时刻有"T"和空格两种），出现任何一种都算 */
     Map<String, List<Sentinel>> sentinels() {
       Map<String, List<Sentinel>> m = new LinkedHashMap<>();
@@ -266,7 +266,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     // 自检：扫描自己造的、自带时刻的行不得和"审核时刻"哨兵同一秒（哨兵要能唯一指向审核时刻，撞值会误报或掩盖）
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_application WHERE order_no = ? AND (DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') = ?"
         + " OR DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') = ?)", Long.class, appNo, decidedAt.get(1), decidedAt.get(1))).as("申请单时刻撞审核时刻哨兵").isZero();
-    return new Data(cid, no, login, login2, top, group, w, app, doc, approval, sl.id(), ibNode, transfer, noOf(ibc), roleId, appNo, reviewer, decidedAt);
+    return new Data(cid, no, login, login2, top, group, w, app, doc, approval, sl.id(), ibNode, transfer, noOf(ibc), roleId, appNo, reviewer, decidedAt, w2m);
   }
 
   long newCustomer(Who sales) {
@@ -297,7 +297,8 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
         Map.entry("customers/{id}", String.valueOf(d.cid())), Map.entry("customers/{customerId}", String.valueOf(d.cid())),
         Map.entry("funds/withdrawals/{id}", String.valueOf(d.withdrawal())),
         Map.entry("funds/ledger/{id}", String.valueOf(d.withdrawal())), // crm-funds-list#1 全部流水详情：用出金单（带完整地址，哨兵）
-        Map.entry("funds/transfers/{id}", String.valueOf(d.transfer())), Map.entry("transfers/{txId}", String.valueOf(d.transfer())), Map.entry("approvals/{id}", String.valueOf(d.kycApproval())),
+        Map.entry("funds/transfers/{id}", String.valueOf(d.transfer())), Map.entry("transfers/{txId}", String.valueOf(d.transfer())),
+        Map.entry("no/{txNo}", d.transferNo()), /* crm-a-batch#2 客户档案划转按单号看详情 */ Map.entry("approvals/{id}", String.valueOf(d.kycApproval())),
         Map.entry("staff/{id}", String.valueOf(d.sales())), Map.entry("kyc/{applicationId}", String.valueOf(d.kycApp())),
         Map.entry("doc/{docId}", String.valueOf(d.kycDoc())), Map.entry("accounts/{login}", String.valueOf(d.login())), Map.entry("ib/{customerNo}", d.ibNo()),
         Map.entry("roles/{id}", String.valueOf(d.roleId())), Map.entry("mail-templates/{key}", "STAFF_INVITE"),
