@@ -262,6 +262,8 @@
     "RANGE_TOO_LONG": "The date range can be at most 12 months. Please shorten it.",
     "BAD_KEYWORD": "Search text must be 2 to 50 characters",
     "BAD_FILTER": "Invalid filter. Refresh the page and try again.",
+    "BAD_TYPE": "Invalid type. Refresh the page and try again.",
+    "Q_TOO_LONG": "Search text is too long. Shorten it.",
     "BAD_SORT": "Invalid sort. Refresh the page and try again.",
     "TEMPLATE_CHANGED": "Someone else just changed this template (now version {{version}}). Reload it and make your change again.",
     "TEMPLATE_LOCKED": "This template is read-only and cannot be edited (the security wording is fixed in the code)",
@@ -1244,7 +1246,6 @@
       "emptyFiltered": "No records match the filters",
       "clear": "Clear filters",
       "reload": "Reload",
-      "more": "Show 20 more",
       "close": "Close",
       "whereLabel": "Where the money is: ",
       "submitted": "Submitted",
@@ -1285,14 +1286,24 @@
         "parent": {
           "DONE": "Both legs done; funds are in {{b}}",
           "PARTIAL": "Leg 1 done, leg 2 rejected: funds are in the wallet, not in {{b}}",
-          "PARTIAL_DEBT_REPAID": "Leg 1 done; the balance due was repaid first, nothing sent to {{b}}; the rest is in the wallet",
+          "PARTIAL_DEBT_REPAID": "Leg 1 done; {{y}} repaid the balance due first, nothing sent to {{b}}; the rest is in the wallet",
           "FAILED": "Leg 1 rejected; nothing moved",
           "PENDING": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
           "PROCESSING": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
           "UNKNOWN": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
           "MANUAL": "A leg is waiting for MT5; funds are on hold and will not be re-sent"
         }
-      }
+      },
+      "localTime": "Your local time: {{t}}",
+      "manual": "Manual handling",
+      "manualBy": {
+        "DONE": "Marked done by {{who}} at {{at}}",
+        "FAILED": "Marked failed by {{who}} at {{at}}"
+      },
+      "searchHint": "Order no., leg no., MT5 login",
+      "pageSize": "Page size",
+      "perPage": "{{n}} / page",
+      "moreN": "Show {{n}} more"
     },
     "blocks": {
       "more": "Show 20 more",
@@ -1331,7 +1342,8 @@
       "BAD_FORMAT": "Wrong format (full-width, spaces, etc.)",
       "NOT_FOUND": "No such code",
       "IB_DISABLED": "IB inactive or disabled"
-    }
+    },
+    "cannotSee": "Not visible to your role: {{list}}"
   },
   "asg": {
     "sub": "Customers with a parent go to the IB's salesperson; organic ones follow the country rules, the rest go to the pool. Changes take effect at the moment you confirm.",
@@ -1940,7 +1952,8 @@
       "empty": "No transactions in this period",
       "emptyDeposit": "No deposits in this period",
       "detailTitle": "Transaction details"
-    }
+    },
+    "byNo": "Order {{no}} (any date)"
   },
   "risk": {
     "title": "Customer restrictions",

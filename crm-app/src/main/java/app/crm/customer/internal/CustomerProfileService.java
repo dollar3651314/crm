@@ -34,6 +34,8 @@ public class CustomerProfileService {
   private final Audit audit;
   private final SalesRules sales;
   private final Clock clock;
+  /** 换销售段的生效时刻（10.3 表"销售分配"、10.5；crm-a-batch#2 起，以前用 crm 时钟） */
+  private final app.crm.common.time.EffectiveTime effective;
 
   private final app.crm.ib.api.IbLiaisons liaisons;
 
@@ -41,7 +43,8 @@ public class CustomerProfileService {
   private final app.crm.notify.api.Notices notices;
 
   public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons,
-      app.crm.notify.api.Notices notices) {
+      app.crm.notify.api.Notices notices, app.crm.common.time.EffectiveTime effective) {
+    this.effective = effective;
     this.notices = notices;
     this.liaisons = liaisons;
     this.jdbc = jdbc;
@@ -526,14 +529,16 @@ public class CustomerProfileService {
       Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id = ? AND status = 'ACTIVE'", Integer.class, salesId);
       if (n == null || n == 0) throw new BizException(400, "SALES_NOT_FOUND", "销售不存在或已停用");
     }
-    LocalDateTime at = ClockConfig.utc(clock);
+    // 生效时刻（10.5）：所有检查做完、就要写段前整批取一次；落进夏令时结束那一小时 409（checkDst 按 crm 时钟先判过一次，这里按 MT5 时钟再判）
+    app.crm.common.time.EffectiveTime.Stamp stamp = effective.forReview();
+    LocalDateTime at = stamp.crmAtUtc();
     int changed = 0;
     for (Long cid : ids) {
       checkScope(ctx, cid);
       Long before = current.get(cid);
       boolean check = expectedSales != null && expectedSales.containsKey(cid);
       Long expected = check ? expectedSales.get(cid) : before;
-      if (check && !java.util.Objects.equals(before, expected) || !sales.newSegmentIf(cid, expected, salesId, "ADMIN", at)) {
+      if (check && !java.util.Objects.equals(before, expected) || !sales.newSegmentIf(cid, expected, salesId, "ADMIN", stamp)) {
         throw new BizException(409, "SALES_CHANGED", "客户销售已变，请刷新", Map.<String, Object>of("customerId", cid));
       }
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer", String.valueOf(cid), "改销售",
@@ -567,10 +572,11 @@ public class CustomerProfileService {
     Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id=? AND status='ACTIVE'", Integer.class, toStaff);
     if (active == null || active == 0) throw new BizException(400, "STAFF_NOT_ACTIVE", "接手人不存在或已离职");
     // 整次交接同一个生效时刻（和批量改销售同一口径，AC-12-56）；客户行都锁着，条件更新兜底
-    LocalDateTime now = ClockConfig.utc(clock);
+    app.crm.common.time.EffectiveTime.Stamp stamp = effective.forReview(); // 生效时刻（10.5），同批量改销售
+    LocalDateTime now = stamp.crmAtUtc();
     int moved = 0;
     for (Long cid : ids) {
-      if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", now)) moved++;
+      if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", stamp)) moved++;
     }
     // B5-9（R-12-11、AC-12-03）：IB 的对接销售一起换成接手人；之前的业绩留在原销售（业绩事件按事件时刻的段记，交接不改已写的事件）
     int ibs = liaisons.handover(fromStaff, toStaff);

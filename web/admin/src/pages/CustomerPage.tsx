@@ -850,6 +850,8 @@ function CustomerDetailView({ me }: { me: Me | null }) {
               <Descriptions.Item label={t('cust.col.lastLogin')}>{at(d.lastLoginAt)}</Descriptions.Item>
             </Descriptions>
             {!can(me, 'KH-02') && <p className="hint">{t('cust.emailMasked')}</p>}
+            {/* R-06-22：没有 KH-17 的角色"划转 / 互转"块不显示，这里列出"你的角色看不到"（遗留资金 B6-11c ⑤；以后别的按权限藏的块也列在这里） */}
+            {!can(me, 'KH-17') && <p className="hint" data-testid="cust-cannot-see">{t('cust.cannotSee', { list: t('cust.xfer.title') })}</p>}
             {/* 升级为 IB（第 5 批 B5-6，KH-14）：已经是 IB 的不显示 */}
             {!d.ibId && can(me, 'KH-14') && <div className="row-actions" data-testid="ib-apply"><IbApplyButton customerId={d.id} me={me} onChanged={load} /></div>}
             {can(me, 'XS-04') && salesInfo.dstFreeze && <p className="hint" data-testid="dst-freeze">{t('cust.dstFreeze')}</p>}
