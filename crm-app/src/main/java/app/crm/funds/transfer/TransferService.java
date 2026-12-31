@@ -872,7 +872,7 @@ public class TransferService {
     m.put("amount", rs.getBigDecimal("amount"));
     m.put("walletKind", rs.getString("wallet_kind"));
     m.put("mt5Deal", rs.getString("mt5_deal"));
-    m.put("reason", rs.getString("reason"));
+    m.put("reason", CustomerTransfersService.maskWallets(rs.getString("reason"))); // 人工处理原因里的钱包地址前 6 后 4（LB-11，crm-scope-fix#1）
     m.put("sentAtUtc", rs.getObject("sent_at_utc", LocalDateTime.class));
     m.put("unknownAtUtc", rs.getObject("unknown_at_utc", LocalDateTime.class));
     LocalDateTime created = rs.getObject("created_at", LocalDateTime.class);

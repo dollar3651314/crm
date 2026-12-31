@@ -29,6 +29,8 @@ import org.springframework.transaction.annotation.Transactional;
  * 原型 内部后台.html 银行和钱包地址标签（链、地址、首次使用、状态、"停用…"）和 addrStop 弹窗（高危：停用后客户不能再往这个地址出金，在途的出金不受影响；原因必填）。
  * <p>系统没有"地址簿"：客户每次出金时自己填地址（原型："客户在门户出金时添加"），所以地址列表取这位客户的出金单（每个链 + 地址一行，首次使用 = 最早那张单）。
  * <p>同一个地址怎么认：TRC20 区分大小写；ERC20、BSC 的 0x 地址不分大小写（按小写比），不然换个大小写就绕过停用。
+ * <p>地址一律只回前 6 后 4（LB-11、#144 审查 🟡1，crm-scope-fix#1）：有 KH-06 也一样；停用按列表给的 {@code ref}（这位客户用过这个地址的那张出金单的 id）认地址，
+ * 不收地址原文——这样只有 KH-07 没有 KH-06 的人也没法拿接口试地址（#144 审查 🟡3：以前按地址停，404 / 409 / 200 能试出客户用没用过、停没停过某个地址）。
  * <p>停用后通知客户 E-51（说明书 32，agents main 0a9adf0（#379））：站内信 + 邮件，地址前 6 后 4，不带原因；客户已禁用不发（TZ-7）。
  */
 @Service
@@ -70,19 +72,24 @@ public class WithdrawAddressService {
     return chains.stream().anyMatch(c -> family(c).equals(fam));
   }
 
-  /** 地址列表：这位客户出金单里用过的地址，首次使用倒序（新的在前） */
+  /** 地址列表：这位客户出金单里用过的地址（前 6 后 4），首次使用倒序（新的在前）；ref = 首次用这个地址的那张出金单，停用时传回来 */
   public Map<String, Object> list(AdminContext ctx, long customerId) {
     checkVisible(ctx, customerId, "GET /api/admin/customers/{id}/withdraw-addresses");
     Map<String, Map<String, Object>> byKey = new LinkedHashMap<>();
-    jdbc.query("SELECT f.to_chain, f.to_address, f.created_at FROM fund_tx f WHERE f.customer_id = ? AND f.type = 'WITHDRAW' AND f.to_address IS NOT NULL"
+    Map<String, String> full = new LinkedHashMap<>(); // 比对停用记录用的原文（不回给前端）
+    jdbc.query("SELECT f.to_chain, f.to_address, f.created_at, f.id FROM fund_tx f WHERE f.customer_id = ? AND f.type = 'WITHDRAW' AND f.to_address IS NOT NULL"
         + " ORDER BY f.created_at, f.id", rs -> {
           String chain = rs.getString(1);
           String addr = rs.getString(2);
           String first = wall(rs.getTimestamp(3).toLocalDateTime());
-          byKey.computeIfAbsent(chain + "|" + key(chain, addr), k -> {
+          long ref = rs.getLong(4);
+          String id = chain + "|" + key(chain, addr);
+          full.putIfAbsent(id, addr);
+          byKey.computeIfAbsent(id, k -> {
             Map<String, Object> m = new LinkedHashMap<>();
+            m.put("ref", ref);
             m.put("chain", chain);
-            m.put("address", addr);
+            m.put("address", mask(addr));
             m.put("firstUsedAt", first);
             m.put("blocked", false);
             return m;
@@ -90,9 +97,10 @@ public class WithdrawAddressService {
         }, customerId);
     jdbc.query("SELECT chain, address, created_at, reason FROM withdraw_address_block WHERE customer_id = ?", rs -> {
       String fam = family(rs.getString(1));
-      for (Map<String, Object> m : byKey.values()) {
+      for (Map.Entry<String, Map<String, Object>> e : byKey.entrySet()) {
+        Map<String, Object> m = e.getValue();
         String c = (String) m.get("chain");
-        if (family(c).equals(fam) && key(c, (String) m.get("address")).equals(rs.getString(2)) && !Boolean.TRUE.equals(m.get("blocked"))) {
+        if (family(c).equals(fam) && key(c, full.get(e.getKey())).equals(rs.getString(2)) && !Boolean.TRUE.equals(m.get("blocked"))) {
           m.put("blocked", true);
           m.put("blockedAt", wall(rs.getTimestamp(3).toLocalDateTime()));
         }
@@ -103,19 +111,24 @@ public class WithdrawAddressService {
     return Map.of("items", items);
   }
 
-  /** 停用（KH-07★）：只能停这位客户出金单里用过的地址；原因必填；已停用的 409 */
+  /**
+   * 停用（KH-07★）：ref 是地址列表给的那张出金单（只认这位客户的出金单）；原因必填；已停用的 409。
+   * 不收地址原文（#144 审查 🟡3，crm-scope-fix#1）：地址由服务端按 ref 从出金单上取，返回里也不带地址。
+   */
   @Transactional
-  public Map<String, Object> block(AdminContext ctx, long customerId, String chain, String address, String reason) {
+  public Map<String, Object> block(AdminContext ctx, long customerId, Long ref, String reason) {
     String why = reason == null ? "" : reason.strip();
     if (why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "请填写原因");
     if (why.codePointCount(0, why.length()) > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
-    String c = chain == null ? "" : chain.strip().toUpperCase(Locale.ROOT);
-    String k = key(c, address);
     // #177 方向 B：第一句锁客户行（后面插停用记录、写站内信都带客户外键）
     customers.lockForUpdate(customerId);
-    List<String> used = jdbc.query("SELECT DISTINCT f.to_address FROM fund_tx f WHERE f.customer_id = ? AND f.type = 'WITHDRAW' AND f.to_chain = ?"
-        + " AND f.to_address IS NOT NULL", (rs, i) -> rs.getString(1), customerId, c);
-    if (k.isEmpty() || used.stream().noneMatch(a -> key(c, a).equals(k))) throw new BizException(404, "ADDRESS_NOT_FOUND", "这位客户没有用过这个出金地址");
+    List<Map<String, Object>> rows = ref == null ? List.of()
+        : jdbc.queryForList("SELECT f.to_chain, f.to_address FROM fund_tx f WHERE f.id = ? AND f.customer_id = ? AND f.type = 'WITHDRAW' AND f.to_address IS NOT NULL",
+            ref, customerId);
+    if (rows.isEmpty()) throw new BizException(404, "ADDRESS_NOT_FOUND", "这位客户没有用过这个出金地址");
+    String c = String.valueOf(rows.get(0).get("to_chain"));
+    String address = String.valueOf(rows.get(0).get("to_address"));
+    String k = key(c, address);
     if (blocked(customerId, c, k)) throw new BizException(409, "ADDRESS_ALREADY_BLOCKED", "这个地址已经停用了"); // 同链族别的链上停过也算
     LocalDateTime now = ClockConfig.utc(clock);
     try {
@@ -125,8 +138,8 @@ public class WithdrawAddressService {
       throw new BizException(409, "ADDRESS_ALREADY_BLOCKED", "这个地址已经停用了");
     }
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(customerId), "停用出金地址", null,
-        Map.of("chain", c, "address", k), Map.of("reason", why), ctx.ip(), why, true));
-    notifyCustomer(customerId, c, used.stream().filter(a -> key(c, a).equals(k)).findFirst().orElse(k));
+        Map.of("chain", c, "address", mask(address), "ref", ref), Map.of("reason", why), ctx.ip(), why, true)); // 审计里也只留前 6 后 4，原文按 ref 查出金单
+    notifyCustomer(customerId, c, address);
     return Map.of("blocked", true, "blockedAt", wall(now));
   }
 

@@ -247,17 +247,33 @@ export function isRelease(baseRef, headRef) {
   return targetsMain(baseRef) && headRef === 'staging';
 }
 
+const INTRO7 = '做类似需求前先查这里；同样的问题不要出现第二次。每行：症状 → 原因 → 现在的做法（出处）。';
+/** 已经拆过的两节（有指向表）里，说明行和指向表以外的行。没拆过的节返回 []（由逐行比对来管） */
+export function strayInSplit(lines, r7, r9) {
+  const out = [];
+  for (const [r, d] of [[r7, PROBLEM_DIR], [r9, LEFT_DIR]]) {
+    const body = lines.slice(r.start + 1, r.end);
+    if (!body.some((l) => isPointer(l, d))) continue;
+    out.push(...contentLines(body).filter((l) => l !== INTRO7));
+  }
+  return out;
+}
+const strayMsg = (side, l) => `${side} 的 ${INDEX} 第 7 / 9 节已经拆过，只许放"已拆成……"说明和指向表，多了一行：${l.slice(0, 120)}——新的写法说明写进项目地图，条目写进小文件（crm-leftover-board#3#2：这种行会让以后每个 PR 的自证不再跳过、逐行比对全红）`;
+
 export function verify(root, baseText, headText = readText(root, INDEX)) {
   const bl = baseText.split('\n');
   const b7 = sectionRange(bl, S7), b9 = sectionRange(bl, S9);
   if (!b7 || !b9) return [`base 上的 ${INDEX} 找不到第 7 / 第 9 节`];
-  const baseContent = contentLines([...bl.slice(b7.start + 1, b7.end), ...bl.slice(b9.start + 1, b9.end)]);
-  // base 两节里只剩说明行（已搬过）：跳过
-  const intro7 = '做类似需求前先查这里；同样的问题不要出现第二次。每行：症状 → 原因 → 现在的做法（出处）。';
-  if (baseContent.filter((l) => l !== intro7).length === 0) return null;
   const hl = headText.split('\n');
   const h7 = sectionRange(hl, S7), h9 = sectionRange(hl, S9);
   if (!h7 || !h9) return [`head 上的 ${INDEX} 找不到第 7 / 第 9 节`];
+  // 已拆过的两节里多出说明以外的行：直接报这一行（不然 base 带上它以后不再跳过，逐行比对报几百行"多了"）
+  const stray = [...strayInSplit(bl, b7, b9).map((l) => strayMsg('base', l)), ...strayInSplit(hl, h7, h9).map((l) => strayMsg('head', l))];
+  if (stray.length) return stray;
+  const baseContent = contentLines([...bl.slice(b7.start + 1, b7.end), ...bl.slice(b9.start + 1, b9.end)]);
+  // base 两节里只剩说明行（已搬过）：跳过
+  const intro7 = INTRO7;
+  if (baseContent.filter((l) => l !== intro7).length === 0) return null;
   const headContent = [...contentLines([...hl.slice(h7.start + 1, h7.end), ...hl.slice(h9.start + 1, h9.end)]), ...contentLines(fragmentLines(root))];
   const B = multiset(baseContent.filter((l) => l !== intro7)), H = multiset(headContent);
   const lost = diff(B, H), extra = diff(H, B);

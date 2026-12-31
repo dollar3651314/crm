@@ -1,5 +1,7 @@
 package app.crm.admin.auth;
 
+import app.crm.admin.api.AdminContext;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
@@ -26,6 +28,11 @@ import tools.jackson.databind.JsonNode;
  * 数据范围：只能看范围内的客户，范围外 404 并记越权访问；别的客户的单号按不存在 404。
  */
 class CustomerTransfersTest extends ApprovalTestSupport {
+  @org.springframework.beans.factory.annotation.Autowired
+  app.crm.funds.transfer.TransferService fundTransfers;
+  @org.springframework.beans.factory.annotation.Autowired
+  app.crm.funds.ledger.FundLedgerService fundLedger;
+
   static final List<String> PRESETS = List.of("sa", "cs", "op", "fn", "rk", "sl", "slm");
 
   @Autowired Customers customers;
@@ -247,7 +254,7 @@ class CustomerTransfersTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("B6-11c #148 审查 🟡5：人工处理原因里的钱包地址按 LB-11 只留前 6 后 4（0x 和 T 开头都打码），别的字原样")
+  @DisplayName("B6-11c #148 审查 🟡5：人工处理原因里的钱包地址按 LB-11 只留前 6 后 4（0x 和 T 开头都打码），别的字原样；资金管理划转详情、全部流水详情同样打码（crm-scope-fix#1）")
   void 原因里的地址打码() throws Exception {
     Who cs = who("cs", "客服打码");
     long c = customer(null);
@@ -255,5 +262,9 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     jdbc.update("UPDATE fund_tx SET reason = ? WHERE id = ?", "客户说钱到了 0x52908400098527886E0F7030069857D2E4169EE7，另一个 Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv 也查过", id);
     String reason = getOk("/api/admin/customers/" + c + "/transfers/" + id, cs).get("reason").asString();
     assertThat(reason).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
+    // crm-scope-fix#1：资金管理的划转详情、全部流水详情里同一条原因也打码（ZJ-01、全部范围；直接调服务，不再建员工：本类留下的员工行数已登记在 LeftoverRowsBaseline，不能再多）
+    AdminContext zj = new AdminContext(cs.id(), "客服打码", "cs@example.test", "fn", java.util.Set.of("ZJ-01"), OFFICE_IP, "h", false, "ALL");
+    assertThat(fundTransfers.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
+    assertThat(fundLedger.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
   }
 }

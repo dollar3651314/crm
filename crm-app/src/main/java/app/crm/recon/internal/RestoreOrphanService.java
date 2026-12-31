@@ -136,6 +136,7 @@ public class RestoreOrphanService implements RestoreOrphans {
     if (content == null || content.isBlank()) throw new BizException(400, "IMPORT_EMPTY", "文件是空的");
     if (content.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) throw new BizException(400, "IMPORT_TOO_LARGE", "文件最大 2 MB");
     List<PayoutRow> rows = parse(content);
+    requireInScope(ctx, rows);
     LocalDateTime from = s.restorePointUtc().minus(LOOKBACK);
     Instant fromAt = from.toInstant(ZoneOffset.UTC);
     List<PayoutRow> inWindow = rows.stream().filter(r -> !r.createdAt().isBefore(fromAt) && !NOT_PAID.contains(r.status())).toList();
@@ -217,6 +218,42 @@ public class RestoreOrphanService implements RestoreOrphans {
     out.put("orphansSeen", seen);
     out.put("page", page(ctx));
     return out;
+  }
+
+  /** 拒绝时最多列几个行号 */
+  static final int OUT_OF_SCOPE_LIST = 20;
+
+  /**
+   * 数据范围（crm-scope-fix#1，#161 审查 🟡4）：不是全部范围的员工导入，文件里写了客户（customer_id 列是数字）的每一行，这位客户都要在他的数据范围里；
+   * 有一行不在（库里没有的也算，不让人用导入试客户号）就整份拒绝（403），列出行号，什么都不写——导入会给认出来的客户加"恢复后差异"限制、挡出金开关，
+   * 不能让范围小的人限制范围外的客户。customer_id 为空、不是数字的行认不出客户、不加限制，照常导入。全部范围不查。
+   */
+  private void requireInScope(AdminContext ctx, List<PayoutRow> rows) {
+    if (ctx.dataScope().seesAll()) return;
+    Map<Long, List<Integer>> lines = new java.util.TreeMap<>();
+    for (PayoutRow r : rows) {
+      if (r.customerId().matches("[0-9]{1,18}")) lines.computeIfAbsent(Long.parseLong(r.customerId()), k -> new ArrayList<>()).add(r.line());
+    }
+    if (lines.isEmpty()) return;
+    Set<Long> visible = new java.util.HashSet<>();
+    List<Long> ids = new ArrayList<>(lines.keySet());
+    DataScope.Clause scope = ctx.scope("c.sales_id");
+    for (int i = 0; i < ids.size(); i += 500) {
+      List<Long> chunk = ids.subList(i, Math.min(ids.size(), i + 500));
+      List<Object> args = new ArrayList<>(scope.args());
+      args.addAll(chunk);
+      visible.addAll(jdbc.queryForList("SELECT c.id FROM customer c WHERE " + scope.sql() + " AND c.id IN ("
+          + String.join(",", java.util.Collections.nCopies(chunk.size(), "?")) + ")", Long.class, args.toArray()));
+    }
+    List<Integer> bad = new ArrayList<>();
+    lines.forEach((id, ls) -> {
+      if (!visible.contains(id)) bad.addAll(ls);
+    });
+    if (bad.isEmpty()) return;
+    java.util.Collections.sort(bad);
+    String list = bad.subList(0, Math.min(bad.size(), OUT_OF_SCOPE_LIST)).stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("、"))
+        + (bad.size() > OUT_OF_SCOPE_LIST ? " 等 " + bad.size() + " 行" : "");
+    throw new BizException(403, "IMPORT_OUT_OF_SCOPE", "第 " + list + " 行的客户不在你的数据范围里，整份没有导入；请让能看全部客户的同事导入");
   }
 
   /** 这笔付款库里有没有：商户单号就是出金单号（crm 发付款时 merchant_ref = 单号），或 TopUP 提现号记在出金单的付款号上 */
@@ -404,7 +441,8 @@ public class RestoreOrphanService implements RestoreOrphans {
     out.put("present", s != null);
     if (s == null) return out;
     if (s.restorePointUtc() != null) out.put("windowFrom", ServerTime.toWall(s.restorePointUtc().minus(LOOKBACK).toInstant(ZoneOffset.UTC)).toString());
-    Summary sum = summary();
+    // 汇总按看的人的数据范围算（crm-scope-fix#1，#161 审查 🟡6），和下面的列表同一口径（认不出客户的差异都算）；全部范围照旧全局
+    Summary sum = ctx.dataScope().seesAll() ? summary() : summary(ctx.scope("c.sales_id"));
     out.put("summary", Map.of("total", sum.total(), "done", sum.done(), "waitingAdjustment", sum.waitingAdjustment(), "unsettled", sum.unsettled()));
     DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(ReconDiffs.RESTORE_ORPHAN_TYPES);
@@ -475,10 +513,18 @@ public class RestoreOrphanService implements RestoreOrphans {
 
   @Override
   public Summary summary() {
+    return summary(null);
+  }
+
+  /** 汇总；scope 不为空时只数认不出客户的和这个范围里的客户的差异（恢复确认、出金开关这些放行条件一律用全局的 {@link #summary()}） */
+  Summary summary(DataScope.Clause scope) {
+    List<Object> args = new ArrayList<>(List.of(ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL));
+    if (scope != null) args.addAll(scope.args());
     Map<String, Object> m = jdbc.queryForMap("SELECT COUNT(*) AS total, COALESCE(SUM(d.status='DONE'),0) AS done,"
         + " COALESCE(SUM(d.status='WAITING_ADJUSTMENT' AND a.status='APPROVED_WAITING'),0) AS waiting"
-        + " FROM recon_diff d LEFT JOIN fund_tx a ON a.id=d.adjustment_fund_tx_id WHERE d.diff_type IN (?,?,?)",
-        ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL);
+        + " FROM recon_diff d LEFT JOIN fund_tx a ON a.id=d.adjustment_fund_tx_id"
+        + (scope == null ? "" : " LEFT JOIN customer c ON c.id=d.customer_id") + " WHERE d.diff_type IN (?,?,?)"
+        + (scope == null ? "" : " AND (d.customer_id IS NULL OR " + scope.sql() + ")"), args.toArray());
     int total = ((Number) m.get("total")).intValue();
     int done = ((Number) m.get("done")).intValue();
     int waiting = ((Number) m.get("waiting")).intValue();
