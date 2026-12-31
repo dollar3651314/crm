@@ -314,7 +314,8 @@
     "WITHDRAW_REFUND_BLOCKED": "This withdrawal can't be returned to the wallet now. Refresh and check the reason in its details.",
     "MANUAL_CHECK_REQUIRED": "Enter the result of your check in the TopUP back office first.",
     "REFUND_REASON_REQUIRED": "Enter a reason for the return.",
-    "WITHDRAWAL_NOT_FOUND": "Withdrawal not found."
+    "WITHDRAWAL_NOT_FOUND": "Withdrawal not found.",
+    "IMPORT_OUT_OF_SCOPE": "Some rows are for customers outside your data scope, so nothing was imported. Ask a colleague who can see all customers to import the file."
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",

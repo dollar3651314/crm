@@ -28,3 +28,11 @@ test('WITHDRAW_REFUND_BLOCKED 原因每次不同：中文照显示后端原话�
   expect(text).toBe("This withdrawal can't be returned to the wallet now. Refresh and check the reason in its details.");
   expect(text).not.toMatch(/[\u4e00-\u9fff]/);
 });
+
+test('IMPORT_OUT_OF_SCOPE（核对时 staging 新加的码）：中文照显示后端原话（带行号），英文界面给通用英文', async () => {
+  const e = new ApiError(403, 'IMPORT_OUT_OF_SCOPE', '第 3、5 行的客户不在你的数据范围里，整份没有导入；请让能看全部客户的同事导入');
+  await i18n.changeLanguage('zh-CN');
+  expect(errorText(i18n.t.bind(i18n), e)).toBe('第 3、5 行的客户不在你的数据范围里，整份没有导入；请让能看全部客户的同事导入');
+  await i18n.changeLanguage('en');
+  expect(errorText(i18n.t.bind(i18n), e)).not.toMatch(/[\u4e00-\u9fff]/);
+});

@@ -314,7 +314,8 @@
     "WITHDRAW_REFUND_BLOCKED": "{{serverText}}",
     "MANUAL_CHECK_REQUIRED": "请先填写 TopUP 后台核对结果",
     "REFUND_REASON_REQUIRED": "请填写退回原因",
-    "WITHDRAWAL_NOT_FOUND": "出金单不存在"
+    "WITHDRAWAL_NOT_FOUND": "出金单不存在",
+    "IMPORT_OUT_OF_SCOPE": "{{serverText}}"
   },
   "staff": {
     "noPermission": "没有权限",
