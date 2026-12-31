@@ -47,12 +47,17 @@ class DepositMailUnitTest {
   final FundTxService funds = mock(FundTxService.class);
   final TemplateMailer mailer = mock(TemplateMailer.class);
   final JdbcTemplate jdbc = mock(JdbcTemplate.class);
-  final TopUpCallbackService service = new TopUpCallbackService(jdbc, funds, mock(WalletOps.class), mock(Wallets.class), customers, mock(PerfEvents.class),
+  final PerfEvents perf = mock(PerfEvents.class);
+  final TopUpCallbackService service = new TopUpCallbackService(jdbc, funds, mock(WalletOps.class), mock(Wallets.class), customers, perf,
       mock(Notices.class), mock(ReconDiffs.class), mock(DocNoAllocator.class), mock(TransactionTemplate.class), Clock.fixed(Instant.parse("2027-01-05T08:00:00Z"), ZoneOffset.UTC),
       mock(WithdrawalPayoutApply.class), mock(ReversalSuspendOps.class), mock(MonitorCounts.class), mock(MtAlerts.class), mailer, "s");
 
   private TopUpCallbackService.CustomerRow row(String status) {
     return new TopUpCallbackService.CustomerRow(7L, "C8M3QZ7KD2X6", "c7@example.test", "客户", status, null, null, 1L);
+  }
+
+  private static app.crm.funds.api.NewFundTx deposit(boolean makeup) {
+    return app.crm.funds.api.NewFundTx.of(app.crm.funds.api.FundTxType.DEPOSIT).makeup(makeup);
   }
 
   private void booked(String paid) {
@@ -75,7 +80,7 @@ class DepositMailUnitTest {
     booked("5.12", " 5.123456 ");
     when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(false);
     when(customers.addNotice(eq(7L), eq("E-11"), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
-    service.book(row("ACTIVE"), null, new BigDecimal("5.12"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    service.book(row("ACTIVE"), deposit(false), new BigDecimal("5.12"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
     verify(customers).addNotice(7L, "E-11", "入金到账", "Deposit received", "你的入金 实付 5.123456 USDT，入账 5.12 USDT 已到账。", "Your deposit of 5.123456 USDT paid, 5.12 USDT has been credited.");
     ArgumentCaptor<MailVars> vars = ArgumentCaptor.forClass(MailVars.class);
     verify(mailer).send(eq(TemplateKey.CUST_DEPOSIT_RECEIVED), eq("c7@example.test"), vars.capture());
@@ -111,8 +116,24 @@ class DepositMailUnitTest {
     booked("7.00");
     when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(true);
     when(customers.addNotice(anyLong(), anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(false);
-    service.book(row("DISABLED"), null, new BigDecimal("7.00"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    service.book(row("DISABLED"), deposit(false), new BigDecimal("7.00"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
     verify(funds).createInTx(any());
     verify(mailer, never()).send(any(), any(), any());
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#2#4（#294 审查 🟡4）：回调实时入账的业绩按\"现在\"的 MT5 时钟记（recordNow，不传 TopUP 时间）；事后补单按 TopUP 到账时刻记（record）；首次入金同样分开")
+  void 业绩时刻来源() {
+    booked("5.00");
+    when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(true);
+    Instant topUpAt = Instant.parse("2027-01-05T07:00:00Z");
+    service.book(row("ACTIVE"), deposit(false), new BigDecimal("5.00"), topUpAt, 1L, null, false);
+    verify(perf).recordNow(PerfEvents.DEPOSIT, "DEP-1", 7L, new BigDecimal("5.00"));
+    verify(perf).recordNow(PerfEvents.FIRST_DEPOSIT, "DEP-1", 7L, new BigDecimal("5.00"));
+    verify(perf, never()).record(anyString(), anyString(), anyLong(), any(), any());
+
+    service.book(row("ACTIVE"), deposit(true), new BigDecimal("5.00"), topUpAt, 2L, null, false);
+    verify(perf).record(PerfEvents.DEPOSIT, "DEP-1", 7L, topUpAt, new BigDecimal("5.00"));
+    verify(perf).record(PerfEvents.FIRST_DEPOSIT, "DEP-1", 7L, topUpAt, new BigDecimal("5.00"));
   }
 }

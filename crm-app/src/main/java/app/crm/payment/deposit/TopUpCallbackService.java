@@ -203,8 +203,16 @@ public class TopUpCallbackService {
     boolean first = customers.markFirstDepositLocked(customer.id(), fund.id(), LocalDateTime.ofInstant(at, ZoneOffset.UTC));
     wallet.credit(customer.id(), "MAIN", paid, fund.id());
     BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
-    perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), at, amount);
-    if (first) perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), at, amount);
+    // crm-a-batch#2#4（#294 审查 🟡4）：回调实时入账 → 业绩按"现在"的 MT5 时钟（PerfEvents 取，和销售分配段同一把时钟）；
+    // 事后补单（cmd.makeup()）→ 按 TopUP 到账时刻 at（补单是事后补的，按"现在"会记给补单时的销售；TopUP 时钟和 MT5 时钟的差没取样，见 PR 正文）。
+    // 首次入金时刻（customer.ftd_at）照旧写 TopUP 到账时刻
+    if (cmd.makeup()) {
+      perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), at, amount);
+      if (first) perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), at, amount);
+    } else {
+      perf.recordNow(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), amount);
+      if (first) perf.recordNow(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), amount);
+    }
     // AC-04-56：以前的首次入金被冲正过，这笔成为新的 FTD（业绩照记首次入金），但不再给销售、上级 IB 发首次入金通知
     notifyDeposit(customer, fund, amount, first && !ftdReversedBefore);
     finishCallback(callbackId, "ACCEPTED", fund.id(), message);
@@ -349,7 +357,6 @@ public class TopUpCallbackService {
     app.crm.customer.api.Customers.Customer customer = customers.get(fund.customerId());
     BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
     String reason = data.path("reason").asString("");
-    Instant at = clock.instant();
     boolean[] applied = {false};
     tx.executeWithoutResult(s -> {
       customers.lockForUpdate(fund.customerId());
@@ -369,9 +376,10 @@ public class TopUpCallbackService {
       // R-04-13 / 开工说明第三节：冲正挂起必须在回调同一个事务里做完；这里失败就整个回调回滚，
       // 不能放到提交后再挂，否则挂起失败会漏掉出金、冲正的钱还没扣回就付出去了。
       suspends.addReversalForCustomer(fund.customerId());
-      perf.record(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), at, amount.negate());
+      // crm-a-batch#2#4：冲正那一刻按 MT5 时钟（PerfEvents 取），和销售分配段同一把时钟
+      perf.recordNow(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), amount.negate());
       if (wasFtd) {
-        perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), at, amount.negate());
+        perf.recordNow(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), amount.negate());
       }
       customers.addNotice(fund.customerId(), "E-41", "入金已冲正", "Deposit reversed",
           "你 " + fund.createdAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + "（UTC）到账的 "

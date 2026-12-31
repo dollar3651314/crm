@@ -70,6 +70,23 @@ public class EffectiveTime {
     return Instant.now(clock).plusMillis(skewMillis());
   }
 
+  /**
+   * 业绩事件的"现在"（crm-a-batch#2#4，#294 审查 🟡4）：crmAtUtc = crm 时钟（存 {@code created_at}），mt5Utc = crm 时钟 + 最近一次偏差、向下取整到秒
+   * （存 {@code event_mt5_utc}，和销售分配段起止同一把时钟、同一种取整，按段找人时边界一致）。不是生效时刻：不要求事务、不判夏令时（事件照常发生）、不登记 30 秒回调。
+   */
+  public Stamp forEvent() {
+    Instant s = Instant.now(clock);
+    return stamp(s, floorSecond(s.plusMillis(skewMillis())));
+  }
+
+  /**
+   * 把过去某个 crm 时钟时刻换成 MT5 时钟（加最近一次偏差、向下取整到秒；crm-a-batch#2#4）：业绩事件的发生时刻是 crm 先记下的（例：开户请求发出时刻），
+   * 换成和分配段同一把时钟再找段。偏差按最近一次样本（不是那一刻的样本：偏差变化慢，样本间隔内按不变算）。
+   */
+  public Instant mt5Of(Instant crmAt) {
+    return floorSecond(crmAt.plusMillis(skewMillis()));
+  }
+
   /** 现在（按 MT5 时钟）是不是夏令时结束那一小时：是的话会产生生效时刻的"通过"变灰、后端拒（T-11、R-16-10） */
   public boolean inDstEndHourNow() {
     return ServerTime.inDstEndHour(mt5Now());
