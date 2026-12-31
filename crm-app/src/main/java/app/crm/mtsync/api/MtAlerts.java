@@ -48,4 +48,18 @@ public interface MtAlerts {
 
   /** 这个 openKey 还待处理的那一条是什么时候发现的（UTC）；没有待处理的返回空 */
   java.util.Optional<java.time.LocalDateTime> openSince(String openKey);
+
+  /**
+   * crm-proto-gap-2 新 15（验收清单 N3.12）：一直没确认的提醒每天再发一封"已经 N 天没确认"（{@code AlertReminderJob} 每小时一轮调它）。
+   * <ul>
+   *   <li>只管当初发过信的（{@code mail_route} 不空、{@code mailed_at} 不空）、还待处理的；确认 / 恢复自动关之后不再提醒。</li>
+   *   <li>每条从上次发信（第一次是原来那封）起满 24 小时才再提醒，一天最多一次；同一类（category）这一轮到期的合成一封，不按条轰炸。</li>
+   *   <li>收件人照当初那封（提醒邮箱的类别按现在的名单取，SEC 加安全提醒邮箱），模板 {@code MONITOR_ALERT}。</li>
+   *   <li>几个实例同时跑：先条件更新 {@code reminded_at}（只改到期的），改到几条列几条，改 0 条不发。</li>
+   *   <li>一个收件人也没有：认领退回、{@code reminded_at} 不动，记错误日志，下一轮再试。</li>
+   *   <li>每天（UTC）最多发 {@code crm.mt.alert-remind-daily-max} 封（默认 20），超了当天不再发、记告警日志，第二天接着发。</li>
+   * </ul>
+   * 返回这一轮发了几封。
+   */
+  int remindUnacked();
 }

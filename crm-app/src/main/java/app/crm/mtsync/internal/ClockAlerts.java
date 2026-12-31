@@ -82,8 +82,9 @@ class ClockAlerts {
     Long recent = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ? AND (status = 'OPEN' OR created_at >= ?)", Long.class, category,
         now.minusMinutes(REPEAT_MINUTES));
     if (recent != null && recent > 0) return false;
-    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES (?,?,?,?,?,?,?,?)", level, category,
-        titleZh, titleEn, bodyZh, bodyEn, "OPEN", now);
+    // crm-proto-gap-2 新 15：记下发给"MT5 异常"那一类，没确认时每天再提醒（KeyedAlerts.remindUnacked）
+    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, mail_route) VALUES (?,?,?,?,?,?,?,?,?)", level, category,
+        titleZh, titleEn, bodyZh, bodyEn, "OPEN", now, AlertCategory.MT5.name());
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     log.warn("时钟告警（{}）：{}", category, bodyZh);
     boolean high = "HIGH".equals(level);
