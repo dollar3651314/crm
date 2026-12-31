@@ -55,6 +55,8 @@ export const LISTS = [
   { file: ARCH + 'GapInsertBaseline.java', kind: 'mapKeys', field: 'ENTRIES', what: '规则 18 存量名单' },
   { file: ARCH + 'GapInsertBaseline.java', kind: 'set', field: 'FROZEN_KEYS', what: '规则 18 冻结键' },
   { file: ARCH + 'GapInsertBaseline.java', kind: 'int', field: 'FROZEN', what: '规则 18 存量冻结条数' },
+  { file: ARCH + 'AdminErrorKeysTest.java', kind: 'set', field: 'MISSING', what: '后台英文界面缺 err 英文键的存量错误码' },
+  { file: ARCH + 'AdminErrorKeysTest.java', kind: 'int', field: 'UNRESOLVED_MAX', what: 'BizException 错误码参数认不出来的调用处上限' },
   { file: ARCH + 'PagingEndpointsTest.java', kind: 'set', field: 'EXEMPT', what: '没分页的老列表豁免' },
   { file: ARCH + 'PagingEndpointsTest.java', kind: 'int', field: 'EXEMPT_MAX', what: '没分页的老列表豁免上限' },
   { file: ARCH + 'ParentIbIdSpaceTest.java', kind: 'set', field: 'SKIP', what: '解析不了的 parent_ib_id 片段' },

@@ -309,7 +309,12 @@
     "RECON_DIFF_NOT_FOUND": "Reconciliation diff not found",
     "BAD_DAY": "Invalid date (yyyy-MM-dd)",
     "DIFF_NO_IB": "This is a whole-deal row (no commission lines): there is no clawback target and the trader is never debited; close it after review",
-    "DIFF_AMOUNT": "Wrong clawback amount (deleted deal: exactly this IB's commission on the deal; changed volume: at most {{max}}; TopUP reversal / paid-after-refund: exactly {{max}})"
+    "DIFF_AMOUNT": "Wrong clawback amount (deleted deal: exactly this IB's commission on the deal; changed volume: at most {{max}}; TopUP reversal / paid-after-refund: exactly {{max}})",
+    "WITHDRAW_SENDING": "This withdrawal is being sent to TopUP. Refresh again in a moment.",
+    "WITHDRAW_REFUND_BLOCKED": "This withdrawal can't be returned to the wallet now. Refresh and check the reason in its details.",
+    "MANUAL_CHECK_REQUIRED": "Enter the result of your check in the TopUP back office first.",
+    "REFUND_REASON_REQUIRED": "Enter a reason for the return.",
+    "WITHDRAWAL_NOT_FOUND": "Withdrawal not found."
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",

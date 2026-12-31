@@ -117,8 +117,8 @@ class WithdrawalRefundDispatchRaceDbTest {
   long payingRefundable() {
     String no = "WRR" + System.nanoTime();
     LocalDateTime at = LocalDateTime.now(ZoneOffset.UTC).minusMinutes(5);
-    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, to_chain, to_address, payout_state, created_at, updated_at)"
-        + " VALUES (?, 'WITHDRAW', 'PAYING', ?, 10.00, 'MAIN', 'TRC20', ?, 'FAILED', ?, ?)", no, customerId, TRON_ADDRESS, at, at);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, to_chain, to_address, payout_state, created_at, updated_at,"
+        + " paying_since_utc) VALUES (?, 'WITHDRAW', 'PAYING', ?, 10.00, 'MAIN', 'TRC20', ?, 'FAILED', ?, ?, ?)", no, customerId, TRON_ADDRESS, at, at, at);
     long id = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no=?", Long.class, no);
     rows.add(id);
     return id;

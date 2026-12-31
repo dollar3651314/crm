@@ -309,7 +309,12 @@
     "RECON_DIFF_NOT_FOUND": "对账差异不存在",
     "BAD_DAY": "日期格式不对（yyyy-MM-dd）",
     "DIFF_NO_IB": "这条是整笔一条（没有佣金明细），没有扣回对象，不能从交易员的钱包扣；请核实后标已处理",
-    "DIFF_AMOUNT": "扣回金额不对（成交被删要正好是这个 IB 在这笔的佣金；成交量变了不能超过 {{max}}；TopUP 冲正 / 出金退回后又付要正好是 {{max}}）"
+    "DIFF_AMOUNT": "扣回金额不对（成交被删要正好是这个 IB 在这笔的佣金；成交量变了不能超过 {{max}}；TopUP 冲正 / 出金退回后又付要正好是 {{max}}）",
+    "WITHDRAW_SENDING": "这笔出金正在发给 TopUP，稍后刷新再看",
+    "WITHDRAW_REFUND_BLOCKED": "{{serverText}}",
+    "MANUAL_CHECK_REQUIRED": "请先填写 TopUP 后台核对结果",
+    "REFUND_REASON_REQUIRED": "请填写退回原因",
+    "WITHDRAWAL_NOT_FOUND": "出金单不存在"
   },
   "staff": {
     "noPermission": "没有权限",

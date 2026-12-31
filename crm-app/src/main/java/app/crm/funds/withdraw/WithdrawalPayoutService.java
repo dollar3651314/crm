@@ -98,7 +98,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   /**
    * crm-async-dispatch#2（#276 审查 🔴1）：自动补发只补"转成付款中不到 23 小时"的单。补发用的 Idempotency-Key 和中断的那次相同
    * （次数只在拿到结果后才写），TG-1 之前 TopUP 只按 Key 去重、防重记录 24 小时后清掉——超过 24 小时再用同一个 Key 发，
-   * TopUP 认不出是同一笔，会再付一笔。转成付款中时写了 {@code updated_at}，之后的每一次发送都晚于它，所以按它算留出 1 小时余量；
+   * TopUP 认不出是同一笔，会再付一笔。进付款中时写了 {@code paying_since_utc}（V75；crm-async-dispatch#3 前认 {@code updated_at}，谁改一下都会变），
+   * 之后的每一次发送都晚于它，所以按它算留出 1 小时余量；
    * 超过的不发，转付款状态不明（{@link #expireUndispatched}），由财务按 TopUP 后台核对。
    */
   static final Duration DISPATCH_MAX_AGE = Duration.ofHours(23);
@@ -872,6 +873,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
    * crm-async-dispatch#2（#276 审查 🔴1）：付款中、没有付款编号、转成付款中已超过 {@link #DISPATCH_MAX_AGE}、没人在发的出金，不再自动补发，
    * 转付款状态不明（原因"发送中断超过 24 小时，转人工核对"）。不动次数、不写发送时刻：可能发出去过一次（结果没落库），也可能一次都没发，
    * 由财务按 TopUP 后台核对（状态不明满 24 小时、TG-1 前退回要附核对结果，同已有规则）。条件更新：别人这时抢占着（2 分钟内）的不转。
+   * crm-async-dispatch#3：进付款中的时刻认 {@code paying_since_utc}，为空（某条路径进付款中没记）也转——不知道多久了就不自动发（🟡4）；
+   * 挂起中的不转，和补发扫描同一口径（🟡3：两边都只在选单时排除，条件更新里不再查挂起表，挂起恰好插在选单和更新之间的这一张照转，往人工核对的方向错）。
    * 返回转了几张。
    */
   int expireUndispatched(LocalDateTime now) {
@@ -880,7 +883,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       Integer got = tx.execute(s -> jdbc.update("UPDATE fund_tx SET status='PAYOUT_UNKNOWN', payout_state='UNKNOWN', payout_mismatch=0,"
           + " unknown_at_utc=COALESCE(unknown_at_utc, ?), reason=?, updated_at=?"
           + " WHERE id=? AND type='WITHDRAW' AND status='PAYING' AND payout_no IS NULL AND restore_check<>'PENDING_CHECK'"
-          + " AND updated_at <= ? AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
+          + " AND (paying_since_utc IS NULL OR paying_since_utc <= ?) AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
           now, EXPIRED_REASON, now, id, now.minus(DISPATCH_MAX_AGE), now.minus(DISPATCH_STALE)));
       if (got != null && got > 0) {
         log.warn("出金 {} 付款中超过 23 小时还没拿到付款编号，不再自动补发（同一个 Key 会超出 TopUP 24 小时防重期），转付款状态不明等人工核对", id);
@@ -904,7 +907,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     LocalDateTime claim = ClockConfig.utc(clock);
     // crm-async-dispatch#2（🔴1）：转成付款中超过 23 小时的不抢（同一个 Key 可能已出 TopUP 防重期），由 expireUndispatched 转人工
     Integer got = tx.execute(s -> jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=? AND type='WITHDRAW' AND status='PAYING'"
-        + " AND payout_no IS NULL AND updated_at > ? AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
+        + " AND payout_no IS NULL AND paying_since_utc > ? AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
         claim, id, claim.minus(DISPATCH_MAX_AGE), claim.minus(DISPATCH_STALE)));
     if (got == null || got == 0) return false;
     boolean sent;
@@ -927,7 +930,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // 没超 23 小时、抢占仍是自己这一次。抢占之后到这里，别的路径改了状态（退回、恢复转换……）或者自己的抢占过期被别人接手，就不发。
     // 退回那边也认抢占（refund 的条件更新要求没人在发），所以"退回"和"发送"只会成一个
     Integer still = tx.execute(s -> jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=? AND type='WITHDRAW' AND status='PAYING'"
-        + " AND payout_no IS NULL AND updated_at > ? AND dispatch_at_utc=?",
+        + " AND payout_no IS NULL AND paying_since_utc > ? AND dispatch_at_utc=?",
         claim, id, ClockConfig.utc(clock).minus(DISPATCH_MAX_AGE), claim));
     if (still == null || still == 0) {
       log.warn("出金 {} 发 TopUP 前再核对：已不是本次抢占的付款中，不发", row.txNo());
