@@ -16,7 +16,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/customers/{id}/withdraw-addresses")
 public class AdminWithdrawAddressController {
-  public record BlockReq(String chain, String address, String reason) {}
+  /** ref：地址列表里那一行的 ref（不收地址原文，#144 审查 🟡3） */
+  public record BlockReq(Long ref, String reason) {}
 
   private final WithdrawAddressService service;
 
@@ -35,6 +36,6 @@ public class AdminWithdrawAddressController {
   @RequiresPermission("KH-07")
   public Map<String, Object> block(@PathVariable long id, @RequestBody BlockReq body, HttpServletRequest req) {
     service.checkVisible(AdminContext.of(req), id, "POST /api/admin/customers/{id}/withdraw-addresses/block");
-    return service.block(AdminContext.of(req), id, body.chain(), body.address(), body.reason());
+    return service.block(AdminContext.of(req), id, body.ref(), body.reason());
   }
 }

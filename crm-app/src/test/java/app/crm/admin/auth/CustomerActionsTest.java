@@ -116,6 +116,19 @@ class CustomerActionsTest extends ApprovalTestSupport {
     return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'customer' AND object_id = ?", Long.class, String.valueOf(cid));
   }
 
+  /** 地址列表里某条链那一行的 ref（停用时传回去） */
+  long ref(long cid, Who by, String chain) throws Exception {
+    for (JsonNode it : getOk("/api/admin/customers/" + cid + "/withdraw-addresses", by).get("items")) {
+      if (chain.equals(it.get("chain").asString())) return it.get("ref").asLong();
+    }
+    throw new AssertionError("地址列表里没有 " + chain);
+  }
+
+  /** 停用的请求体：按 ref，不带地址原文 */
+  static Map<String, Object> blockBody(long ref, String reason) {
+    return Map.of("ref", ref, "reason", reason);
+  }
+
   JsonNode lastAudit(long cid, String action) throws Exception {
     Map<String, Object> m = jdbc.queryForMap("SELECT high_risk, reason, before_json, after_json FROM audit_log WHERE object_type = 'customer' AND object_id = ? AND action = ?"
         + " ORDER BY id DESC LIMIT 1", String.valueOf(cid), action);
@@ -170,7 +183,8 @@ class CustomerActionsTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("B6-11b 主流程·出金地址：财务看这位客户出金用过的地址（一个链 + 地址一行、首次使用、新的在前），停用一个（原因必填、高危审计），列表显示已停用；客户再往这个地址出金被拦，0x 地址换大小写也拦")
+  @DisplayName("B6-11b 主流程·出金地址：财务看这位客户出金用过的地址（一个链 + 地址一行、首次使用、新的在前；地址只给前 6 后 4，有 KH-06 也一样，crm-scope-fix#1），"
+      + "按 ref 停用一个（原因必填、高危审计、审计里地址也打码），列表显示已停用；客户再往这个地址出金被拦，0x 地址换大小写也拦；别人的、不是出金单的 ref 404")
   void 出金地址() throws Exception {
     Who fn = who("fn", "财务F");
     long c = customer(null, true);
@@ -184,22 +198,35 @@ class CustomerActionsTest extends ApprovalTestSupport {
     JsonNode l = getOk("/api/admin/customers/" + c + "/withdraw-addresses", fn);
     assertThat(l.get("items")).as("同一个地址两张单算一行；别的客户的不在").hasSize(2);
     assertThat(l.get("items").get(0).get("chain").asString()).as("首次使用新的在前").isEqualTo("ERC20");
-    assertThat(l.get("items").get(1).get("address").asString()).as("有 KH-06 看完整地址").isEqualTo(TRON);
-    assertThat(l.toString()).doesNotContain(TRON2);
+    assertThat(l.get("items").get(1).get("address").asString()).as("有 KH-06 也只看前 6 后 4（LB-11、#144 审查 🟡1）").isEqualTo("Tvd9ER…eSZv");
+    assertThat(l.get("items").get(0).get("address").asString()).isEqualTo("0x5290…9EE7");
+    assertThat(l.toString()).doesNotContain(TRON).doesNotContain(ETH).doesNotContain(ETH.toLowerCase()).doesNotContain(TRON2);
+    long ethRef = ref(c, fn, "ERC20");
+    long otherRef = ref(other, fn, "TRC20");
 
     long addrAudits = audits(c);
-    MockHttpServletResponse noReason = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH, "reason", " "));
+    MockHttpServletResponse noReason = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, blockBody(ethRef, " "));
     assertThat(code(noReason)).isEqualTo("REASON_REQUIRED");
-    MockHttpServletResponse notUsed = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "TRC20", "address", TRON2, "reason", "疑似盗号"));
-    assertThat(notUsed.getStatus()).as("别人的地址、没用过的地址不能停").isEqualTo(404);
+    MockHttpServletResponse notUsed = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, blockBody(otherRef, "疑似盗号"));
+    assertThat(notUsed.getStatus()).as("别人的出金单不能停").isEqualTo(404);
+    assertThat(code(notUsed)).isEqualTo("ADDRESS_NOT_FOUND");
+    assertThat(notUsed.getContentAsString()).doesNotContain(TRON2);
+    for (Map<String, Object> bad : List.of(blockBody(0L, "疑似盗号"), Map.<String, Object>of("reason", "疑似盗号"),
+        Map.<String, Object>of("chain", "ERC20", "address", ETH, "reason", "旧写法按地址"))) {
+      MockHttpServletResponse r = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, bad);
+      assertThat(r.getStatus()).as("没有这张出金单、没带 ref、按地址原文（旧写法）都 404：" + bad).isEqualTo(404);
+    }
     assertThat(audits(c)).as("拦下的不记审计").isEqualTo(addrAudits);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM withdraw_address_block WHERE customer_id = ?", Long.class, c)).as("拦下的不写").isEqualTo(0);
-    okPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH, "reason", "疑似盗号"));
-    MockHttpServletResponse again = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH.toLowerCase(), "reason", "再停"));
-    assertThat(code(again)).as("已停用的（换大小写也算同一个）409").isEqualTo("ADDRESS_ALREADY_BLOCKED");
+    JsonNode blocked = okPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, blockBody(ethRef, "疑似盗号"));
+    assertThat(blocked.toString()).as("返回里不带地址").doesNotContain(ETH).doesNotContain(ETH.toLowerCase());
+    MockHttpServletResponse again = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, blockBody(ethRef, "再停"));
+    assertThat(code(again)).as("已停用的 409").isEqualTo("ADDRESS_ALREADY_BLOCKED");
     JsonNode a = lastAudit(c, "停用出金地址");
     assertThat(a.get("high_risk").asBoolean()).isTrue();
     assertThat(a.get("reason").asString()).isEqualTo("疑似盗号");
+    assertThat(a.get("after_json").asString()).as("审计里地址前 6 后 4，带 ref").contains("0x5290…9EE7").contains(String.valueOf(ethRef))
+        .doesNotContain(ETH).doesNotContain(ETH.toLowerCase());
 
     String email = customers.get(c).email();
     Map<String, Object> mail = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE to_addr = ? AND kind = 'CUST_WITHDRAW_ADDRESS_DISABLED'", email);
@@ -218,7 +245,8 @@ class CustomerActionsTest extends ApprovalTestSupport {
     // 客户已禁用：停用照做，E-51 两样都不发（TZ-7，AC-32-10）
     withdrawal(c, "TRC20", TRON2, t.minusHours(1));
     jdbc.update("UPDATE customer SET status = 'DISABLED' WHERE id = ?", c);
-    okPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "TRC20", "address", TRON2, "reason", "客户已禁用"));
+    okPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, blockBody(jdbc.queryForObject(
+        "SELECT MIN(id) FROM fund_tx WHERE customer_id = ? AND type = 'WITHDRAW' AND to_address = ?", Long.class, c, TRON2), "客户已禁用"));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-51'", Long.class, c)).isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND kind = 'CUST_WITHDRAW_ADDRESS_DISABLED'", Long.class, email)).isEqualTo(1);
     jdbc.update("UPDATE customer SET status = 'ACTIVE' WHERE id = ?", c);
@@ -245,7 +273,7 @@ class CustomerActionsTest extends ApprovalTestSupport {
     withdrawal(a, "ERC20", ETH, t.minusDays(2));
     withdrawal(a, "BSC", ETH, t.minusDays(1));
     withdrawal(a, "TRC20", TRON, t.minusDays(1));
-    okPost("/api/admin/customers/" + a + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH, "reason", "疑似盗号"));
+    okPost("/api/admin/customers/" + a + "/withdraw-addresses/block", fn, blockBody(ref(a, fn, "ERC20"), "疑似盗号"));
     assertThat(submitCode(a, "BSC", ETH)).as("停 ERC20 → BSC 同地址").isEqualTo("WITHDRAW_ADDRESS_BLOCKED");
     assertThat(submitCode(a, "BSC", ETH.toLowerCase())).as("停 ERC20 → BSC 同地址（小写）").isEqualTo("WITHDRAW_ADDRESS_BLOCKED");
     assertThat(submitCode(a, "TRC20", TRON)).as("TRC20 不受影响").isNotEqualTo("WITHDRAW_ADDRESS_BLOCKED");
@@ -255,14 +283,14 @@ class CustomerActionsTest extends ApprovalTestSupport {
     }
     long before = jdbc.queryForObject("SELECT COUNT(*) FROM withdraw_address_block WHERE customer_id = ?", Long.class, a);
     long auditsBefore = audits(a);
-    MockHttpServletResponse again = rawPost("/api/admin/customers/" + a + "/withdraw-addresses/block", fn, Map.of("chain", "BSC", "address", ETH, "reason", "再停"));
+    MockHttpServletResponse again = rawPost("/api/admin/customers/" + a + "/withdraw-addresses/block", fn, blockBody(ref(a, fn, "BSC"), "再停"));
     assertThat(again.getStatus()).as("同链族已停用：409").isEqualTo(409);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM withdraw_address_block WHERE customer_id = ?", Long.class, a)).isEqualTo(before);
     assertThat(audits(a)).as("被拒不写审计").isEqualTo(auditsBefore);
 
     long b = customer(null, true);
     withdrawal(b, "BSC", ETH, t.minusDays(1));
-    okPost("/api/admin/customers/" + b + "/withdraw-addresses/block", fn, Map.of("chain", "BSC", "address", ETH.toLowerCase(), "reason", "疑似盗号"));
+    okPost("/api/admin/customers/" + b + "/withdraw-addresses/block", fn, blockBody(ref(b, fn, "BSC"), "疑似盗号"));
     assertThat(submitCode(b, "ERC20", ETH)).as("反向：停 BSC → ERC20 同地址").isEqualTo("WITHDRAW_ADDRESS_BLOCKED");
     assertThat(submitCode(b, "TRC20", TRON)).as("TRC20 不受影响").isNotEqualTo("WITHDRAW_ADDRESS_BLOCKED");
   }
