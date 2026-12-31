@@ -48,7 +48,7 @@ import tools.jackson.databind.JsonNode;
 class RestoreCheckTest extends ApprovalTestSupport {
   static final String BASE = "/api/admin/funds/restore-check";
   static final String GATE_WALLET = "SELECT id FROM wallet WHERE customer_id = ? AND kind = 'MAIN' FOR UPDATE";
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static volatile Clock now = Clock.systemUTC();
   static final FakeTopUp TOPUP = new FakeTopUp("rc-key", "rc-secret", new Clock() {
     @Override

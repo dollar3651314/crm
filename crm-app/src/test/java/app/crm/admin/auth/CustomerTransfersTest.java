@@ -345,12 +345,12 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     Who cs = who("cs", "客服打码");
     long c = customer(null);
     long id = tx(c, "WALLET_TO_MT5", "FAILED_VOID", 5100231L, null, null, null, "10.00", now().minusHours(1));
-    jdbc.update("UPDATE fund_tx SET reason = ? WHERE id = ?", "客户说钱到了 0x52908400098527886E0F7030069857D2E4169EE7，另一个 Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv 也查过", id);
+    jdbc.update("UPDATE fund_tx SET reason = ? WHERE id = ?", "客户说钱到了 0x52908400098527886E0F7030069857D2E4169EE7，另一个 TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu 也查过", id);
     String reason = getOk("/api/admin/customers/" + c + "/transfers/" + id, cs).get("reason").asString();
-    assertThat(reason).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
+    assertThat(reason).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 TPL3gG…Wcxu 也查过");
     // crm-scope-fix#1：资金管理的划转详情、全部流水详情里同一条原因也打码（ZJ-01、全部范围；直接调服务，不再建员工：本类留下的员工行数已登记在 LeftoverRowsBaseline，不能再多）
     AdminContext zj = new AdminContext(cs.id(), "客服打码", "cs@example.test", "fn", java.util.Set.of("ZJ-01"), OFFICE_IP, "h", false, "ALL");
-    assertThat(fundTransfers.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
-    assertThat(fundLedger.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
+    assertThat(fundTransfers.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 TPL3gG…Wcxu 也查过");
+    assertThat(fundLedger.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 TPL3gG…Wcxu 也查过");
   }
 }

@@ -489,7 +489,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     int mailsBefore = mailsTo(ibEmail).size();
     postJson("/api/portal/auth/code", Map.of("email", ibEmail, "purpose", "withdraw"), sessionIb);
     String wdrCode = mailsTo(ibEmail).size() > mailsBefore ? codeSentTo(ibEmail) : "000000";
-    String wdrAddr = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+    String wdrAddr = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
     long wdrTxBefore = withdrawFundTxOf(ib);
     java.math.BigDecimal frozenBefore = frozenOf(ib);
     call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));

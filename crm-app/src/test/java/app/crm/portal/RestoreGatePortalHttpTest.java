@@ -66,7 +66,7 @@ class RestoreGatePortalHttpTest extends PortalTestSupport {
     int fundBefore = fundTx(c);
     String walletBefore = wallets(c);
     int auditBefore = audits();
-    postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv", "amount", "10.00", "code", code,
+    postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu", "amount", "10.00", "code", code,
         "requestId", "b72-wdr-" + c), s).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RESTORE_PENDING"));
     assertThat(fundTx(c)).as("出金：没建单").isEqualTo(fundBefore);
     assertThat(wallets(c)).as("出金：没冻结").isEqualTo(walletBefore);
