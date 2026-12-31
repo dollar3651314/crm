@@ -47,8 +47,8 @@ public class PortalRegisterIpLimit {
     long perHour = params.registerIpPerHour();
     long perDay = params.registerIpPerDay();
     try {
-      if (limiter.peek(PREFIX + "h:" + k, HOUR) >= perHour) throw blocked(ip, limited(perHour, "hour", limiter.secondsLeft(HOUR)));
-      if (limiter.peek(PREFIX + "d:" + k, DAY) >= perDay) throw blocked(ip, limited(perDay, "day", limiter.secondsLeft(DAY)));
+      if (limiter.peek(PREFIX + "h:" + k, HOUR) >= perHour) throw blocked(ip, limited("hour", limiter.secondsLeft(HOUR)));
+      if (limiter.peek(PREFIX + "d:" + k, DAY) >= perDay) throw blocked(ip, limited("day", limiter.secondsLeft(DAY)));
     } catch (FixedWindowLimiter.Unavailable e) {
       throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
     }
@@ -72,9 +72,10 @@ public class PortalRegisterIpLimit {
     }
   }
 
-  private static BizException limited(long limit, String window, long seconds) {
+  /** 回应里只带窗口和多久后再试，不带上限数（crm-a-batch#1#11，#304 复审 🟢1：门户文案用不到，带上等于告诉成批注册的人"一个地址能注册几个"） */
+  private static BizException limited(String window, long seconds) {
     long minutes = Math.max(1, (seconds + 59) / 60);
     return new BizException(429, "REGISTER_IP_LIMITED", "这个网络注册的账号太多了，请 " + minutes + " 分钟后再试",
-        Map.of("retryAfter", seconds, "limit", limit, "window", window));
+        Map.of("retryAfter", seconds, "window", window));
   }
 }

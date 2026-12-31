@@ -294,3 +294,16 @@ test('crm-a-batch#1#9 注册按地址上限：每小时调成 50 → PUT {value,
   expect(await within(d3).findByText(/不能大于每天的/, {}, LONG)).toBeInTheDocument();
   expect(bodyOf(f, '/api/admin/settings/params/registration.ip-per-hour')).toEqual([{ value: '40', reason: '客户反馈', version: 0 }]);
 });
+
+test('crm-a-batch#1#11（#304 复审 🟢2）每小时的上限比每天的大（手工改库 / 两人同时改）：每天那一行提示"按较大的值生效"；正常时不提示', async () => {
+  loggedIn({ [LIST]: () => json({ items: items({ 'registration.ip-per-hour': { value: '50' }, 'registration.ip-per-day': { value: '40' } }), limits: LIMITS }), [WD]: () => json(WITHDRAW) }, SAP);
+  const r = renderAt('/settings/params');
+  const card = await screen.findByTestId('param-card', {}, LONG);
+  expect(within(within(card).getByTestId('param-regDay')).getByTestId('param-reg-over')).toHaveTextContent('每小时的上限比每天的大，每天按较大的值（50 个）生效');
+  expect(within(within(card).getByTestId('param-regHour')).queryByTestId('param-reg-over')).toBeNull();
+  r.unmount();
+  loggedIn({ [LIST]: () => json({ items: items(), limits: LIMITS }), [WD]: () => json(WITHDRAW) }, SAP);
+  renderAt('/settings/params');
+  const card2 = await screen.findByTestId('param-card', {}, LONG);
+  expect(within(card2).queryByTestId('param-reg-over')).toBeNull();
+});

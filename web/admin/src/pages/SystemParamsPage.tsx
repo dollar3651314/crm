@@ -71,6 +71,15 @@ const SHORT: Record<string, string> = {
   [REG_DAY]: 'regDay',
 };
 
+/**
+ * 每小时的比每天的大时（只可能是手工改库，或两个人同时改，#304 复审 🟢2），后端每天按较大的值算：返回那个值，没有这种情况返回 null
+ */
+function regOver(v: ParamList): number | null {
+  const hour = Number(v.items.find((x) => x.key === REG_HOUR)?.value);
+  const day = Number(v.items.find((x) => x.key === REG_DAY)?.value);
+  return Number.isFinite(hour) && Number.isFinite(day) && hour > day ? hour : null;
+}
+
 /** 注册上限两行的范围（后端没给时按后端的常量：1～10000 / 1～100000） */
 function regRange(v: ParamList, key: string): { min: number; max: number } {
   return { min: v.limits.regMin ?? 1, max: key === REG_HOUR ? (v.limits.regHourMax ?? 10000) : (v.limits.regDayMax ?? 100000) };
@@ -237,7 +246,14 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
                 <b>{t(`param.${SHORT[i.key]}`)}</b>
                 <div className="subtle">{t(`param.${SHORT[i.key]}D`)}</div>
               </div>
-              <div className="param-value" data-testid="param-value">{shown(i)}</div>
+              <div className="param-value" data-testid="param-value">
+                {shown(i)}
+                {i.key === REG_DAY && regOver(v) !== null && (
+                  <div className="subtle" style={{ color: 'var(--warn, #d48806)' }} data-testid="param-reg-over">
+                    {t('param.regOverDay', { n: regOver(v) })}
+                  </div>
+                )}
+              </div>
               <div className="param-meta">
                 <Tag color={i.source === 'ADMIN' ? 'green' : 'default'} data-testid="param-source">{t(`param.src${i.source}`)}</Tag>
                 <span className="subtle">{t('param.scopeGlobal')}</span>

@@ -197,8 +197,8 @@ test('发码 429 → 按 retryAfter 取分钟、按钮倒计时置灰；发码 5
 
 test('crm-a-batch#1#6 同一网络注册太多（429 REGISTER_IP_LIMITED）：讲清是"这个网络注册的账号太多"，2 小时内按分钟、更久按小时；中英文都对', async () => {
   backend({
-    'POST /api/portal/auth/code': { status: 429, body: { code: 'REGISTER_IP_LIMITED', limit: 10, window: 'hour', retryAfter: 1500 } },
-    'POST /api/portal/auth/register': { status: 429, body: { code: 'REGISTER_IP_LIMITED', limit: 30, window: 'day', retryAfter: 50000 } },
+    'POST /api/portal/auth/code': { status: 429, body: { code: 'REGISTER_IP_LIMITED', window: 'hour', retryAfter: 1500 } },
+    'POST /api/portal/auth/register': { status: 429, body: { code: 'REGISTER_IP_LIMITED', window: 'day', retryAfter: 50000 } },
   });
   renderAt('/register');
   await fill();
