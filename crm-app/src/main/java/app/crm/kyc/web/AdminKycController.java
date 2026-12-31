@@ -61,7 +61,9 @@ public class AdminKycController {
 
   @GetMapping("/{applicationId}")
   @RequiresPermission("SP-02")
-  public Kyc.Review review(@PathVariable long applicationId) {
+  public Kyc.Review review(@PathVariable long applicationId, HttpServletRequest req) {
+    // 审批中心 KYC 单的详情（crm-scope-fix#1）：认证单的客户不在看的人的数据范围里，和没有这张单一样 404
+    applicationInScope(AdminContext.of(req), applicationId, "KYC_NOT_FOUND", "没有这张认证单");
     return kyc.review(applicationId);
   }
 
@@ -74,6 +76,9 @@ public class AdminKycController {
     // 现在：先不加锁核对是不是 KYC 单、逐项检查入参（证件类型建单后不变，不加锁读），再交审批中心按顺序锁好、核对状态（已结束、撤回、挂起、不是自己领着的都在那里拒），
     // 锁好之后才写逐项原因（处理器 onRejected 再读它们），同一个事务
     Long applicationId = kycApplicationOf(approvalId);
+    // crm-scope-fix#1（#278 审查 🔴1）：逐项检查之前先按认证单的客户核数据范围——逐项检查要读证件类型，先查会让范围外的人用 400 / 404 的区别
+    // 探出单子存不存在、证件类型是什么；范围外和"没有这张认证单"一字不差
+    applicationInScope(AdminContext.of(req), applicationId, "NOT_FOUND", "没有这张认证单");
     String docType = jdbc.queryForObject("SELECT doc_type FROM kyc_application WHERE id = ?", String.class, applicationId);
     List<String> allowed = KycReject.itemsFor(docType);
     List<KycReject.Entry> entries = new java.util.ArrayList<>();
@@ -123,6 +128,8 @@ public class AdminKycController {
   @RequiresPermission("KH-03")
   public ResponseEntity<byte[]> doc(@PathVariable long applicationId, @PathVariable long docId, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
+    // crm-scope-fix#1：范围外的认证单和没有这个文件一样 404，在解密、记"查看证件"审计之前拦
+    applicationInScope(ctx, applicationId, "DOC_NOT_FOUND", "没有这个文件");
     byte[] bytes = kyc.openDoc(applicationId, docId, ctx.staffId(), ctx.name(), ClientIp.of(req));
     String type = jdbc.queryForObject("SELECT content_type FROM kyc_doc WHERE id = ?", String.class, docId);
     // 浏览器不能嗅探、不能直接显示成页面；一律当附件下载（PR-③ 返工 🟡3）
@@ -135,6 +142,7 @@ public class AdminKycController {
   @RequiresPermission("KH-13")
   public Map<String, Object> revoke(@PathVariable long customerId, @RequestBody Map<String, String> body, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
+    inScope(ctx, customerId); // crm-scope-fix#1（B6-11b ④）：范围外和不存在一样 404，什么都不改
     kyc.revoke(customerId, body.get("reason"), ctx.staffId(), ctx.name(), ClientIp.of(req));
     return Map.of("ok", true);
   }
@@ -143,6 +151,7 @@ public class AdminKycController {
   @RequiresPermission("KH-04")
   public Map<String, Object> reset(@PathVariable long customerId, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
+    inScope(ctx, customerId); // crm-scope-fix#1：同撤销认证
     kyc.resetRejectCount(customerId, ctx.staffId(), ctx.name(), ClientIp.of(req));
     return Map.of("ok", true);
   }
@@ -202,6 +211,16 @@ public class AdminKycController {
     inScope(ctx, customerId);
     int n = kyc.purgeByAdmin(customerId, body == null ? null : body.get("reason"), ctx.staffId(), ctx.name(), ClientIp.of(req));
     return Map.of("files", n);
+  }
+
+  /** 认证单的客户在不在看的人的数据范围里（crm-scope-fix#1）；认证单不存在、客户不在范围里都按 code 回 404 */
+  private void applicationInScope(AdminContext ctx, long applicationId, String code, String message) {
+    app.crm.common.web.DataScope.Clause scope = ctx.scope("c.sales_id");
+    List<Object> args = new java.util.ArrayList<>(scope.args());
+    args.add(applicationId);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application a JOIN customer c ON c.id = a.customer_id WHERE " + scope.sql() + " AND a.id = ?",
+        Integer.class, args.toArray());
+    if (n == null || n == 0) throw new BizException(404, code, message);
   }
 
   /** 客户在不在这个员工的数据范围里（和客户档案同一口径：c.sales_id）；不在、不存在都 404 */

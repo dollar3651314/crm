@@ -267,6 +267,11 @@ public class ApprovalRepo {
    * 索引以 EXPLAIN 实测为准（测试库，2026-12-22）：时间段选得出少数单时走 V52 的 {@code idx_approval_created}；排序是表达式，总要 filesort（最多 500 张）。
    */
   public List<Approval> list(Collection<String> types, Long mineOf, int limit, app.crm.common.web.DayRange range) {
+    return list(types, mineOf, limit, range, 0);
+  }
+
+  /** 同上，从第 offset 张起（按数据范围看的人一页一页取、过滤，crm-scope-fix#1）；排序最后按 id，翻页稳定 */
+  public List<Approval> list(Collection<String> types, Long mineOf, int limit, app.crm.common.web.DayRange range, int offset) {
     if (types.isEmpty()) return List.of();
     String marks = String.join(",", Collections.nCopies(types.size(), "?"));
     List<Object> args = new java.util.ArrayList<>(types);
@@ -280,9 +285,41 @@ public class ApprovalRepo {
       args.addAll(range.args());
     }
     args.add(limit);
+    args.add(offset);
     return jdbc.query("SELECT " + COLS + " FROM approval a WHERE " + where
         + " ORDER BY (a.status IN ('APPROVED', 'REJECTED', 'WITHDRAWN')), CASE WHEN a.status IN ('APPROVED', 'REJECTED', 'WITHDRAWN') THEN NULL ELSE a.deadline_at_utc END,"
-        + " a.finished_at DESC, a.id DESC LIMIT ?", ApprovalRepo::row, args.toArray());
+        + " a.finished_at DESC, a.id DESC LIMIT ? OFFSET ?", ApprovalRepo::row, args.toArray());
+  }
+
+  /** {@link #mineBefore} 那批单本身（按数据范围看的人要逐张过滤再数，crm-scope-fix#1） */
+  public List<Approval> mineBeforeRows(Collection<String> types, long staffId, LocalDateTime beforeUtc) {
+    if (types.isEmpty()) return List.of();
+    String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+    List<Object> args = new java.util.ArrayList<>(types);
+    args.add(staffId);
+    args.add(beforeUtc);
+    return jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.type IN (" + marks + ")"
+        + " AND (a.status = 'PENDING' OR (a.status = 'CLAIMED' AND a.claimed_by = ?)) AND a.created_at < ?", ApprovalRepo::row, args.toArray());
+  }
+
+  /** {@link #claimableCount} 那批单本身（同上） */
+  public List<Approval> claimableRows(Collection<String> types, long staffId) {
+    if (types.isEmpty()) return List.of();
+    String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+    List<Object> args = new java.util.ArrayList<>(types);
+    args.add(staffId);
+    return jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.type IN (" + marks + ") AND a.status = 'PENDING'"
+        + " AND NOT (a.initiator_type = 'STAFF' AND a.initiator_id = ?)", ApprovalRepo::row, args.toArray());
+  }
+
+  /** {@link #claimedByCount} 那批单本身（同上） */
+  public List<Approval> claimedByRows(Collection<String> types, long staffId) {
+    if (types.isEmpty()) return List.of();
+    String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+    List<Object> args = new java.util.ArrayList<>(types);
+    args.add(staffId);
+    return jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.type IN (" + marks + ") AND a.status = 'CLAIMED' AND a.claimed_by = ?", ApprovalRepo::row,
+        args.toArray());
   }
 
   /**
