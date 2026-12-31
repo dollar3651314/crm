@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ApiError, api, cooldownSeconds, errorText, waitMinutes } from '../api';
 import { useSession } from '../session';
 import { PageHead } from '../components/PageHead';
+import { tronChecksumOk } from '../tronAddress';
 
 /**
  * 门户 › 资金 · 出金（第 4 批 B4-1）。只调 /api/portal/withdrawals 下五个接口；
@@ -138,6 +139,8 @@ export function WithdrawPage() {
     setNotice(null);
     if (!address.trim()) return setNotice({ kind: 'error', text: t('wd.needAddress') });
     if (!(ADDRESS_RE[chain] ?? /^$/).test(address.trim())) return setNotice({ kind: 'error', text: t('wd.addressFormat', { chain }) });
+    // 字符对、长度对，但校验位对不上（抄错一位）：前端也拦（crm-a-batch#3#2，和后端同一个算法）
+    if (chain === 'TRC20' && !tronChecksumOk(address.trim())) return setNotice({ kind: 'error', text: t('wd.addressFormat', { chain }) });
     const raw = amount.trim();
     if (!AMOUNT_RE.test(raw) || !(Number(raw) > 0)) return setNotice({ kind: 'error', text: t('wd.needAmount') });
     if ((raw.split('.')[1] ?? '').length > 2) return setNotice({ kind: 'error', text: t('wd.amountDecimals') });
