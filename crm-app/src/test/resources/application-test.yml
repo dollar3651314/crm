@@ -136,6 +136,11 @@ crm:
   # crm.approval.claim-minutes（30 / 1440），共用一个库时谁先启动谁的值就成了"后台的值"，别的上下文会串。导入和"后台为准"由 SystemParamsTest 直接测。
   params:
     import-env: false
+  # crm-a-batch#1#6 注册按地址限数：接口用例都从 127.0.0.1 注册、一个用例里可能注册十几个，放宽；限数本身由 PortalRegisterIpLimitTest 往 Redis 里预置计数来测
+  portal:
+    register:
+      ip-per-hour: 1000
+      ip-per-day: 1000
   ops:
     token-file: ${java.io.tmpdir}/crm-ops-token-test
 server:

@@ -36,6 +36,9 @@ public class MonitorCounts {
   public static final String RL429 = "RL429";
   public static final String RL429_IP = "RL429:IP:";
   public static final String RL429_NET = "RL429:NET:";
+  /** 注册按来源地址到了上限被拒（429 REGISTER_IP_LIMITED，PortalRegisterIpLimit 记；crm-a-batch#1#9）：按网段（同上）/ 按限数的地址（IPv4 一个、IPv6 /64） */
+  public static final String REG_IP_NET = "REGIP:NET:";
+  public static final String REG_IP = "REGIP:IP:";
   /** 提醒名额那一行的前缀 */
   public static final String GATE = "GATE:";
 

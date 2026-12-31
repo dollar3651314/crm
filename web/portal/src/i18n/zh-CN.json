@@ -103,6 +103,8 @@
     "network": "没连上服务器，你填的内容还在",
     "TOO_FREQUENT": "操作太频繁，请 {{minutes}} 分钟后再试",
     "WITHDRAW_RATE_LIMITED": "提交太频繁：每分钟最多提交 {{limit}} 次出金，被金额、地址等规则拒绝的提交也算一次。请 {{minutes}} 分钟后再试",
+    "REGISTER_IP_LIMITED": "这个网络注册的账号太多了，请 {{minutes}} 分钟后再试。如果是多人共用网络，可以换个网络或稍后再注册",
+    "REGISTER_IP_LIMITED_hours": "这个网络注册的账号太多了，请 {{hours}} 小时后再试。如果是多人共用网络，可以换个网络或稍后再注册",
     "LIMITER_code": "系统繁忙，验证码没有发出，请稍后再试",
     "LIMITER_submit": "系统繁忙，你的资料没有提交，请稍后再试",
     "BUSY": "现在使用的人太多，请稍后重试",

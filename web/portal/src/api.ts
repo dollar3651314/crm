@@ -97,6 +97,11 @@ export function errorText(t: TFunction, e: unknown, scene: 'code' | 'submit' | '
   if (!(e instanceof ApiError)) return t('err.network');
   // #263 审查 🟡2：出金提交限次要讲清每分钟几次、被拒的也算
   if (e.code === 'WITHDRAW_RATE_LIMITED') return t('err.WITHDRAW_RATE_LIMITED', { limit: e.extra.limit ?? 3, minutes: retryMinutes(e) });
+  // crm-a-batch#1#6：注册按来源地址限数，讲清是"这个网络注册太多"；一天的窗口超过 2 小时按小时说
+  if (e.code === 'REGISTER_IP_LIMITED') {
+    const m = retryMinutes(e);
+    return m > 120 ? t('err.REGISTER_IP_LIMITED_hours', { hours: Math.ceil(m / 60) }) : t('err.REGISTER_IP_LIMITED', { minutes: m });
+  }
   if (e.status === 429) return t('err.TOO_FREQUENT', { minutes: retryMinutes(e) });
   if (e.code === 'LIMITER_UNAVAILABLE') return t(scene === 'code' ? 'err.LIMITER_code' : 'err.LIMITER_submit');
   if (e.code === 'BUSY') return t('err.BUSY');
