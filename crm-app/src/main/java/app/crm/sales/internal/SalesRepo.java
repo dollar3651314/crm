@@ -84,13 +84,14 @@ public class SalesRepo implements SalesRules {
   }
 
   @Override
-  public boolean newSegmentIf(long customerId, Long expected, Long salesId, String source, LocalDateTime at) {
+  public boolean newSegmentIf(long customerId, Long expected, Long salesId, String source, app.crm.common.time.EffectiveTime.Stamp at) {
+    LocalDateTime from = at.mt5Utc();
     // 条件更新：sales_id <=> ? 让"都为空"也算相等（待分配池）
-    int n = jdbc.update("UPDATE customer SET sales_id = ?, updated_at = ? WHERE id = ? AND sales_id <=> ?", salesId, at, customerId, expected);
+    int n = jdbc.update("UPDATE customer SET sales_id = ?, updated_at = ? WHERE id = ? AND sales_id <=> ?", salesId, at.crmAtUtc(), customerId, expected);
     if (n == 0) return false;
-    jdbc.update("UPDATE sales_assignment_log SET effective_to_mt5_utc = ? WHERE customer_id = ? AND effective_to_mt5_utc IS NULL", at, customerId);
+    jdbc.update("UPDATE sales_assignment_log SET effective_to_mt5_utc = ? WHERE customer_id = ? AND effective_to_mt5_utc IS NULL", from, customerId);
     jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at)"
-        + " VALUES (?,?,?,?,NULL,?)", customerId, salesId, source, at, at);
+        + " VALUES (?,?,?,?,NULL,?)", customerId, salesId, source, from, at.crmAtUtc());
     return true;
   }
 

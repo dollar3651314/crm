@@ -353,3 +353,18 @@ describe.each([
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
 });
+
+test('crm-a-batch#2（遗留资金 B6-11c ③，R-06-27）：从客户档案跳过来带 ?no=单号，划转列表按单号找（发 no、不显示时间段）；关掉单号标签回到按时间段看', async () => {
+  const f = loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d&no=TRF-261217-000001': () => json({ items: [ROW, CHILD], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+  }, FIN);
+  render(<MemoryRouter initialEntries={['/funds?tab=transfer&no=TRF-261217-000001']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
+  const tag = screen.getByTestId('funds-no');
+  expect(tag).toHaveTextContent('单号 TRF-261217-000001（按单号找，不限时间）');
+  expect(screen.queryByRole('combobox', { name: '日期范围' })).toBeNull();
+  await userEvent.click(tag.querySelector('.ant-tag-close-icon') as HTMLElement);
+  await waitFor(() => expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/funds/transfers?size=20&span=30d')).toBe(true), LONG);
+  expect(screen.queryByTestId('funds-no')).toBeNull();
+});

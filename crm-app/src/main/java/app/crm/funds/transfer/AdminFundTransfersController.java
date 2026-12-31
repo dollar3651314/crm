@@ -36,8 +36,9 @@ public class AdminFundTransfersController {
   @RequiresPermission("ZJ-01")
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
-      @RequestParam(required = false) String after, @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
-    return service.list(AdminContext.of(req), size, after, span, from, to);
+      @RequestParam(required = false) String after, @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to,
+      @RequestParam(required = false) String no, HttpServletRequest req) {
+    return service.list(AdminContext.of(req), size, after, span, from, to, no);
   }
 
   @GetMapping("/{id}")
