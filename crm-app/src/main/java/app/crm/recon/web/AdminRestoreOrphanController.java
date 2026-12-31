@@ -23,7 +23,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/admin/funds/restore-check/orphans")
 public class AdminRestoreOrphanController {
   private final RestoreOrphanService service;
-  /** 正在导入的员工（crm-a-batch#1#6：每个账号同时只能有一个上传在进行，后台这个导入也算） */
+  /**
+   * 正在导入的员工（crm-a-batch#1#6：每个账号同时只能有一个上传在进行，后台这个导入也算）。
+   * 只在这一个 crm-app 实例里有效（内存集合，crm-a-batch#1#11 / #304 复审 🟢3）：现在生产是单实例；以后多实例时同一员工打到两个实例还能各传一个，要换成 Redis 键或库里的锁
+   */
   private final Set<Long> importing = ConcurrentHashMap.newKeySet();
 
   public AdminRestoreOrphanController(RestoreOrphanService service) {
