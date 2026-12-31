@@ -46,6 +46,8 @@ class CustomerProfileDbTest {
 
   @BeforeEach
   void setUp() {
+    // 改销售、交接的段起止经 EffectiveTime 取（crm-a-batch#2）：别的用例留下的时钟样本（取样时刻更晚的排前面）会让偏差、夏令时判断跟着变，先清空（同 EffectiveTimeDbTest 等）
+    jdbc.update("DELETE FROM clock_sample");
     clean();
     long roleAll = role("范围全部", "ALL");
     long roleOwn = role("只看名下", "OWN");
@@ -59,6 +61,7 @@ class CustomerProfileDbTest {
   @AfterEach
   void tearDown() {
     clock.set(CLOCK_START);
+    jdbc.update("DELETE FROM clock_sample");
     clean();
   }
 
@@ -237,6 +240,33 @@ class CustomerProfileDbTest {
         assertThat(ti).as("第 %d 段和第 %d 段不重叠", i + 1, j + 1).isNotNull();
         assertThat(ti).as("第 %d 段和第 %d 段不重叠", i + 1, j + 1).isBeforeOrEqualTo(fj);
       }
+    }
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#2（遗留 MT5 第 1 条⑤，10.3 表\"销售分配\"、10.5）：改销售、离职交接的段起点 = crm 时钟 + 最近一次偏差、向下取整到秒（MT5 时钟），"
+      + "不是 crm 时钟；客户 updated_at、段 created_at 仍记 crm 时钟")
+  void salesSegmentUsesEffectiveTime() {
+    clock.set(Instant.parse("2026-12-09T08:00:00.400Z"));
+    jdbc.update("INSERT INTO clock_sample (sampled_at_utc, mt5_server_time, rtt_ms, skew_ms) VALUES (?, ?, 0, 5300)",
+        java.time.LocalDateTime.parse("2026-12-09T08:00:00"), java.time.LocalDateTime.parse("2026-12-09T10:00:05"));
+    try {
+      service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), otherStaff, "按 MT5 时钟");
+      java.time.LocalDateTime mt5 = java.time.LocalDateTime.parse("2026-12-09T08:00:05");
+      java.time.LocalDateTime crm = java.time.LocalDateTime.parse("2026-12-09T08:00:00.400");
+      List<Map<String, Object>> seg = segments(c1);
+      Map<String, Object> last = seg.get(seg.size() - 1);
+      assertThat(last.get("f")).as("新段起点：08:00:00.400 + 5.3 秒 → 取整到 08:00:05").isEqualTo(mt5);
+      assertThat(jdbc.queryForObject("SELECT created_at FROM sales_assignment_log WHERE id = ?", java.time.LocalDateTime.class, last.get("id"))).isEqualTo(crm);
+      assertThat(jdbc.queryForObject("SELECT updated_at FROM customer WHERE id = ?", java.time.LocalDateTime.class, c1)).isEqualTo(crm);
+      clock.set(Instant.parse("2026-12-09T08:10:00.900Z"));
+      service.handover(ctx(allStaff, "XS-07"), otherStaff, ownStaff, "离职");
+      seg = segments(c1);
+      java.time.LocalDateTime handover = java.time.LocalDateTime.parse("2026-12-09T08:10:06");
+      assertThat(seg.get(seg.size() - 1).get("f")).as("交接：08:10:00.900 + 5.3 秒 → 08:10:06").isEqualTo(handover);
+      assertThat(seg.get(seg.size() - 2).get("t")).as("旧段止点 = 同一个生效时刻").isEqualTo(handover);
+    } finally {
+      jdbc.update("DELETE FROM clock_sample");
     }
   }
 

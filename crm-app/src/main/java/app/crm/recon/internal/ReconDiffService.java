@@ -540,7 +540,8 @@ public class ReconDiffService {
 
   /** 领取满 30 分钟不动的放回待处理（{@code ReconDiffJobs} 每分钟调）；等调账的不在这里（状态不是处理中）。返回放回几条 */
   public int releaseExpired() {
-    return jdbc.update("UPDATE recon_diff SET status=?, claimed_by=NULL, claimed_at_utc=NULL WHERE status=? AND claimed_at_utc <= ?",
+    // 钉 idx_recon_diff_claimed (status, claimed_at_utc)（crm-a-batch#3#3：UPDATE 也查索引）
+    return jdbc.update("UPDATE recon_diff FORCE INDEX (idx_recon_diff_claimed) SET status=?, claimed_by=NULL, claimed_at_utc=NULL WHERE status=? AND claimed_at_utc <= ?",
         ReconDiffs.OPEN, ReconDiffs.PROCESSING, ClockConfig.utc(clock).minus(RELEASE_AFTER));
   }
 

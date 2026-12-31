@@ -9,7 +9,7 @@ test.use({ trace: 'off' });
 test.setTimeout(120_000);
 
 const PASSWORD = 'Portal-b77-pass-9';
-const ADDRESS = 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv';
+const ADDRESS = 'TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu';
 const CODE_SENT = '验证码已发出，请查收邮箱。';
 
 async function codeFor(email: string, after: number): Promise<string> {

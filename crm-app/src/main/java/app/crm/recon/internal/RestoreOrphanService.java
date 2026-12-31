@@ -140,45 +140,74 @@ public class RestoreOrphanService implements RestoreOrphans {
     LocalDateTime from = s.restorePointUtc().minus(LOOKBACK);
     Instant fromAt = from.toInstant(ZoneOffset.UTC);
     List<PayoutRow> inWindow = rows.stream().filter(r -> !r.createdAt().isBefore(fromAt) && !NOT_PAID.contains(r.status())).toList();
-    // #161 审查 🔴3：已经记过的孤儿付款，TopUP 后来变成失败 / 拒绝 / 关闭（审核中那种）——只更新记下的 TopUP 状态（之后才能附记录标已处理），不新记差异
-    for (PayoutRow r : rows) {
-      if (r.createdAt().isBefore(fromAt) || !NOT_PAID.contains(r.status())) continue;
-      setPartyStatus(r, ctx.staffId());
-    }
-
-    int fresh = 0;
-    int seen = 0;
-    List<String> newRefs = new ArrayList<>();
-    Set<Long> restrict = new LinkedHashSet<>();
-    for (PayoutRow r : inWindow) {
-      if (inCrm(r)) continue;
-      Match m = customerOf(r);
-      Long customerId = m.customerId();
-      String detail = "恢复点之后 TopUP 有这笔付款、库里没有对应出金单：TopUP 状态 " + r.status() + "，" + r.chain() + " " + mask(r.address())
-          + "，商户单号 " + (r.merchantRef().isEmpty() ? "（空）" : r.merchantRef()) + "，付款时刻 " + ServerTime.toWall(r.createdAt())
-          + (customerId == null ? "；认不出客户：" + m.why() + "（不加限制、不能扣回；核实后提交标已处理，另一位同事复核通过才算了结）"
-              : m.why() == null ? "" : "；扣回前人工确认：" + m.why());
-      boolean isNew = diffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
-          r.withdrawalNo(), customerId, null, r.amount(), r.amount(), r.amountRaw(), detail));
-      setPartyStatus(r, ctx.staffId());
-      // 首次记下这条的人（#161 复审：导入人不能标已处理 / 发起扣回）
-      jdbc.update("UPDATE recon_diff SET recorded_by=? WHERE party=? AND diff_type=? AND ref_no=? AND recorded_by IS NULL", ctx.staffId(),
-          ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo());
-      if (isNew) {
-        fresh++;
-        newRefs.add(r.withdrawalNo());
-      } else {
-        seen++;
-      }
-      if (customerId != null) restrict.add(customerId);
+    // crm-a-batch#3（#161 审查 🟡7）：以前每行 2～3 条查询、逐行自动提交，2 MB 文件慢，中途出错已记的差异留下、导入记录和审计没写。
+    // 现在：库里有没有、客户在不在、出没出过金到这个地址都按批查（每批 500，事务外普通读，和以前一样）；记差异、改 TopUP 状态、导入记录、审计放一个事务，
+    // 要么都写、要么都不写。这个事务先按客户号从小到大锁文件里认出的客户行（记差异的外键要求，#177 方向 B），再写对账差异（按提现号排序，两份导入同时不交叉等锁）。
+    Set<String> known = inCrm(inWindow);
+    Map<Long, Set<String>> paidTo = new java.util.HashMap<>();
+    Set<Long> exists = existingCustomers(inWindow, paidTo);
+    List<PayoutRow> orphans = inWindow.stream().filter(r -> !known.contains("M:" + low(r.merchantRef())) && !known.contains("P:" + low(r.withdrawalNo())))
+        .sorted(java.util.Comparator.comparing(PayoutRow::withdrawalNo)).toList();
+    List<PayoutRow> notPaid = rows.stream().filter(r -> !r.createdAt().isBefore(fromAt) && NOT_PAID.contains(r.status()))
+        .sorted(java.util.Comparator.comparing(PayoutRow::withdrawalNo)).toList();
+    Map<String, Match> matches = new java.util.HashMap<>();
+    Set<Long> restrict = new java.util.TreeSet<>();
+    for (PayoutRow r : orphans) {
+      Match m = customerOf(r, exists, paidTo);
+      matches.put(r.withdrawalNo(), m);
+      if (m.customerId() != null) restrict.add(m.customerId());
     }
     String sha = sha256(content);
-    LocalDateTime now = ClockConfig.utc(clock);
     final String file = name;
-    final int nNew = fresh;
-    final int nSeen = seen;
+    int[] counts = new int[2];
+    List<String> newRefs = new ArrayList<>();
+    long importId = tx.execute(st -> {
+      customers.lockAll(restrict);
+      // #161 审查 🔴3：已经记过的孤儿付款，TopUP 后来变成失败 / 拒绝 / 关闭（审核中那种）——只更新记下的 TopUP 状态（之后才能附记录标已处理），不新记差异
+      for (PayoutRow r : notPaid) setPartyStatus(r, ctx.staffId());
+      for (PayoutRow r : orphans) {
+        Match m = matches.get(r.withdrawalNo());
+        Long customerId = m.customerId();
+        String detail = "恢复点之后 TopUP 有这笔付款、库里没有对应出金单：TopUP 状态 " + r.status() + "，" + r.chain() + " " + mask(r.address())
+            + "，商户单号 " + (r.merchantRef().isEmpty() ? "（空）" : r.merchantRef()) + "，付款时刻 " + ServerTime.toWall(r.createdAt())
+            + (customerId == null ? "；认不出客户：" + m.why() + "（不加限制、不能扣回；核实后提交标已处理，另一位同事复核通过才算了结）"
+                : m.why() == null ? "" : "；扣回前人工确认：" + m.why());
+        boolean isNew = diffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
+            r.withdrawalNo(), customerId, null, r.amount(), r.amount(), r.amountRaw(), detail));
+        setPartyStatus(r, ctx.staffId());
+        // 首次记下这条的人（#161 复审：导入人不能标已处理 / 发起扣回）。按唯一键 uk_recon_diff 找行（带上记差异用的同一个 server_day），
+        // 只锁这一行（crm-a-batch#3#3，#291 审查 🟡1：以前没带 server_day，走不上索引，导入事务把整张对账差异表锁到提交）
+        jdbc.update(RECORDED_BY_SQL, ctx.staffId(), ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo());
+        if (isNew) {
+          counts[0]++;
+          newRefs.add(r.withdrawalNo());
+        } else {
+          counts[1]++;
+        }
+      }
+      LocalDateTime now = ClockConfig.utc(clock);
+      jdbc.update("INSERT INTO restore_orphan_import (restore_at_utc, window_from_utc, file_name, file_sha256, content, rows_total, rows_in_window,"
+              + " orphans_new, orphans_seen, staff_id, staff_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+          Timestamp.valueOf(s.restoredAtUtc()), Timestamp.valueOf(from), file, sha, content, rows.size(), inWindow.size(), counts[0], counts[1],
+          ctx.staffId(), ctx.name(), now);
+      Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+      Map<String, Object> after = new LinkedHashMap<>();
+      after.put("file", file);
+      after.put("sha256", sha);
+      after.put("rows", rows.size());
+      after.put("inWindow", inWindow.size());
+      after.put("orphansNew", counts[0]);
+      after.put("orphansSeen", counts[1]);
+      after.put("windowFrom", ServerTime.toWall(from.toInstant(ZoneOffset.UTC)).toString());
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "restore_orphan_import", String.valueOf(id),
+          "导入恢复后付款清单", null, after, null, ctx.ip(), null, true));
+      return id;
+    });
+    int fresh = counts[0];
+    int seen = counts[1];
     // 多拿了钱的客户：系统加"恢复后差异"限制（已经在限制中的不重复加）；这个客户的孤儿付款差异还有没处理完的才加（导入时已标已处理的不再限制）。
-    // 一位客户一个事务（锁客户行 → 他的出金单 → 挂起原因；几位客户放一个事务锁顺序就乱了，LockOrderTest）。
+    // 一位客户一个事务（锁客户行 → 他的出金单 → 挂起原因；几位客户放一个事务锁顺序就乱了，LockOrderTest）。差异和导入记录已经提交：
+    // 这里中途出错，同一份文件再导一次会把认出来的客户（新记的、已记过的都算）再走一遍，补上没加的限制。
     // #161 审查 🔴2：事务第一句先锁客户行，锁后再数（RR 下普通读的快照从锁后第一句普通读开始），和撤限制（liftCustomer，同样先锁客户行）串行：
     // 不会出现"撤的那边按旧快照数到 0、这边看到限制还在就不加"，结果新差异没处理、限制却撤了
     for (long c : restrict) {
@@ -191,24 +220,6 @@ public class RestoreOrphanService implements RestoreOrphans {
         if (open != null && open > 0) restrictions.addBySystem(c, Restrictions.RESTORE_DIFF, "恢复后差异：恢复点之后 TopUP 付款库里没有对应出金单");
       });
     }
-    long importId = tx.execute(st -> {
-      jdbc.update("INSERT INTO restore_orphan_import (restore_at_utc, window_from_utc, file_name, file_sha256, content, rows_total, rows_in_window,"
-              + " orphans_new, orphans_seen, staff_id, staff_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-          Timestamp.valueOf(s.restoredAtUtc()), Timestamp.valueOf(from), file, sha, content, rows.size(), inWindow.size(), nNew, nSeen,
-          ctx.staffId(), ctx.name(), now);
-      Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-      Map<String, Object> after = new LinkedHashMap<>();
-      after.put("file", file);
-      after.put("sha256", sha);
-      after.put("rows", rows.size());
-      after.put("inWindow", inWindow.size());
-      after.put("orphansNew", nNew);
-      after.put("orphansSeen", nSeen);
-      after.put("windowFrom", ServerTime.toWall(from.toInstant(ZoneOffset.UTC)).toString());
-      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "restore_orphan_import", String.valueOf(id),
-          "导入恢复后付款清单", null, after, null, ctx.ip(), null, true));
-      return id;
-    });
     if (fresh > 0) alert("TopUP 付款", fresh, newRefs);
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("importId", importId);
@@ -259,18 +270,66 @@ public class RestoreOrphanService implements RestoreOrphans {
     throw new BizException(403, "IMPORT_OUT_OF_SCOPE", "第 " + list + " 行的客户不在你的数据范围里，整份没有导入；请让能看全部客户的同事导入");
   }
 
-  /** 这笔付款库里有没有：商户单号就是出金单号（crm 发付款时 merchant_ref = 单号），或 TopUP 提现号记在出金单的付款号上 */
-  private boolean inCrm(PayoutRow r) {
-    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND (tx_no=? OR payout_no=?)", Long.class,
-        r.merchantRef().isEmpty() ? "\u0000" : r.merchantRef(), r.withdrawalNo());
-    return n != null && n > 0;
+  /** 每批多少个参数（IN 列表） */
+  static final int BATCH = 500;
+
+  private static String low(String x) {
+    return x.toLowerCase(java.util.Locale.ROOT);
   }
+
+  private static String marks(int n) {
+    return String.join(",", java.util.Collections.nCopies(n, "?"));
+  }
+
+  /**
+   * 这些付款库里有没有（按批查）：商户单号就是出金单号（crm 发付款时 merchant_ref = 单号），或 TopUP 提现号记在出金单的付款号上。
+   * 回"M:单号"（按商户单号认出的）和"P:提现号"（按付款号认出的），都转小写（列是不分大小写的排序规则，SQL 里大小写不同也算同一个，和以前逐行查一样）
+   */
+  private Set<String> inCrm(List<PayoutRow> rows) {
+    Set<String> out = new java.util.HashSet<>();
+    List<String> refs = rows.stream().map(PayoutRow::merchantRef).filter(x -> !x.isEmpty()).distinct().toList();
+    for (int i = 0; i < refs.size(); i += BATCH) {
+      List<String> chunk = refs.subList(i, Math.min(refs.size(), i + BATCH));
+      for (String x : jdbc.queryForList("SELECT tx_no FROM fund_tx WHERE type='WITHDRAW' AND tx_no IN (" + marks(chunk.size()) + ")", String.class,
+          chunk.toArray())) out.add("M:" + low(x));
+    }
+    List<String> nos = rows.stream().map(PayoutRow::withdrawalNo).distinct().toList();
+    for (int i = 0; i < nos.size(); i += BATCH) {
+      List<String> chunk = nos.subList(i, Math.min(nos.size(), i + BATCH));
+      for (String x : jdbc.queryForList("SELECT payout_no FROM fund_tx WHERE type='WITHDRAW' AND payout_no IN (" + marks(chunk.size()) + ")", String.class,
+          chunk.toArray())) out.add("P:" + low(x));
+    }
+    return out;
+  }
+
+  /** 文件里写了的客户号哪些库里有（按批查）；顺带把这些客户出过金的收款地址放进 paidTo（ERC20 / BSC 的 0x 地址另存一份小写） */
+  private Set<Long> existingCustomers(List<PayoutRow> rows, Map<Long, Set<String>> paidTo) {
+    List<Long> ids = rows.stream().map(PayoutRow::customerId).filter(x -> x.matches("[0-9]{1,18}")).map(Long::parseLong).distinct().toList();
+    Set<Long> out = new java.util.HashSet<>();
+    for (int i = 0; i < ids.size(); i += BATCH) {
+      List<Long> chunk = ids.subList(i, Math.min(ids.size(), i + BATCH));
+      out.addAll(jdbc.queryForList("SELECT id FROM customer WHERE id IN (" + marks(chunk.size()) + ")", Long.class, chunk.toArray()));
+      jdbc.query("SELECT DISTINCT customer_id, to_address FROM fund_tx WHERE type='WITHDRAW' AND to_address IS NOT NULL AND customer_id IN ("
+          + marks(chunk.size()) + ")", rs -> {
+            String addr = rs.getString(2);
+            Set<String> set = paidTo.computeIfAbsent(rs.getLong(1), k -> new java.util.HashSet<>());
+            set.add(addr);
+            if (addr.startsWith("0x") || addr.startsWith("0X")) set.add("hex:" + addr.toLowerCase(java.util.Locale.ROOT));
+          }, chunk.toArray());
+    }
+    return out;
+  }
+
+  /** 首次记下这条差异的人：按唯一键 uk_recon_diff (server_day, party, diff_type, ref_no) 找行 */
+  static final String RECORDED_BY_SQL = "UPDATE recon_diff SET recorded_by=? WHERE server_day=? AND party=? AND diff_type=? AND ref_no=? AND recorded_by IS NULL";
+  /** TopUP 状态：同样按唯一键找行（crm-a-batch#3#3，#291 审查 🟡1：只锁这一行，不锁整张表） */
+  static final String PARTY_STATUS_SQL = "UPDATE recon_diff SET party_status_by = IF(party_status <=> ?, party_status_by, ?), party_status = ?"
+      + " WHERE server_day=? AND party=? AND diff_type=? AND ref_no=? AND status<>?";
 
   /** 写 TopUP 状态（没处理完的那条）；状态真的变了才记"最后改状态的人"（SET 从左往右算，先算改的人） */
   private void setPartyStatus(PayoutRow r, long staffId) {
-    jdbc.update("UPDATE recon_diff SET party_status_by = IF(party_status <=> ?, party_status_by, ?), party_status = ?"
-            + " WHERE party=? AND diff_type=? AND ref_no=? AND status<>?",
-        r.status(), staffId, r.status(), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
+    jdbc.update(PARTY_STATUS_SQL, r.status(), staffId, r.status(), ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
+        r.withdrawalNo(), ReconDiffs.DONE);
   }
 
   /** 认出来的客户（空 = 认不出）；why：认不出的原因，或认出了但要扣回前人工确认的提示（没有为空） */
@@ -280,19 +339,17 @@ public class RestoreOrphanService implements RestoreOrphans {
    * 认客户（#161 复审 🔴4，宁可多限制）：customer_id 列是库里的客户 → 就按这位客户（加限制）；他在 crm 没出过金到这个收款地址只作"扣回前人工确认"的提示。
    * customer_id 为空、不是数字或库里没有 → 认不出（不加限制、不能扣回，标已处理要两人）。
    * 地址比对：TRC20（base58）区分大小写；ERC20 / BSC（0x 十六进制）不区分大小写（to_address 列是 utf8mb4_bin，按原样比会把大小写不同的同一地址当成两个）。
+   * 库里有没有、出过金的地址由 {@link #existingCustomers} 按批查好传进来
    */
-  private Match customerOf(PayoutRow r) {
+  static Match customerOf(PayoutRow r, Set<Long> exists, Map<Long, Set<String>> paidTo) {
     if (!r.customerId().matches("[0-9]{1,18}")) return new Match(null, "customer_id 为空或不是数字");
     long id = Long.parseLong(r.customerId());
-    Long exists = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE id=?", Long.class, id);
-    if (exists == null || exists == 0) return new Match(null, "customer_id " + id + " 库里没有");
+    if (!exists.contains(id)) return new Match(null, "customer_id " + id + " 库里没有");
     if (r.address().isEmpty()) return new Match(id, "TopUP 清单里收款地址为空，核对不了是不是这位客户的地址");
     boolean hex = r.address().startsWith("0x") || r.address().startsWith("0X");
-    Long used = hex
-        ? jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND LOWER(to_address)=?", Long.class, id,
-            r.address().toLowerCase(java.util.Locale.ROOT))
-        : jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND to_address=?", Long.class, id, r.address());
-    if (used == null || used == 0) return new Match(id, "这位客户在 crm 没出过金到这个地址");
+    Set<String> used = paidTo.getOrDefault(id, Set.of());
+    boolean ok = hex ? used.contains("hex:" + r.address().toLowerCase(java.util.Locale.ROOT)) : used.contains(r.address());
+    if (!ok) return new Match(id, "这位客户在 crm 没出过金到这个地址");
     return new Match(id, null);
   }
 

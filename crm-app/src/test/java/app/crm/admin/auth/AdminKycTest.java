@@ -884,7 +884,7 @@ class AdminKycTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("档案缺口 AC-36-09：清理证件资料要 KH-18（客服 403）、原因必填（400 REASON_REQUIRED）；超管写原因清理后证件文件标已清理、证件号没了（再看 410 DOC_PURGED）、档案留\"曾认证\"，记一条高危审计\"清理证件资料\"带原因；再清 409 ALREADY_PURGED")
+  @DisplayName("档案缺口 AC-36-09：清理证件资料要 KH-18（客服 403）、原因必填（400 REASON_REQUIRED）；超管写原因清理后证件文件标已清理、证件号没了（再看 410 DOC_PURGED）、档案留\"曾认证\"，记一条高危审计\"清理证件资料\"带原因；再清 409 ALREADY_PURGED。crm-a-batch#3：认证通过和禁用同时，禁用不被冲掉")
   void ac3609清理证件资料() throws Exception {
     Who cs = who("cs", "客服清理");
     Who sa = who("sa", "超管清理");
@@ -892,7 +892,15 @@ class AdminKycTest extends ApprovalTestSupport {
     long app = submit(cid);
     long approval = approvalOf(app);
     post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
-    post("/api/admin/approvals/" + approval + "/approve", cs).andExpect(status().isOk());
+    // crm-a-batch#3（#144 审查 🟡4）：禁用和认证通过同时（闸门卡客户行；超管禁用先排队、客服通过后排队）→ 两个都 200，客户还是禁用；认证时刻照记（AC-02-59）。
+    // 这是防回退用例：现有写法里 lockForReview 先锁客户行，原来"先普通读状态再写"的写法在这个顺序下也读到禁用（#293 审查 🟡1 实测区分不出新旧代码）；
+    // 防的是以后有人去掉 / 挪后那把锁、又按旧值写 status。放在这个用例里是为了不多建员工（LeftoverRowsGuard）
+    var r = race("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", cid,
+        () -> post("/api/admin/customers/" + cid + "/disable", sa, Map.of("reason", "风控要求禁用")).andReturn(),
+        () -> post("/api/admin/approvals/" + approval + "/approve", cs).andReturn());
+    assertThat(r.toString()).isEqualTo("[200 OK, 200 OK]");
+    assertThat(customerRow(cid).get("status")).as("禁用没被认证通过冲掉").isEqualTo("DISABLED");
+    assertThat(customerRow(cid).get("kyc_verified_at")).as("认证时刻照记").isNotNull();
     String q = "SELECT COUNT(*) FROM audit_log WHERE action = '清理证件资料' AND object_type = 'customer' AND object_id = ? AND high_risk = 1";
     long docs = count("SELECT COUNT(*) FROM kyc_doc WHERE application_id = ? AND purged_at IS NULL", app);
     assertThat(docs).isPositive();

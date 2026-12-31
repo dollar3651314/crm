@@ -528,6 +528,9 @@ export function FundsPage() {
 
 function Funds({ canView }: { canView: boolean }) {
   const { t } = useTranslation();
+  // 按单号找（R-06-27：客户档案"在资金管理打开这张单"跳过来带 ?no=单号；遗留资金 B6-11c ③）：列出这张单（互转连同父单 / 子单），不按时间段筛
+  const [params, setParams] = useSearchParams();
+  const no = params.get('no') ?? '';
   const me = useMe();
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
@@ -558,6 +561,7 @@ function Funds({ canView }: { canView: boolean }) {
         const v = sp[k];
         if (v) qs.set(k, v);
       }
+      if (no) qs.set('no', no);
       if (after) qs.set('after', after);
       const q = `/api/admin/funds/transfers?${qs.toString()}`;
       const p = await api<Page>(q);
@@ -572,7 +576,7 @@ function Funds({ canView }: { canView: boolean }) {
     } finally {
       setLoading(false);
     }
-  }, [t, canView, span]);
+  }, [t, canView, span, no]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -618,9 +622,14 @@ function Funds({ canView }: { canView: boolean }) {
     <>
       <h2>{t('funds.listTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
-        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
+        {!no && <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />}
+        {no && (
+          <Tag closable data-testid="funds-no" onClose={() => setParams((old) => { const n = new URLSearchParams(old); n.delete('no'); return n; })}>
+            {t('funds.byNo', { no })}
+          </Tag>
+        )}
       </Space>
-      {range && <RangeHint {...range} />}
+      {range && !no && <RangeHint {...range} />}
       {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
       {/* 没有行时不显示表头：max-content 下空表的表头被挤成 40px 一格（B6-9b 空状态排版用例第一次跑发现），只留空状态说明 */}

@@ -788,10 +788,11 @@ test('#234 复审 🔴1 b 同步记录：已确认的新基线，超管有"取�
   const BASE = '/api/admin/mt/sync-baseline';
   const CANCEL = `${BASE}/3/cancel`;
   const latest = { id: 3, status: 'CONFIRMED', reason: 'MT5 清理了测试账号', failedError: null, initiator: 'SA1', initiatedAt: '2026-12-29T08:00:00',
-    approvalNo: 'APR-20261229-0001', confirmer: 'FN1', confirmedAt: '2026-12-29T08:10:00', finishedAt: null, usedRun: null };
+    approvalNo: 'APR-20261229-0001', confirmer: 'FN1', confirmedAt: '2026-12-29T08:10:00', finishedAt: null, usedRun: null, pulled: 2, lowBase: true };
   const routes = (): Record<string, Handler> => ({
     [OVERVIEW]: () => json(overview(run({ result: 'FAILED' }))),
     '/api/admin/mt/sync-runs?size=10': () => json(page([run({ result: 'FAILED', error: '账号数异常：本轮拉到 2 个账号，比上次成功的 8 个少了一半以上' })])),
+    '/api/admin/mt/sync': () => json({ run: 9, result: 'RUNNING' }),
     [CANCEL]: () => {
       cancelled = true;
       return json({ id: 3, status: 'CANCELLED' });
@@ -802,7 +803,12 @@ test('#234 复审 🔴1 b 同步记录：已确认的新基线，超管有"取�
   const r = renderAt('/mt5/sync');
   const card = await screen.findByTestId('mt-baseline', {}, LONG);
   expect(within(card).getByTestId('mt-baseline-latest')).toHaveTextContent('已确认');
+  // crm-a-batch#3 遗留 ⑤：新基线只有 2 个账号（少于 4 个）→ 提示以后再少一半不报；遗留 ③：已确认要等下一轮同步，有 MT-02 的给"立即同步"
+  expect(within(card).getByTestId('mt-baseline-lowbase')).toHaveTextContent('这条新基线只有 2 个账号（少于 4 个）');
+  expect(within(card).getByTestId('mt-baseline-confirmed-hint')).toHaveTextContent('要等下一轮同步才生效');
   const user = setupUser();
+  await user.click(within(card).getByTestId('mt-baseline-sync'));
+  await waitFor(() => expect(bodyOf(f, '/api/admin/mt/sync')).toEqual([{}]));
   await user.click(within(card).getByTestId('mt-baseline-cancel'));
   const dialog = await screen.findByRole('dialog', {}, LONG);
   expect(dialog).toHaveTextContent('审批中心那张单由系统撤回');
@@ -818,10 +824,21 @@ test('#234 复审 🔴1 b 同步记录：已确认的新基线，超管有"取�
 
   cancelled = false;
   loggedIn(routes(), OP);
-  renderAt('/mt5/sync');
+  const r2 = renderAt('/mt5/sync');
   const card2 = await screen.findByTestId('mt-baseline', {}, LONG);
   expect(within(card2).getByTestId('mt-baseline-latest')).toHaveTextContent('已确认');
   expect(within(card2).queryByTestId('mt-baseline-cancel')).toBeNull();
+  // 运营有 MT-02：也有"立即同步"
+  expect(within(card2).getByTestId('mt-baseline-sync')).toBeInTheDocument();
+  r2.unmount();
+
+  // 只有 MT-01（看得到、不能同步）：有提示、没有按钮；新基线账号数够（lowBase 为 false）不提示
+  loggedIn({ ...routes(), [BASE]: () => json({ canInitiate: false, latest: { ...latest, pulled: 5, lowBase: false } }) }, { ...OP, perms: ['MT-01'] });
+  renderAt('/mt5/sync');
+  const card3 = await screen.findByTestId('mt-baseline', {}, LONG);
+  expect(within(card3).getByTestId('mt-baseline-confirmed-hint')).toBeInTheDocument();
+  expect(within(card3).queryByTestId('mt-baseline-sync')).toBeNull();
+  expect(within(card3).queryByTestId('mt-baseline-lowbase')).toBeNull();
 });
 
 test('crm-proto-gap-2 H16 产品：统计卡 产品 / 新增 / 有变化照后端给的全部（不是本页行数），写"近 30 天"；每行合约大小（没有写 —），近期新增、有变化的在代码旁标出来', async () => {

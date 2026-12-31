@@ -22,7 +22,7 @@ import tools.jackson.databind.JsonNode;
 @ExtendWith(app.crm.arch.TestRows.CleanupAfterClass.class)
 class ReasonMaskTest extends ApprovalTestSupport {
   static final String FULL_EVM = "52908400098527886E0F7030069857D2E4169EE7";
-  static final String FULL_TRON = "vd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String FULL_TRON = "PL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
 
   @Autowired Customers customers;
   @Autowired Wallets wallets;
@@ -42,7 +42,7 @@ class ReasonMaskTest extends ApprovalTestSupport {
   }
 
   static void masked(String shown) {
-    assertThat(shown).doesNotContain(FULL_EVM).doesNotContain(FULL_TRON).doesNotContain("8527886E0F7030069857D2").doesNotContain("MQiVtGxUa8hzkc1kY3");
+    assertThat(shown).doesNotContain(FULL_EVM).doesNotContain(FULL_TRON).doesNotContain("8527886E0F7030069857D2").doesNotContain("ZGY7JtWyEh512vRhYy");
   }
 
   @Test
@@ -96,7 +96,7 @@ class ReasonMaskTest extends ApprovalTestSupport {
     long id = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, no);
     try {
       JsonNode d = getOk("/api/admin/funds/withdrawals/" + id, sa);
-      assertThat(d.get("reason").asString()).isEqualTo("客户改口说要打到 Tvd9ER…eSZv");
+      assertThat(d.get("reason").asString()).isEqualTo("客户改口说要打到 TPL3gG…Wcxu");
     } finally {
       jdbc.update("DELETE FROM fund_tx WHERE id = ?", id);
     }

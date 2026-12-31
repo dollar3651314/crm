@@ -115,7 +115,7 @@ class PortalAmountTooLargeTest extends PortalTestSupport {
     int fundBefore = fundTx(c);
     String walletBefore = wallets(c);
     int auditBefore = audits();
-    postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv", "amount", HUGE, "code", code,
+    postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu", "amount", HUGE, "code", code,
         "requestId", "x09-wdr-huge-" + c), s)
         .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AMOUNT_INVALID")).andExpect(jsonPath("$.reason").value("TOO_LARGE"));
     assertThat(fundTx(c)).as("出金：没建单").isEqualTo(fundBefore);

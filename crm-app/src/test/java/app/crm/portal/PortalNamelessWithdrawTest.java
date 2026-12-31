@@ -34,7 +34,7 @@ import tools.jackson.databind.JsonNode;
  * 主流程：没有姓名的客户认证通过、钱包有钱 → 门户提交出金 2xx；审计经办人、审批发起人都是客户号（撤回见方法里的说明）。
  */
 class PortalNamelessWithdrawTest extends PortalTestSupport {
-  private static final String ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  private static final String ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
 
   @Autowired
   KycService kycService;

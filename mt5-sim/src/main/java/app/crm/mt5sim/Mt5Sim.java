@@ -51,6 +51,7 @@ public class Mt5Sim {
   public synchronized void reset() {
     mod++;
     users.clear();
+    deleted.clear();
     positions.clear();
     deals.clear();
     lastPrice.clear();
@@ -525,6 +526,38 @@ public class Mt5Sim {
   public synchronized Map<String, Object> symbolGetGroup(String symbol, String group) {
     Catalog.GroupSymbol gs = catalog.groupSymbol(group, symbol, false);
     return (gs == null ? new Catalog.GroupSymbol() : gs).toJson(group, symbol);
+  }
+
+  /** MT5 后台直接删掉的账号（{@link #deleteUsers}），{@link #undeleteUsers} 原样放回 */
+  private final Map<Long, Model.User> deleted = new LinkedHashMap<>();
+
+  /**
+   * 模拟"MT5 后台直接删账号"（crm-a-batch#3，同步基线确认流程的 e2e）：这些登录号从模拟器里拿掉（Web API 上查不到了），原样留一份给 {@link #undeleteUsers}；
+   * 持仓、成交不动。没有的登录号跳过。返回删掉的登录号
+   */
+  public synchronized List<Long> deleteUsers(List<Long> logins) {
+    List<Long> out = new ArrayList<>();
+    for (long l : logins) {
+      Model.User u = users.remove(l);
+      if (u != null) {
+        deleted.put(l, u);
+        out.add(l);
+      }
+    }
+    return out;
+  }
+
+  /** 把 {@link #deleteUsers} 删掉的账号原样放回（这期间同号又开了的不动）；返回放回的登录号 */
+  public synchronized List<Long> undeleteUsers(List<Long> logins) {
+    List<Long> out = new ArrayList<>();
+    for (long l : logins) {
+      Model.User u = deleted.remove(l);
+      if (u != null && !users.containsKey(l)) {
+        users.put(l, u);
+        out.add(l);
+      }
+    }
+    return out;
   }
 
   /** 按组掩码取登录号（升序）。 */
