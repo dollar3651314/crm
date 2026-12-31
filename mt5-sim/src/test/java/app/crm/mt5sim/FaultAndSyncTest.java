@@ -196,4 +196,20 @@ class FaultAndSyncTest {
     // 拉取接口里也是两条
     assertThat(c.simGet("/sim/events?after=1").path("answer").size()).isEqualTo(2);
   }
+
+  @Test
+  void MT5后台删账号_查不到_原样放回() throws Exception {
+    // crm-a-batch#3：同步基线 e2e 用——删掉后 user/logins、user/get 都查不到；放回后余额、组照旧；不认识的登录号跳过
+    c.sim("/sim/admin/balance", "login", login, "amount", 12.5);
+    JsonNode d = c.sim("/sim/admin/users/delete", "logins", java.util.List.of(login, 999_999_999L));
+    assertThat(d.path("answer").path("deleted").toString()).isEqualTo("[" + login + "]");
+    assertThat(c.api("/api/user/logins", "group", "*").path("answer").toString()).doesNotContain(String.valueOf(login));
+    assertThat(c.api("/api/user/get", "login", login).path("retcode").asString()).startsWith("13 ");
+    JsonNode r = c.sim("/sim/admin/users/undelete", "logins", java.util.List.of(login));
+    assertThat(r.path("answer").path("restored").toString()).isEqualTo("[" + login + "]");
+    JsonNode u = c.api("/api/user/get", "login", login).path("answer");
+    assertThat(u.path("Group").asString()).isEqualTo("real\\standard");
+    assertThat(c.api("/api/user/account/get", "login", login).path("answer").path("Balance").asDouble()).isEqualTo(12.5);
+    assertThat(c.sim("/sim/admin/users/undelete", "logins", java.util.List.of(login)).path("answer").path("restored").toString()).as("放回一次就没了").isEqualTo("[]");
+  }
 }
