@@ -707,14 +707,14 @@ test('B6-11b 客户档案：客服禁用登录（KH-12★：原因必填 + 勾�
   let notes = 0;
   const f = loggedIn({
     '/api/admin/customers/7': () => json(DETAIL),
-    '/api/admin/customers/7/withdraw-addresses': () => json({ items: [{ chain: 'TRC20', address: 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', firstUsedAt: '2026-12-01 10:00:00', blocked: false }] }),
+    '/api/admin/customers/7/withdraw-addresses': () => json({ items: [{ ref: 11, chain: 'TRC20', address: 'Tvd9ER…eSZv', firstUsedAt: '2026-12-01 10:00:00', blocked: false }] }),
     '/api/admin/customers/7/notes?size=20': () => json(notes++ === 0 ? { items: [], total: 0, next: null } : { items: [{ id: 1, staffName: '客服C', content: '客户要求周末不打电话', at: '2026-12-22 10:00:00' }], total: 1, next: null }),
     '/api/admin/customers/7/notes': () => json({ id: 1 }),
     '/api/admin/customers/7/disable': () => json({ status: 'DISABLED' }),
   }, CS2);
   renderAt('/customers/7');
   const ad = await screen.findByTestId('cust-address', {}, LONG);
-  expect(await within(ad).findByText('Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', {}, LONG)).toBeInTheDocument();
+  expect(await within(ad).findByText('Tvd9ER…eSZv', {}, LONG)).toBeInTheDocument();
   expect(within(ad).queryByTestId('addr-block')).toBeNull();
   expect(ad).toHaveTextContent('没有银行账户');
   const user = setupUser();
@@ -745,7 +745,7 @@ test('B6-11b 客户档案：客服禁用登录（KH-12★：原因必填 + 勾�
 test('B6-11b 客户档案：财务（KH-06 + KH-07★）停用出金地址——二次确认 + 原因，发链和地址，重取后显示"已停用"、没有按钮；已禁用的客户不显示"禁用登录…"', async () => {
   const FN = { ...ME, name: '财务F', perms: ['KH-01', 'KH-06', 'KH-07', 'KH-12'], dataScope: 'ALL' };
   let n = 0;
-  const row = { chain: 'ERC20', address: '0x52908400098527886E0F7030069857D2E4169EE7', firstUsedAt: '2026-12-01 10:00:00' };
+  const row = { ref: 21, chain: 'ERC20', address: '0x5290…9EE7', firstUsedAt: '2026-12-01 10:00:00' };
   const f = loggedIn({
     '/api/admin/customers/7': () => json({ ...DETAIL, status: 'DISABLED' }),
     '/api/admin/customers/7/withdraw-addresses': () => json({ items: [{ ...row, blocked: n++ > 0 }] }),
@@ -762,7 +762,8 @@ test('B6-11b 客户档案：财务（KH-06 + KH-07★）停用出金地址——
   await user.click(within(dialog).getByRole('button', { name: '确认停用' }));
   expect(await within(ad).findByText('已停用', {}, LONG)).toBeInTheDocument();
   expect(within(ad).queryByTestId('addr-block')).toBeNull();
-  expect(bodyOf(f, '/api/admin/customers/7/withdraw-addresses/block')).toEqual([{ chain: 'ERC20', address: row.address, reason: '疑似盗号' }]);
+  // crm-scope-fix#1（#144 审查 🟡3）：按 ref 停用，不发地址
+  expect(bodyOf(f, '/api/admin/customers/7/withdraw-addresses/block')).toEqual([{ ref: 21, reason: '疑似盗号' }]);
   expect(screen.queryByTestId('cust-disable')).toBeNull();
   expect(screen.getByTestId('cust-unban')).toBeInTheDocument();
   expect(screen.queryByTestId('cust-note')).toBeNull();
