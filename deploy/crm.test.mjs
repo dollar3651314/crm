@@ -5358,6 +5358,34 @@ test('crm-demo-env#1 TopUP 模拟器进不了生产：生产编排里没有它�
   assert.match(staging, /MT5_SIM_TOPUP_KEY: \$\{CRM_TOPUP_SIM_KEY:-\}/);
 });
 
+test('crm-a-batch#4 loadtest run：把 web 正在用的证书（/opt/crm/tls/fullchain.pem，公开的证书链）拷成工作目录的 web-ca.pem，正式域名和它的路径经 -e 名字交给压测容器；没有证书就不拷（run.mjs 拒绝），私钥不碰', () => {
+  const { home, scripts } = loadtestHome();
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\nCRM_TOTP_KEY=TOTP-SECRET-VALUE-NOT-IN-ARGV\nCRM_DOMAIN=crm.brand.example.com\n');
+  mkdirSync(join(home, 'tls'), { recursive: true });
+  writeFileSync(join(home, 'tls', 'fullchain.pem'), '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n');
+  writeFileSync(join(home, 'tls', 'privkey.pem'), 'PRIVATE-KEY-NEVER-COPIED');
+  const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  const r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--smoke'], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const runs = ltRun(d);
+  assert.match(runs[0], / -e CRM_LOADTEST_DOMAIN -e CRM_LOADTEST_CA /);
+  assert.doesNotMatch(d.calls(), /crm\.brand\.example\.com/, '值只经环境变量，不进命令行');
+  assert.equal(readFileSync(join(home, 'loadtest', 'web-ca.pem'), 'utf8'), readFileSync(join(home, 'tls', 'fullchain.pem'), 'utf8'));
+  assert.equal(statSync(join(home, 'loadtest', 'web-ca.pem')).mode & 0o777, 0o644);
+  assert.deepEqual(readdirSync(join(home, 'loadtest')).filter((f) => /privkey|key/.test(f)), [], '私钥不进工作目录');
+  assert.doesNotMatch(r.stdout + r.stderr, /PRIVATE-KEY/);
+  // 没有证书：不拷、上一次的也删掉（run.mjs 读不到就拒绝，不退回直连 crm-app）
+  rmSync(join(home, 'tls', 'fullchain.pem'));
+  const r2 = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--smoke'], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.equal(existsSync(join(home, 'loadtest', 'web-ca.pem')), false);
+  // seed 不经 web：不拷
+  rmSync(join(home, 'loadtest'), { recursive: true, force: true });
+  writeFileSync(join(home, 'tls', 'fullchain.pem'), '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n');
+  crm(['loadtest', 'seed', '--operator', 'Amos', '--scripts', scripts], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(existsSync(join(home, 'loadtest', 'web-ca.pem')), false);
+});
+
 // ---- crm-a-batch#1 PR-1：80 / 443 按来源地址限并发连接（iptables DOCKER-USER） ----
 /**
  * 假的 iptables：DOCKER-USER 链的规则存在 dir/rules（一行一条，参数用空格连），ipt 的每次调用记在 dir/iptcalls。
