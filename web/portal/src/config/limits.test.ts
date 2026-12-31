@@ -37,7 +37,8 @@ test('认证页：单文件 10 MB、一次 45 MB、120 秒、驳回 3 次锁、�
   expect(kycSrc.match(/static final int PHONE_MAX = (\d+);/)?.[1]).toBe(String(L.KYC_PHONE_MAX));
   expect(kycSrc.match(/static final int DOC_NO_MAX = (\d+);/)?.[1]).toBe(String(L.KYC_DOC_NO_MAX));
   expect(kycSrc.match(/b\.plusYears\((\d+)\)\.isAfter\(today\)/)?.[1]).toBe(String(L.KYC_MIN_AGE));
-  expect(appYml.match(/upload:\s*\n\s*max-seconds: (\d+)/)?.[1]).toBe(String(L.KYC_UPLOAD_MAX_SECONDS));
+  // crm-a-batch#1#6：改成环境变量占位 ${CRM_KYC_UPLOAD_MAX_SECONDS:120}，核默认值
+  expect(appYml.match(/upload:\s*\n\s*max-seconds: \$\{CRM_KYC_UPLOAD_MAX_SECONDS:(\d+)\}/)?.[1]).toBe(String(L.KYC_UPLOAD_MAX_SECONDS));
   // 证件上传那两段（location = /api/portal/kyc 和 @kyc_upload）的上限
   const kyc = [...nginxConf.matchAll(/client_max_body_size (\d+)m;/g)].map((m) => m[1]);
   expect(kyc.length).toBeGreaterThan(0);

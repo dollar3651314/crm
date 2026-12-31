@@ -72,6 +72,14 @@ public class PortalAuthService implements PortalAuth {
   private final EmailOwners owners;
   private final IbInvites invites;
   private final Audit audit;
+  /** 注册按来源地址限数（crm-a-batch#1#6）；容器里一定注入，直接 new 的单元用例不设 = 不限 */
+  private PortalRegisterIpLimit ipLimit;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  void registerIpLimit(PortalRegisterIpLimit l) {
+    this.ipLimit = l;
+  }
+
   /** 登录比对密码用的；平时就是 {@link #ENCODER}，用例换成计数的（三种失败都要算一次 BCrypt，耗时一样） */
   private PasswordEncoder encoder = ENCODER;
 
@@ -115,6 +123,8 @@ public class PortalAuthService implements PortalAuth {
     // G3：国家先查（不查库、不发码、不建验证码记录，AC-01-55）；没带国家的照旧（提交注册时还会再查一次）
     if (country != null) excludedCheck(country(country));
     String emailLc = emailLc(email);
+    // crm-a-batch#1#6：这个地址注册成功的数到了上限，验证码也不发（发了也注册不了）
+    if (ipLimit != null) ipLimit.check(ip);
     tx.executeWithoutResult(s -> {
       codes.guardProbe(emailLc, ip, "reg-code");
       // 邮箱全系统唯一（Amos 2026-12-18）：员工用着的也回同一句"已注册"，不说是员工（防探测，和已注册客户一模一样）
@@ -129,6 +139,8 @@ public class PortalAuthService implements PortalAuth {
     registerOpen();
     String emailLc = emailLc(r.email());
     codes.guardProbe(emailLc, ip, "reg");
+    // crm-a-batch#1#6：按来源地址限注册成功数——在验证码之前查（被拒不用掉验证码），成功提交后才记
+    if (ipLimit != null) ipLimit.check(ip);
     String country = country(r.countryCode());
     excludedCheck(country);
     String password = password(r.password());
@@ -167,7 +179,7 @@ public class PortalAuthService implements PortalAuth {
     // 客户号由 customers.create 在事务里生成（随机、不查库，不借第二个连接；撞号它自己换号重试，用完回 500 不会变成 EMAIL_TAKEN）
     LocalDateTime now = ClockConfig.utc(clock);
     String passwordHash = ENCODER.encode(password);
-    return tx.execute(status -> {
+    SignedIn done = tx.execute(status -> {
       // #177 方向 B（C1）：插客户的外键要给上级 IB 的客户行加共享锁、后面还给上级发站内信 → 事务第一句先锁上级 IB 的客户行
       //（新客户 id 一定比它大，顺序是升序；排在邮箱锁里的普通读之前，规则 15）
       if (parentIb != null) customers.lockForUpdate(parentIb);
@@ -195,6 +207,8 @@ public class PortalAuthService implements PortalAuth {
       if (inviter != null) invites.create(inviteNo, id, inviter.customerId(), ip);
       return new SignedIn(sessions.issue(id, ip), id, no);
     });
+    if (ipLimit != null) ipLimit.record(ip);
+    return done;
   }
 
   @Override

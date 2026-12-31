@@ -3,9 +3,12 @@ package app.crm.recon.web;
 import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.DataScoped;
 import app.crm.admin.api.RequiresPermission;
+import app.crm.common.error.BizException;
 import app.crm.recon.internal.RestoreOrphanService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -20,6 +23,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/admin/funds/restore-check/orphans")
 public class AdminRestoreOrphanController {
   private final RestoreOrphanService service;
+  /** 正在导入的员工（crm-a-batch#1#6：每个账号同时只能有一个上传在进行，后台这个导入也算） */
+  private final Set<Long> importing = ConcurrentHashMap.newKeySet();
 
   public AdminRestoreOrphanController(RestoreOrphanService service) {
     this.service = service;
@@ -40,7 +45,15 @@ public class AdminRestoreOrphanController {
   @DataScoped
   public Map<String, Object> importPayouts(@RequestBody(required = false) ImportReq body, HttpServletRequest req) {
     ImportReq b = body == null ? new ImportReq(null, null) : body;
-    return service.importPayouts(AdminContext.of(req), b.fileName(), b.content());
+    AdminContext ctx = AdminContext.of(req);
+    // 同一个员工同时只导入一份（crm-a-batch#1#6）：第二个立刻 409，不排队。请求体此前已由 Nginx 整个收下（2 MB 以内、全站同时 2 个），
+    // 这里管的是同一个人在两个标签页同时点导入、同时占着导入处理
+    if (!importing.add(ctx.staffId())) throw new BizException(409, "UPLOAD_IN_PROGRESS", "上一次导入还没完成，请等它结束再导入");
+    try {
+      return service.importPayouts(ctx, b.fileName(), b.content());
+    } finally {
+      importing.remove(ctx.staffId());
+    }
   }
 
   /** 比对恢复点之后的 TopUP 到账（按天拉全部客户） */

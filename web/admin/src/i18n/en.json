@@ -202,6 +202,7 @@
     "INTERNAL": "The service is temporarily unavailable. Please try again later.",
     "REQUEST_TOO_LARGE": "The content is too long and exceeds the system limit. Please shorten it and try again.",
     "BUSY": "The system is busy. Please try again later.",
+    "UPLOAD_IN_PROGRESS": "Your previous import is still running. Wait for it to finish, then import again.",
     "NOT_ACTIVE_DISABLED": "This account is disabled.",
     "NOT_ACTIVE_INVITED": "Not activated yet: open the invitation email to set a password and bind 2FA.",
     "NOT_ACTIVE_NO_2FA": "2FA is not set up. Contact a super admin.",
