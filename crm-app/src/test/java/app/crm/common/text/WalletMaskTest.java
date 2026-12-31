@@ -177,7 +177,7 @@ class WalletMaskTest {
   static final String DIGITS40 = "1234567890123456789012345678901234567890";
 
   /**
-   * #285 复审补的 9 条探针（crm-a-batch#3）：输入、地址中段（输出里不许再有）。
+   * #285 复审补的探针（crm-a-batch#3）：主会话给的 9 种写法，其中 "TRC20" 贴地址带冒号、不带冒号各一条，共 10 条；每条是输入、地址中段（输出里不许再有）。
    */
   static final java.util.List<String[]> PROBES_285 = java.util.List.of(
       new String[] {"地址 TQn9Y2khEsLJW1ChV\nWFMSMeRDow5KcbLSE 已核", "EsLJW1ChVWFMSMeRDow"},
