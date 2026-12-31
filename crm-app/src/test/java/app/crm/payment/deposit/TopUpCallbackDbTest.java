@@ -201,6 +201,42 @@ class TopUpCallbackDbTest {
     lateCallbackAttribution(c);
   }
 
+  /** {@link #handleWithSalesChange} 看到的：两位销售、业绩记给谁、业绩时刻、按住的"现在"（取整到秒）、实际投递的回调 */
+  record PerfSeen(long a, long b, Long sales, LocalDateTime eventAt, LocalDateTime nowSecond, FakeTopUp.Callback cb) {}
+
+  /**
+   * crm-a-batch#2#9（#312 复审 🟡1）：走真实入口 {@code handle} 投一笔"TopUP 到账时刻 = 现在 + arrivedOffset 秒"的入金，
+   * 客户在"现在 + changeOffset 秒"从销售 A 换到 B；读这笔入金业绩记给谁、记在哪一刻。
+   * 借用调用方用例本来就要入的那一笔（不另造客户和资金单，这个类的留行上限不许调高）；分配段和两位销售用完删掉。按住时钟、清掉时钟样本（偏差按 0）
+   */
+  private PerfSeen handleWithSalesChange(long c, FakeTopUp.Callback original, long arrivedOffset, long changeOffset) {
+    jdbc.update("DELETE FROM clock_sample");
+    long a = newStaff();
+    long b = newStaff();
+    try {
+      Instant now = clock.pinNow();
+      LocalDateTime t = LocalDateTime.ofInstant(now.plusSeconds(changeOffset), java.time.ZoneOffset.UTC).withNano(0);
+      jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at) VALUES (?,?,'POOL',NULL,?,?)",
+          c, a, t, t);
+      jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at) VALUES (?,?,'HANDOVER',?,NULL,?)",
+          c, b, t, t);
+      FakeTopUp.Callback cb = TOPUP.arrivedAt(original, now.plusSeconds(arrivedOffset).truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+      Map<String, Object> result = callback.handle(cb.body(), cb.headers());
+      assertThat(result.get("accepted")).isEqualTo(true);
+      String txNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id=?", String.class, (Long) result.get("fundTxId"));
+      Map<String, Object> pe = jdbc.queryForMap("SELECT sales_id, event_mt5_utc FROM perf_event WHERE event_type='DEPOSIT' AND source_id=?", txNo);
+      Object sales = pe.get("sales_id");
+      Object at = pe.get("event_mt5_utc");
+      LocalDateTime eventAt = at instanceof java.sql.Timestamp ts ? ts.toLocalDateTime() : (LocalDateTime) at;
+      return new PerfSeen(a, b, sales == null ? null : ((Number) sales).longValue(), eventAt,
+          LocalDateTime.ofInstant(now, java.time.ZoneOffset.UTC).withNano(0), cb);
+    } finally {
+      clock.release();
+      jdbc.update("DELETE FROM sales_assignment_log WHERE customer_id=?", c);
+      jdbc.update("DELETE FROM staff WHERE id IN (?, ?)", a, b);
+    }
+  }
+
   /**
    * crm-a-batch#2#6（#302 审查 🟡1）：换销售的时刻 T = 现在 − 2 秒。
    * 延迟 5 秒的回调（TopUP 到账 = 现在 − 5 秒，在 T 之前）没超过 60 秒门槛 → 按"现在"的 MT5 时钟记 → 新销售；
@@ -286,8 +322,12 @@ class TopUpCallbackDbTest {
   @DisplayName("同一事件号不同金额：不重复入账，记 DIFFERENT_AMOUNT 待财务")
   void sameEventDifferentAmountGoesToFinance() {
     long c = newCustomer("TRC20");
-    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
-    callback.handle(cb.body(), cb.headers());
+    // crm-a-batch#2#9（#312 复审 🟡1）：入口接线的另一个方向——TopUP 时刻在将来 10 分钟（TopUP 时钟快），2 分钟前换了销售：
+    // 业绩按现在记（时刻 = 现在、不在将来）→ 新销售。handle 里一律按 TopUP 时刻记（perfAt = at）时这里红
+    PerfSeen seen = handleWithSalesChange(c, TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow(), 600, -120);
+    assertThat(seen.sales()).as("TopUP 时刻在将来：按现在 → 新销售").isEqualTo(seen.b());
+    assertThat(seen.eventAt()).as("业绩时刻是现在，不在将来").isEqualTo(seen.nowSecond());
+    FakeTopUp.Callback cb = seen.cb();
     FakeTopUp.Callback other = TOPUP.sameEventOtherAmount(cb, "11.00");
 
     Map<String, Object> result = callback.handle(other.body(), other.headers());
@@ -587,7 +627,11 @@ class TopUpCallbackDbTest {
     FakeTopUp.Deposit d = TOPUP.deposits.get(0);
     assertThat(cb.eventId()).as("到账事件号是 evt_…").startsWith("evt_");
     assertThat(cb.eventId()).as("事件号和到账编号不同").isNotEqualTo(String.valueOf(d.id()));
-    callback.handle(cb.body(), cb.headers());
+    // crm-a-batch#2#9（#312 复审 🟡1）：门槛内的迟到（TopUP 到账 5 秒前，2 秒前换了销售）按现在记 → 新销售；
+    // handle 里一律按 TopUP 时刻记（perfAt = at）时会记给原销售，这里红。事件号不变，后面的冲正、扫描照旧
+    PerfSeen seen = handleWithSalesChange(c, cb, -5, -2);
+    assertThat(seen.sales()).as("迟到 5 秒（门槛内）：按现在 → 新销售").isEqualTo(seen.b());
+    assertThat(seen.eventAt()).as("业绩时刻是现在").isEqualTo(seen.nowSecond());
     scan.run();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type='TOPUP_MISSING'", Integer.class, c))
         .as("已入账的到账按链 + 交易哈希对上，不记缺失").isZero();
