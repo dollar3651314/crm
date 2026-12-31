@@ -2,7 +2,8 @@
 // 推 PR 前在本机把 CI basic job 的每一步跑一遍（crm-scope-fix#2；问题索引《CI与测试设施》"本机只跑了 node 检查、漏了 scripts/*.test.mjs"第 2 次的落实）。
 // 步骤不在这里另抄：直接读 .github/workflows/ci.yml 的 jobs.basic.steps，按顺序跑每个 run:（bash -e），uses: 的步骤（检出、装 node、上传报告、gitleaks）跳过并列出。
 // 环境变量和 CI 一样给：BASE_REF（默认 staging）、HEAD_REF（默认当前分支）、PR_BODY（默认空）。
-// 用法：node scripts/pre-push-basic.mjs [--base staging] [--with-npm] [--list]
+// 用法：node scripts/pre-push-basic.mjs [--base staging] [--with-npm] [--list] [--body <PR 正文文件>]
+//   --body：PR 正文（Markdown 文件）当 PR_BODY 给读正文的检查（check-shrink-only、check-revert-proof）；不给时用环境变量 PR_BODY，再没有就是空
 //   --with-npm：也跑 npm ci / npm audit（要联网，默认跳过：本机 scripts/node_modules 已装好时不用重装）
 //   --list：只列要跑的步骤，不跑
 // 先在本机准备好：git fetch origin <base>；scripts/node_modules 装好（npm ci --prefix scripts --ignore-scripts）。
@@ -32,11 +33,13 @@ function main(argv) {
   let base = 'staging';
   let withNpm = false;
   let list = false;
+  let body = process.env.PR_BODY ?? '';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--base' && argv[i + 1]) base = argv[++i];
     else if (a === '--with-npm') withNpm = true;
     else if (a === '--list') list = true;
+    else if (a === '--body' && argv[i + 1]) body = readFileSync(argv[++i], 'utf8');
     else {
       console.error(`不认识的参数 ${a}（用法见文件开头）`);
       return 2;
@@ -50,7 +53,7 @@ function main(argv) {
   } catch {
     head = '';
   }
-  const env = { ...process.env, BASE_REF: base, HEAD_REF: process.env.HEAD_REF ?? head, PR_BODY: process.env.PR_BODY ?? '' };
+  const env = { ...process.env, BASE_REF: base, HEAD_REF: process.env.HEAD_REF ?? head, PR_BODY: body };
   const failed = [];
   for (const s of steps) {
     if (!shouldRun(s, withNpm)) {

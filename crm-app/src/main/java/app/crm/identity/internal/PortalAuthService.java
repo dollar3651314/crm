@@ -197,7 +197,7 @@ public class PortalAuthService implements PortalAuth {
       customers.markEmailVerified(id, now);
       if (badPromo != null) customers.markBadPromo(id, r.promoCode(), badPromo);
       if (lang != null) customers.setPortalLang(id, lang);
-      sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
+      sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country, now);
       wallets.createBoth(id);
       codes.consumeAll(emailLc, EmailCodes.REGISTER);
       String no = customers.get(id).no();
