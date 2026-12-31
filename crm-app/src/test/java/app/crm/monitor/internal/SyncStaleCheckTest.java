@@ -133,6 +133,49 @@ class SyncStaleCheckTest {
   }
 
   @Test
+  @DisplayName("兜底（#277 审查 🟡1）：每 30 分钟重启一次、每次都失败，起算点永远到不了 45 分钟，也照报；刚重启、还没跑过一轮的不报；重启后还没跑出结果时已开的提醒不关")
+  void frequentRestartsAlwaysFail() {
+    assertThat(check.maxAge()).as("兜底默认 3 小时").isEqualTo(Duration.ofHours(3));
+    Instant lastOk = T0.minus(Duration.ofHours(4));
+    run("OK", lastOk);
+    run("FAILED", T0.minusSeconds(600)); // 上一个进程的失败：不算这个进程的
+    at(T0.plusSeconds(30));
+    assertThat(alerts()).as("刚重启、这个进程还没跑过一轮：不报（上一个进程的失败不算）").isEmpty();
+    run("FAILED", T0.plusSeconds(60));
+    at(T0.plusSeconds(90));
+    assertThat(alerts()).as("这个进程失败过一轮、上次成功在 4 小时前：直接报，不等 45 分钟").hasSize(1);
+    assertThat((String) alerts().get(0).get("body_zh")).contains("已经 241 分钟没有成功").contains("上次成功已超过 3 小时").contains("最近一次成功：2032-05-06T03:10");
+    assertThat(mails()).isEqualTo(1);
+    for (int k = 1; k <= 4; k++) {
+      Instant start = T0.plus(Duration.ofMinutes(30L * k));
+      check.startedAt(start);
+      at(start.plusSeconds(30));
+      assertThat(alerts()).as("第 " + k + " 次重启后还没跑出结果：已开着的提醒留着，不关了再开").hasSize(1);
+      assertThat(alerts().get(0)).containsEntry("status", "OPEN");
+      run("FAILED", start.plusSeconds(60));
+      at(start.plusSeconds(90));
+      assertThat(alerts()).hasSize(1);
+      assertThat(alerts().get(0)).containsEntry("status", "OPEN");
+    }
+    Instant ok = T0.plus(Duration.ofMinutes(150)).plusSeconds(200);
+    run("OK", ok);
+    at(ok.plusSeconds(30));
+    assertThat(alerts().get(0)).as("真的成功一次才自动关").containsEntry("status", "ACK").containsEntry("ack_by", null);
+  }
+
+  @Test
+  @DisplayName("兜底的两侧：这个进程失败过时，上次成功正好 3 小时前不报、3 小时 1 秒报（起算点那条还没到 45 分钟）")
+  void backstopEdges() {
+    Instant lastOk = T0.minus(Duration.ofHours(3)).plusSeconds(120);
+    run("OK", lastOk);
+    run("FAILED", T0.plusSeconds(60));
+    at(lastOk.plus(Duration.ofHours(3)));
+    assertThat(alerts()).as("正好 3 小时不报").isEmpty();
+    at(lastOk.plus(Duration.ofHours(3)).plusSeconds(1));
+    assertThat(alerts()).hasSize(1);
+  }
+
+  @Test
   @DisplayName("没配网关（本机、演示）：停多久都不报，已开着的也关掉；每分钟的监控任务（MonitorJob）接上了这一项")
   void notConfiguredAndWired() {
     Instant due = check.firstRunDue().plus(check.limit());
