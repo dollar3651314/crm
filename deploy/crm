@@ -2494,8 +2494,12 @@ cmd_update_compose() {
   trap - EXIT
   compose_record
   rm -f "$(compose_alerted_path)"
+  local note=""
+  [ "$overwrite" = 1 ] && [ "$cs_state" != old ] && note="，覆盖了本机改动"
+  # harden-check 读的比对结果马上改成"一致"（不等下一轮 crm update）
+  cs_state=same; cs_have="$cs_want"; cs_rec="$cs_want"; compose_state_save
   say "✓ 已更新编排文件（${cs_want:0:12}…）${bak:+；旧文件备份为 $bak}"
-  server_audit update-compose "$op" "编排文件 ${have:0:12} → ${cs_want:0:12}（镜像版本 ${cs_rev:0:12}${bak:+，旧文件备份 ${bak##*/}}$([ "$overwrite" = 1 ] && [ "$cs_state" != old ] && printf '，覆盖了本机改动')）"
+  server_audit update-compose "$op" "编排文件 ${have:0:12} → ${cs_want:0:12}（镜像版本 ${cs_rev:0:12}${bak:+，旧文件备份 ${bak##*/}}${note}）"
 }
 service_image_ref() {
   local cid img ref

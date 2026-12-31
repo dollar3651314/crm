@@ -3735,6 +3735,12 @@ test('crm-a-batch#3#7 crm update-compose：不带 --confirm 只打印计划、�
   r = uc(['--check'], { d, home });
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /✓ 编排文件 \S+ 和正在跑的镜像（版本 abcdef123456）配套的生产编排（deploy\/compose\.prod\.yml）一致/);
+  // harden-check 读的比对结果也马上是"一致"（不等下一轮 crm update；#301 prod-mainflow 里看到换完还显示"旧"）
+  const hd = fakeDocker();
+  const hr = b8(['harden-check'], { d: hd, home, extra: 'passwd_entries() { :; };' });
+  assert.match(hr.stdout, /✓ 编排文件 \S+\/compose\.yml 和正在跑的镜像（版本 abcdef123456）配套（crm update /);
+  assert.doesNotMatch(hr.stdout, /编排文件旧|那次比对之后改过/);
+  assert.equal(hd.calls(), '');
   r = uc(['--operator', 'Amos', '--confirm'], { d, home });
   assert.equal(r.status, 0);
   assert.match(r.stdout, /不用换/);
