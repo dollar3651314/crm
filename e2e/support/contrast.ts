@@ -11,9 +11,56 @@ import { expect, type Locator, type Page } from '@playwright/test';
 //   - 字号、粗细不分：一律按正文的 4.5:1，大字本来 3:1 就够的也按 4.5 查（宁可多报）。
 // 已经接进 expectNoLayoutProblems（support/layout.ts）：每个排版检查都顺带查一遍；亮色、暗色都跑的在 tests/home-alerts-layout.spec.ts、tests/contrast-check.spec.ts。
 export const CONTRAST_SELECTORS = ['.ant-tag', '.ant-btn-primary:not(:disabled)'].join(', ');
+/**
+ * 悬停态也量（crm-fixes-c#1：亮色主按钮悬停色 #348c7f 配白字只有 4.04:1（本机 e2e 实测），静止态 4.85 量不出来）：主按钮（含危险主按钮）。
+ * 不动鼠标：用 Chrome DevTools 协议给这些元素强制加上 :hover（CSS.forcePseudoState），同时临时关掉过渡动画（transition:none），量完撤掉。
+ * 只在 Chromium 上做（e2e 只跑 Chromium）；别的浏览器拿不到 CDP，就只量静止态。
+ * 查不到的：:active（按下）、:focus-visible 态；悬停时才出现的提示框、下拉。
+ */
+export const HOVER_SELECTORS = '.ant-btn-primary:not(:disabled)';
 export const MIN_CONTRAST = 4.5;
 
-export async function contrastProblems(page: Page, opts: { scope?: string | Locator; min?: number } = {}): Promise<string[]> {
+/** 给 HOVER_SELECTORS 的元素强制加上 :hover 再跑 fn，跑完撤掉；拿不到 CDP（非 Chromium）返回 null */
+async function withForcedHover<T>(page: Page, fn: () => Promise<T>): Promise<T | null> {
+  let cdp;
+  try {
+    cdp = await page.context().newCDPSession(page);
+  } catch {
+    return null;
+  }
+  const style = await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important}' });
+  const forced: number[] = [];
+  try {
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: false });
+    const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: HOVER_SELECTORS });
+    for (const nodeId of nodeIds) {
+      await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
+      forced.push(nodeId);
+    }
+    return await fn();
+  } finally {
+    for (const nodeId of forced) await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }).catch(() => {});
+    // 先在关着动画时把样式算一遍（回到静止态的颜色），再撤掉 transition:none，免得撤掉后从悬停色慢慢过渡回来
+    await page.evaluate((sel) => document.querySelectorAll(sel).forEach((e) => getComputedStyle(e).backgroundColor), HOVER_SELECTORS).catch(() => {});
+    await style.evaluate((el) => el.remove()).catch(() => {});
+    await cdp.detach().catch(() => {});
+  }
+}
+
+/**
+ * 静止态（.ant-tag、主按钮）+ 悬停态（主按钮，报告前面写"悬停时"）。
+ * only 是内部用的：只量这一组选择器、只量当前状态（悬停那一遍自己调自己时传 HOVER_SELECTORS）。
+ */
+export async function contrastProblems(page: Page, opts: { scope?: string | Locator; min?: number; only?: string } = {}): Promise<string[]> {
+  if (opts.only === undefined) {
+    const still = await contrastProblems(page, { ...opts, only: CONTRAST_SELECTORS });
+    const hover = (await withForcedHover(page, () => contrastProblems(page, { ...opts, only: HOVER_SELECTORS }))) ?? [];
+    // 悬停时颜色没变（静止态已经报过同一句）的不重复报
+    return [...still, ...hover.filter((x) => !still.includes(x)).map((x) => `悬停时${x}`)];
+  }
+  const sel = opts.only;
   const scopeEl = typeof opts.scope === 'object' ? await opts.scope.elementHandle() : null;
   const scope = typeof opts.scope === 'string' ? opts.scope : null;
   return page.evaluate(
@@ -81,7 +128,7 @@ export async function contrastProblems(page: Page, opts: { scope?: string | Loca
       }
       return out;
     },
-    { sel: CONTRAST_SELECTORS, scope, scopeEl, min: opts.min ?? MIN_CONTRAST },
+    { sel, scope, scopeEl, min: opts.min ?? MIN_CONTRAST },
   );
 }
 

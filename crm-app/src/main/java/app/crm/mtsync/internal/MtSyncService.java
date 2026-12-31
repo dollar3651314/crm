@@ -192,6 +192,18 @@ public class MtSyncService implements MtSync {
     }
   }
 
+  @Override
+  public java.util.Optional<LocalDateTime> lastOkAt() {
+    // 按 id 倒着找第一条 OK（主键倒序，和"上次成功拉到的账号数"同一个写法）；RUNNING / FAILED 不算
+    return jdbc.queryForList("SELECT finished_at FROM mt_sync_run WHERE result='OK' ORDER BY id DESC LIMIT 1", LocalDateTime.class).stream().findFirst();
+  }
+
+  @Override
+  public boolean failedSince(LocalDateTime since) {
+    // started_at 有索引；只要有一条就行
+    return !jdbc.queryForList("SELECT 1 FROM mt_sync_run WHERE started_at >= ? AND result='FAILED' LIMIT 1", Integer.class, since).isEmpty();
+  }
+
   /** crm-sync-baseline#1：这一轮是"少了一半"作废的 → 记下这一轮 crm 管的账号数（发起新基线时抄下、放行时要和它相等）；别的失败记 null */
   private static Integer halfPulled(RuntimeException e) {
     return e instanceof AccountCountAnomaly a && a.half ? a.pulled : null;

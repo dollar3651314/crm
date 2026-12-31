@@ -48,4 +48,8 @@ public class Jobs {
   /** 正例：2 小时（timeUnit = HOURS）不红 */
   @Scheduled(fixedDelay = 2, initialDelay = 2, timeUnit = java.util.concurrent.TimeUnit.HOURS)
   public void hours() {}
+
+  /** ScheduledProdFirstRunTest 的反例（crm-sync-stale#1）：占位符默认值写成测试用的 1 小时，生产也跟着等 1 小时（MtSyncJob 原来就是这样） */
+  @Scheduled(fixedDelayString = "${archfixture.never-set-ms:900000}", initialDelayString = "${archfixture.never-set-prod-ms:3600000}")
+  public void testValueAsDefault() {}
 }
