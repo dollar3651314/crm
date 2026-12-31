@@ -805,8 +805,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     // B115：TopUP 回不认识的状态，不能继续当作付款中；转付款状态不明等人工处理。
     // 本事务已按"客户行 → 钱包 → 出金单"锁住这张单（之后还锁了挂起原因），不再重锁出金单（LockOrder 规则 1）。
-    // 走到这里单子一定是付款中：进来时只认付款中 / 状态不明，状态不明的上面已经转回付款中
-    markPayoutUnknownLocked(row, PAYING, attempts(row), "UNKNOWN", 0, "TopUP 未知状态：" + s);
+    // 原状态按锁后读到的真实状态传（#290 审查 🟡1）：状态不明的上面已经转回付款中，传付款中；别的照实传——待付款的单
+    // （回调入口没按状态挡，或查完到加锁之间被改成待付款）也转状态不明，不留在待付款等重发；付款中 / 待付款 / 状态不明以外的不动
+    String from = PAYOUT_UNKNOWN.equals(row.status()) ? PAYING : row.status();
+    markPayoutUnknownLocked(row, from, attempts(row), "UNKNOWN", 0, "TopUP 未知状态：" + s);
     return true;
   }
 
