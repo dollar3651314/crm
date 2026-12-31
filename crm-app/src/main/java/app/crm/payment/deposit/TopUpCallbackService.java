@@ -73,6 +73,14 @@ public class TopUpCallbackService {
   private final MonitorCounts counts;
   private final MtAlerts alerts;
   private final TemplateMailer mailer;
+  /**
+   * 回调"迟到"的门槛（秒，默认 60；crm-a-batch#2#6，#302 审查 🟡1）：TopUP 给的到账时刻和 crm 现在相差超过它，业绩按 TopUP 到账时刻记（{@code record}），
+   * 不超过按"现在"的 MT5 时钟记（{@code recordNow}）。60 秒的理由：正常回调到账后几秒内就到，网关取样的时钟偏差告警线也在秒级，60 秒远大于两者；
+   * 超过 60 秒基本是 TopUP 重发（crm 回错、超时）——这时 TopUP 的到账时刻才是钱真正到的时候，按"现在"记会把中途换了销售的入金记给新销售。
+   * 门槛内仍用 MT5 时钟，是为了和销售分配段同一把钟（TopUP 时钟和 MT5 时钟的差没取样）。
+   */
+  @Value("${crm.payment.topup.callback-late-seconds:60}")
+  long lateSeconds = 60;
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
@@ -141,7 +149,12 @@ public class TopUpCallbackService {
     String crmChain = chain(data);
     String address = data.path("address").asString(null);
     String txid = data.path("txid").asString(null);
-    Instant at = Instant.parse(data.path("time").asString(clock.instant().toString()));
+    // TopUP 给的到账时刻；没给或解析不出为 null（crm-a-batch#2#6：以前解析不出整个回调抛错）
+    Instant topUpAt = topUpTime(data);
+    // ftdAt：首次入金时刻（customer.ftd_at）用；TopUP 没给时用 crm 时钟兜底。这个兜底值只写 ftd_at，不当业绩时刻（#302 审查 🟢2）：
+    // 业绩时刻看 perfAt——TopUP 时刻迟到超过门槛才用它，否则（含没给）为 null，book 里按"现在"的 MT5 时钟记
+    Instant at = topUpAt != null ? topUpAt : clock.instant();
+    Instant perfAt = perfAt(topUpAt);
     String no = docNo.next(FundTxType.DEPOSIT.docNoType(), ServerTime.serverDay(clock.instant()));
     NewFundTx cmd = NewFundTx.of(FundTxType.DEPOSIT).customer(customer.id()).amount(paid)
         .provider("TOPUP", eventId).paid(paidRaw.toPlainString(), paid, fee).source("CALLBACK")
@@ -164,7 +177,7 @@ public class TopUpCallbackService {
         // 规则 15 #3（crm-rule15-legacy#1 PR②）：入账分支写在前、"已去重"分支写在后——锁顺序检查把两支按源码先后都算走到，
         // 去重分支普通读入金单排在入账分支的锁钱包之前会被当成"普通读之后加锁"；两支互斥，换先后不改行为
         if (prior == null) {
-          FundTx fund = book(cur, cmd, paid, at, callbackId, null, ftdReversed);
+          FundTx fund = book(cur, cmd, paid, at, perfAt, callbackId, null, ftdReversed);
           return Map.<String, Object>of("accepted", true, "fundTxId", fund.id(), "paidAmount", paid.toPlainString());
         } else {
           FundTx done = funds.byId(prior);
@@ -198,13 +211,47 @@ public class TopUpCallbackService {
    * （{@code callbackId}，{@link #insertPending}）按主键改成已接受、指向这张入金单（{@code message} 为 null 时保留占位行原来的说明）。
    * <b>必须在调用方事务里、调用方已锁客户行（和上级 IB，{@code customer.parentIbId()} 要是锁住时读到的）并建好钱包之后调</b>（锁顺序：客户行 → 资金单 → 钱包 → 流水）。
    */
-  FundTx book(CustomerRow customer, NewFundTx cmd, BigDecimal paid, Instant at, long callbackId, String message, boolean ftdReversedBefore) {
+  /** TopUP 回调里的到账时刻（ISO-8601）；没给、解析不出返回 null */
+  static Instant topUpTime(JsonNode data) {
+    String t = data.path("time").asString(null);
+    if (t == null || t.isBlank()) return null;
+    try {
+      return Instant.parse(t.strip());
+    } catch (java.time.format.DateTimeParseException e) {
+      return null;
+    }
+  }
+
+  /**
+   * 业绩按哪个时刻记（crm-a-batch#2#6，#302 审查 🟡1）：TopUP 到账时刻和 crm 现在相差超过 {@code lateSeconds}（迟到的重发）→ 返回 TopUP 时刻（{@code record}）；
+   * 没超过、没给 → null（{@code recordNow}，MT5 时钟）。
+   */
+  static Instant lateAt(Instant topUpAt, Instant now, long lateSeconds) {
+    if (topUpAt == null) return null;
+    return Math.abs(java.time.Duration.between(topUpAt, now).getSeconds()) > lateSeconds ? topUpAt : null;
+  }
+
+  /** 实时回调的业绩时刻：按 crm 现在和 {@link #lateSeconds} 判（{@link #lateAt}） */
+  Instant perfAt(Instant topUpAt) {
+    return lateAt(topUpAt, clock.instant(), lateSeconds);
+  }
+
+  FundTx book(CustomerRow customer, NewFundTx cmd, BigDecimal paid, Instant at, Instant perfAt, long callbackId, String message, boolean ftdReversedBefore) {
+    // #302 审查 🟢2：补单的业绩时刻只能是 TopUP 到账时刻（DepositMakeupService 传 it.at()），不能落到 crm 时钟兜底
+    if (cmd.makeup() && perfAt == null) throw new IllegalArgumentException("补单要带 TopUP 到账时刻（不能用 crm 时钟兜底）");
     FundTx fund = funds.createInTx(cmd);
     boolean first = customers.markFirstDepositLocked(customer.id(), fund.id(), LocalDateTime.ofInstant(at, ZoneOffset.UTC));
     wallet.credit(customer.id(), "MAIN", paid, fund.id());
     BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
-    perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), at, amount);
-    if (first) perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), at, amount);
+    // crm-a-batch#2#4 / #2#6：perfAt 不为空（事后补单 = TopUP 到账时刻；迟到超过门槛的回调 = TopUP 到账时刻）→ 按它记；
+    // 为空（实时回调）→ 按"现在"的 MT5 时钟（PerfEvents 取，和销售分配段同一把时钟）。首次入金时刻（customer.ftd_at）写 at
+    if (perfAt != null) {
+      perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), perfAt, amount);
+      if (first) perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), perfAt, amount);
+    } else {
+      perf.recordNow(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), amount);
+      if (first) perf.recordNow(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), amount);
+    }
     // AC-04-56：以前的首次入金被冲正过，这笔成为新的 FTD（业绩照记首次入金），但不再给销售、上级 IB 发首次入金通知
     notifyDeposit(customer, fund, amount, first && !ftdReversedBefore);
     finishCallback(callbackId, "ACCEPTED", fund.id(), message);
@@ -349,7 +396,6 @@ public class TopUpCallbackService {
     app.crm.customer.api.Customers.Customer customer = customers.get(fund.customerId());
     BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
     String reason = data.path("reason").asString("");
-    Instant at = clock.instant();
     boolean[] applied = {false};
     tx.executeWithoutResult(s -> {
       customers.lockForUpdate(fund.customerId());
@@ -369,9 +415,10 @@ public class TopUpCallbackService {
       // R-04-13 / 开工说明第三节：冲正挂起必须在回调同一个事务里做完；这里失败就整个回调回滚，
       // 不能放到提交后再挂，否则挂起失败会漏掉出金、冲正的钱还没扣回就付出去了。
       suspends.addReversalForCustomer(fund.customerId());
-      perf.record(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), at, amount.negate());
+      // crm-a-batch#2#4：冲正那一刻按 MT5 时钟（PerfEvents 取），和销售分配段同一把时钟
+      perf.recordNow(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), amount.negate());
       if (wasFtd) {
-        perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), at, amount.negate());
+        perf.recordNow(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), amount.negate());
       }
       customers.addNotice(fund.customerId(), "E-41", "入金已冲正", "Deposit reversed",
           "你 " + fund.createdAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + "（UTC）到账的 "

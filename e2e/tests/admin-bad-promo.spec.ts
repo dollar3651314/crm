@@ -1,4 +1,4 @@
-import { dropdownOption, expect, shownSelectDropdown, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -69,8 +69,7 @@ test('新 13 注册时填了无效推广码：客户照常注册、不提示；�
   await sel.click();
   await sel.fill('泰国');
   await dropdownOption(await shownSelectDropdown(portal), '泰国').first().click();
-  await portal.getByLabel('邮箱').fill(eUi);
-  await portal.getByRole('button', { name: '发送验证码' }).click();
+  await sendRegisterCode(portal, eUi);
   await portal.getByLabel('验证码').fill(await codeFor(eUi));
   await portal.getByLabel('密码', { exact: true }).fill(PASSWORD);
   await portal.getByLabel('推广码（选填）').fill(spaced);
