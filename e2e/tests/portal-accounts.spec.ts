@@ -1,4 +1,4 @@
-import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, type Page, sendRegisterCode, shownDialog, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -115,12 +115,13 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   await page.goto(`/r/${promo}`);
   await expect(page).toHaveURL(/\/register$/);
   await expect(page.getByLabel('推广码（选填）')).toHaveValue(promo);
+  // crm-e2e-sendcode#1：推荐人条先稳定（打码名出来了）再填表，免得填的时候它在重新渲染
+  await expect(page.getByTestId('referrer-bar')).toContainText('推荐人：C**');
   const country = page.getByRole('combobox', { name: '居住国家' });
   await country.click();
   await country.fill('泰国');
   await dropdownOption(await shownSelectDropdown(page), '泰国').first().click();
-  await page.getByLabel('邮箱').fill(email);
-  await page.getByRole('button', { name: '发送验证码' }).click();
+  await sendRegisterCode(page, email);
   await page.getByLabel('验证码').fill(await codeFor(email));
   await page.getByLabel('密码', { exact: true }).fill(PASSWORD);
   await page.getByRole('button', { name: /^注\s?册$/ }).click();
