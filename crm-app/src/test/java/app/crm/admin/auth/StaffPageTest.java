@@ -598,6 +598,8 @@ class StaffPageTest extends AdminTestSupport {
     jdbc.update(clean);
     jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT'");
     jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'MON_DISK:/opt/b67-disk%'");
+    // 邮件名额行带 GATE: 前缀：不删的话同一 UTC 小时在同一个库里第二次跑，名额挡住了信（问题索引 #113；crm-gate-clean#1 机器检查 MonitorCountCleanupTest）
+    jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'GATE:MON_DISK:/opt/b67-disk%'");
     try {
       ops("/internal/ops/disk", Map.of("path", "/opt/b67-disk", "usedPercent", 70)).andExpect(status().isOk()).andExpect(jsonPath("$.over").value(true));
       assertThat(jdbc.queryForList("SELECT status FROM mt_alert WHERE open_key = 'MON:MON_DISK:/opt/b67-disk'", String.class)).containsExactly("OPEN");
@@ -614,6 +616,7 @@ class StaffPageTest extends AdminTestSupport {
       jdbc.update(clean);
       jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT'");
       jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'MON_DISK:/opt/b67-disk%'");
+      jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'GATE:MON_DISK:/opt/b67-disk%'");
     }
   }
 

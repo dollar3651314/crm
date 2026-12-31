@@ -88,3 +88,19 @@ export async function shownSelectDropdown(page: Page) {
 export function dropdownOption(dropdown: Locator, hasText: string | RegExp) {
   return dropdown.locator('.ant-select-item-option', { hasText });
 }
+
+/**
+ * 门户注册页：国家选好之后填邮箱、点"发送验证码"，确认码真的发出去了再往下走（crm-e2e-sendcode#1）。
+ * 起因：#295 合并时 portal-accounts 的 AC-03-03 偶发红在 codeFor（假邮箱里等不到这封码），看不出是哪一步没生效；
+ * 推断是点"发送验证码"时邮箱没填进去或点击没生效（选完国家、推荐人条还在渲染），没证实。所以：等邮箱框可用 → fill → 断言框里就是这个邮箱
+ * → 点发送 → 断言"验证码正在发往 <邮箱>"出现，之后才能去假邮箱取码（scripts/check-e2e-sendcode.mjs 管：点了发送验证码之后取码之前要有这一步）。
+ * 带推广链接进来的，调用方在选国家之前先等推荐人条稳定（含打码名）。
+ */
+export async function sendRegisterCode(page: Page, email: string) {
+  const box = page.getByLabel('邮箱');
+  await expect(box).toBeEnabled();
+  await box.fill(email);
+  await expect(box).toHaveValue(email);
+  await page.getByRole('button', { name: '发送验证码' }).click();
+  await expect(page.getByTestId('code-sent')).toContainText(`验证码正在发往 ${email}`);
+}
