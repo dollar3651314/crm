@@ -187,7 +187,14 @@ test('crm-proto-gap-2 H3 / H2 / H1 / 新 14 门户主流程：佣金统计 = 明
   // ③ 资金记录：按交易哈希的一段搜到那一笔，统计卡按搜到的；行里写交易哈希
   await page.goto('/records');
   await expect(page.getByTestId('rec-count')).toHaveText('2');
-  await page.getByTestId('rec-q').fill(hash.slice(5, 17).toUpperCase());
+  // 搜的是交易哈希中间一段、换成大写（核搜索不分大小写）。这段会原样出现在 web 的访问日志（?q=…）里，
+  // 不能和 e2e 补件证件号（F2 / F3 + 10 位大写十六进制，ci.yml"整套日志里没有密钥和证件号"分大小写扫）长得一样：
+  // 原来取 slice(5, 17) 以随机 tag 开头，约 1/128 的概率是 F2… / F3…，staging bd3ff567 那一轮就撞上了（crm-staging-red#1）。
+  // 现在从固定的 ab12cd34ef 开头，再带 2 位随机，开头永远是 A
+  const term = hash.slice(11, 23).toUpperCase();
+  expect(term).toMatch(/^AB12CD34EF[0-9A-F]{2}$/);
+  expect(term).not.toMatch(/(?<![-\w])F[23][0-9A-F]{10}\b/);
+  await page.getByTestId('rec-q').fill(term);
   await page.getByTestId('rec-q').press('Enter');
   await expect(page.getByTestId('rec-count')).toHaveText('1');
   const recRows = page.getByTestId('rec-table').locator('tbody tr.ant-table-row');

@@ -3,6 +3,7 @@ package app.crm.funds.contract;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import app.crm.approval.api.ApprovalCenter;
+import app.crm.common.dispatch.AfterCommitDispatcher;
 import app.crm.approval.api.Reviewer;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.WalletOps;
@@ -10,6 +11,7 @@ import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutOps;
 import app.crm.payment.deposit.TopUpCallbackService;
 import app.crm.payment.fake.FakeTopUp;
+import app.crm.testsupport.DispatchIdle;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -80,6 +82,8 @@ abstract class WithdrawalPayoutContractSupport {
 
   @Autowired
   WithdrawalPayoutOps ops;
+  @Autowired
+  AfterCommitDispatcher dispatcher;
   @Autowired
   WalletOps wallet;
   @Autowired
@@ -178,15 +182,19 @@ abstract class WithdrawalPayoutContractSupport {
   }
 
   <T> T tx(Supplier<T> body) {
-    return new TransactionTemplate(txm).execute(s -> body.get());
+    T r = new TransactionTemplate(txm).execute(s -> body.get());
+    DispatchIdle.await(dispatcher); // crm-async-dispatch#1：提交后交给发送线程的（审批通过发 TopUP）等它做完
+    return r;
   }
 
   /** #177 方向 B：生产里调钱包写入口的事务第一步都先锁客户行（还欠款会写站内信，写入口断言本事务已锁客户行）；夹具照这样先锁再调 */
   <T> T txLocked(long customerId, Supplier<T> body) {
-    return new TransactionTemplate(txm).execute(s -> {
+    T r = new TransactionTemplate(txm).execute(s -> {
       customers.lockForUpdate(customerId);
       return body.get();
     });
+    DispatchIdle.await(dispatcher); // crm-async-dispatch#1
+    return r;
   }
 
   /** 新客户，两个钱包；主钱包先入 main */
@@ -226,6 +234,7 @@ abstract class WithdrawalPayoutContractSupport {
         public void afterCommit() {
           ExecutorService other = Executors.newSingleThreadExecutor();
           try {
+            DispatchIdle.await(dispatcher); // crm-async-dispatch#1：发 TopUP 交给了发送线程，这里等它做完再看（审批请求的提交后阶段还没结束）
             seen.set(other.submit(() -> jdbc.queryForList("SELECT payout_no FROM fund_tx WHERE id=?", String.class, id)).get(20, TimeUnit.SECONDS));
           } catch (Exception e) {
             seen.set(e);

@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
+import app.crm.testsupport.DispatchIdle;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
 import org.springframework.core.env.Environment;
@@ -148,7 +149,7 @@ abstract class WithdrawalSuspendContractSupport extends WithdrawalPayoutContract
 
   /** 同 {@code tx}，但事务体里可以抛受检异常（闸门要等锁、收线程结果） */
   <T> T txc(Callable<T> body) {
-    return new TransactionTemplate(txm).execute(s -> {
+    T r = new TransactionTemplate(txm).execute(s -> {
       try {
         return body.call();
       } catch (RuntimeException | Error e) {
@@ -157,6 +158,8 @@ abstract class WithdrawalSuspendContractSupport extends WithdrawalPayoutContract
         throw new IllegalStateException(e);
       }
     });
+    DispatchIdle.await(dispatcher); // crm-async-dispatch#1
+    return r;
   }
 
   /** 客户撤回；被拒只认 409 STATE_CHANGED"状态已变化"，返回 "WITHDRAWN" / "STATE_CHANGED"，别的异常照抛（用例失败） */
