@@ -326,7 +326,7 @@ public class RestoreCheckService {
           jdbc.update("UPDATE fund_tx SET restore_check='PENDING_CHECK' WHERE id=? AND type='WITHDRAW' AND status='WAIT_PAYMENT'", id);
         }
       }
-      if (PAID.equals(v)) perf.record(PerfEvents.WITHDRAW, locked.txNo(), locked.customerId(), clock.instant(), locked.amount().negate());
+      if (PAID.equals(v)) perf.recordNow(PerfEvents.WITHDRAW, locked.txNo(), locked.customerId(), locked.amount().negate());
       insertCheck(id, KIND_PAYOUT, v, ref, PAID.equals(v) ? hash : null, memo, prev, checked, gate, round(s), ctx, now);
       Map<String, Object> before = new LinkedHashMap<>();
       before.put("status", "PENDING_FIN_CONFIRM");

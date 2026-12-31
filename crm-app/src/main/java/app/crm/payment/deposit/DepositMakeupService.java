@@ -128,7 +128,7 @@ public class DepositMakeupService {
         boolean ftdReversed = TopUpCallbackService.ftdReversedBefore(jdbc, customerId);
         // 规则 15（crm-rule15-legacy#1 PR②）：已入账就回滚出事务再读入金单号报错（事务里普通读会被当成锁钱包之前定了快照）
         if (prior != null) throw new AlreadyBooked(prior);
-        FundTx f = callback.book(customer.withParent(lockedParent), cmd, paid, it.at(), callbackId, null, ftdReversed);
+        FundTx f = callback.book(customer.withParent(lockedParent), cmd, paid, it.at(), it.at(), callbackId, null, ftdReversed);
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("status", ReconDiffs.DONE);
         after.put("method", ReconDiffs.METHOD_MAKEUP);
