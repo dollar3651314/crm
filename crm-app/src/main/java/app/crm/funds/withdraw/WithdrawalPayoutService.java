@@ -93,7 +93,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
    * savePayoutNo / markUnknown 这些 tx 各自开事务、写完就提交（#274 前是提交后回调里同一线程发，占两条连接）
    */
   private final AfterCommitDispatcher dispatcher;
-  /** 发送抢占超过这么久没清（发到一半进程挂了）算没人在发，扫描可以再抢（V74 dispatch_at_utc） */
+  /** 发送抢占超过这么久没清（发到一半进程挂了）算没人在发，扫描可以再抢（V73 dispatch_at_utc） */
   static final Duration DISPATCH_STALE = Duration.ofMinutes(2);
   private final PerfEvents perf;
   private final ReconDiffs reconDiffs;
@@ -860,7 +860,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
    * 包内可见只为测试直接调（别人抢占着时不发）；生产只从本类调。
    */
   boolean sendPayout(long id) {
-    // crm-async-dispatch#1：先抢占（条件更新，V74）。发送线程、补发扫描、重发任务谁先抢到谁发，其余直接返回；发完不管结果都清回 NULL，
+    // crm-async-dispatch#1：先抢占（条件更新，V73）。发送线程、补发扫描、重发任务谁先抢到谁发，其余直接返回；发完不管结果都清回 NULL，
     // 发到一半进程挂了的 2 分钟后可以再抢。状态、付款编号的认领还在 resendRound / approved 的加锁事务里，这里只防"同一单两边同时发 HTTP"
     LocalDateTime claim = ClockConfig.utc(clock).truncatedTo(ChronoUnit.MILLIS);
     Integer got = tx.execute(s -> jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=? AND type='WITHDRAW' AND status='PAYING'"
