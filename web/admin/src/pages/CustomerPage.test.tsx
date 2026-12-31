@@ -873,6 +873,7 @@ test('B6-11c 客户档案：财务（KH-17 + ZJ-01）详情里有"在资金管�
   await user.click(await within(card).findByRole('button', { name: 'T2612070027' }, LONG));
   const det = await within(card).findByTestId('xf-detail', {}, LONG);
   expect(await within(det).findByTestId('xf-go', {}, LONG)).toHaveTextContent('在资金管理打开这张单');
+  expect(within(det).getByTestId('xf-go').getAttribute('href')).toBe('/funds?tab=transfer&no=T2612070027');
   expect(det).toHaveTextContent('88119871');
   unmount();
   const f = loggedIn({ '/api/admin/customers/7': () => json(DETAIL) }, OP);
@@ -970,3 +971,58 @@ test('crm-regression-fix-b 🟡16：客户没填姓名时列表不把客户号�
   const cell = link.closest('td, .dl-card') as HTMLElement;
   expect(cell.textContent?.split('KH-20261209-0001').length).toBe(2);
 });
+
+test('crm-a-batch#2（遗留资金 B6-11c ①②③⑤⑥⑦）：网址带 ?xfer=单号直接打开详情（人工处理人和原因、已归还欠款金额）；状态筛选、关键字、每页条数都发给后端；时间悬停看本地时间；没有 KH-17 的在概况里写"你的角色看不到"', async () => {
+  const CS = { ...ME, name: '客服C', perms: ['KH-01', 'KH-15', 'KH-17', 'ZJ-01'], dataScope: 'ALL' };
+  const parent = { id: 31, txNo: 'X2612040003', type: 'TRANSFER_PARENT', status: 'PARTIAL_DEBT_REPAID', login: 5100288, toLogin: 5100231, leg: null, amount: 150, mt5Deal: null,
+    reason: null, at: '2026-12-21 10:00:00', atUtc: '2026-12-21T08:00:00Z', debtRepaid: 40 };
+  const page = (items: unknown[]) => () => json({ items, total: items.length, next: null, stats: { count: items.length, amount: 150, running: 0, failed: 1, from: '2026-11-22', to: '2026-12-21' } });
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/transfers?size=20&span=30d': page([parent]),
+    '/api/admin/customers/7/transfers?size=20&status=PARTIAL_DEBT_REPAID&span=30d': page([parent]),
+    '/api/admin/customers/7/transfers?size=20&status=PARTIAL_DEBT_REPAID&q=T2612040012&span=30d': page([parent]),
+    '/api/admin/customers/7/transfers?size=50&status=PARTIAL_DEBT_REPAID&q=T2612040012&span=30d': page([parent]),
+    '/api/admin/customers/7/transfers/no/X2612040003': () => json({ ...parent, manual: null, children: [
+      { id: 32, txNo: 'T2612040011', type: 'TRANSFER_CHILD', status: 'DONE', login: 5100288, toLogin: null, leg: 1, amount: 150, mt5Deal: '88116502', reason: null, at: '2026-12-21 10:00:00', manual: null },
+      { id: 33, txNo: 'T2612040012', type: 'TRANSFER_CHILD', status: 'FAILED', login: null, toLogin: 5100231, leg: 2, amount: 150, mt5Deal: null, reason: null, at: '2026-12-21 10:00:00',
+        manual: { at: '2026-12-21 10:30:00', actorName: '财务丙', reason: 'MT5 查无此单', action: 'FAILED' } },
+    ] }),
+  }, CS);
+  const { unmount } = renderAt('/customers/7?xfer=X2612040003');
+  const card = await screen.findByTestId('cust-transfers', {}, LONG);
+  const det = await within(card).findByTestId('xf-detail', {}, LONG);
+  expect(det).toHaveTextContent('先还了欠款 40，没转入 5100231');
+  expect(det).toHaveTextContent('财务丙 于 2026-12-21 10:30:00 标失败：MT5 查无此单');
+  expect(within(det).getByTestId('xf-manual')).toHaveTextContent('—');
+  expect(within(det).getByTestId('xf-go').getAttribute('href')).toBe('/funds?tab=transfer&no=X2612040003');
+  expect(within(card).getAllByTestId('xf-at')[0].getAttribute('title')).toMatch(/^你的本地时间：/);
+  expect(screen.queryByTestId('cust-cannot-see')).toBeNull();
+
+  const user = setupUser();
+  await user.click(within(card).getByRole('combobox', { name: '状态' }));
+  await pickOption('部分完成·已归还欠款');
+  await waitFor(() => expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/customers/7/transfers?size=20&status=PARTIAL_DEBT_REPAID&span=30d')).toBe(true), LONG);
+  await user.type(within(card).getByRole('searchbox', { name: '单号、子单号、MT5 登录号' }), 'T2612040012{Enter}');
+  await waitFor(() => expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/customers/7/transfers?size=20&status=PARTIAL_DEBT_REPAID&q=T2612040012&span=30d')).toBe(true), LONG);
+  await user.click(within(card).getByRole('combobox', { name: '每页条数' }));
+  await pickOption('每页 50 条');
+  await waitFor(() => expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/customers/7/transfers?size=50&status=PARTIAL_DEBT_REPAID&q=T2612040012&span=30d')).toBe(true), LONG);
+  await user.click(within(det).getByRole('button', { name: '收起' }));
+  await waitFor(() => expect(within(card).queryByTestId('xf-detail')).toBeNull(), LONG);
+  unmount();
+
+  loggedIn({ '/api/admin/customers/7': () => json(DETAIL) }, OP);
+  renderAt('/customers/7');
+  expect(await screen.findByTestId('cust-cannot-see', {}, LONG)).toHaveTextContent('你的角色看不到：划转 / 互转');
+});
+
+/** 点开着的那个下拉里的选项 */
+async function pickOption(title: string) {
+  let el: HTMLElement | null = null;
+  await waitFor(() => {
+    el = document.querySelector(`.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option[title="${title}"]`);
+    expect(el).not.toBeNull();
+  }, LONG);
+  await setupUser().click(el as unknown as HTMLElement);
+}

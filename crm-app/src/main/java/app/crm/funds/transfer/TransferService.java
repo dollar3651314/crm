@@ -713,11 +713,30 @@ public class TransferService {
 
   /** B6-9 LB-2：按建单时间 {@code f.created_at} 筛（span / from / to 都空不筛，见 {@link app.crm.common.web.DayRange#ofOptional}） */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String span, String from, String to) {
-    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    return list(ctx, size, after, span, from, to, null);
+  }
+
+  /**
+   * 同上，再加按单号找（R-06-27"在资金管理打开这张单"跳过来按单号搜好；遗留资金 B6-11c ③）：no = 整个单号（不分大小写，可带 {@code CRM#}），
+   * 列出这张单；是互转父单的连同两张子单，是子单的连同父单。按单号找时不按时间段筛（单子可能早于近 30 天）
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String span, String from, String to, String no) {
+    String k = no == null ? "" : no.strip();
+    if (k.regionMatches(true, 0, "CRM#", 0, 4)) k = k.substring(4).strip();
+    if (k.length() > 64) throw new BizException(400, "Q_TOO_LONG", "单号最长 64 个字符");
+    k = k.toUpperCase(java.util.Locale.ROOT);
+    app.crm.common.web.DayRange range = k.isEmpty() ? app.crm.common.web.DayRange.ofOptional(span, from, to, clock) : null;
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> base = new ArrayList<>(scope.args());
     String where = " WHERE f.type IN " + TYPE_IN + " AND " + scope.sql();
+    if (!k.isEmpty()) {
+      // 先按唯一单号找到这张单，取互转的父单号（子单取父、父单取自己），再列"父单本身 + 它的子单"（走主键和 idx_fund_tx_parent）
+      List<Long> root = jdbc.queryForList("SELECT COALESCE(x.parent_tx_id, x.id) FROM fund_tx x WHERE x.tx_no = ?", Long.class, k);
+      where += " AND (f.id = ? OR f.parent_tx_id = ?)";
+      long r = root.isEmpty() ? 0L : root.get(0);
+      base.addAll(List.of(r, r));
+    }
     if (range != null) {
       where += range.sql("f.created_at");
       base.addAll(range.args());

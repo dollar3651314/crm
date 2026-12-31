@@ -26,11 +26,12 @@ public interface SalesRules {
   void newSegment(long customerId, Long salesId, String source);
 
   /**
-   * 条件换段（AC-12-56、AC-12-60）：只有客户现在的销售还是 {@code expected}（都为空也算相等）才换，起点 = 调用方给的 {@code at}
-   * （批量改销售整批取一次时间，所有新段同一个生效时刻）。先按条件改 customer.sales_id（条件更新），改到了才关旧段、开新段；
+   * 条件换段（AC-12-56、AC-12-60）：只有客户现在的销售还是 {@code expected}（都为空也算相等）才换，起点 = 调用方给的生效时刻 {@code at.mt5Utc()}
+   * （调用方在事务里用 {@code EffectiveTime.forReview()} 取，技术方案 10.3 表"销售分配"、10.5；批量改销售整批取一次，所有新段同一个生效时刻；
+   * crm-a-batch#2 起，以前是 crm 时钟）。{@code customer.updated_at}、段的 {@code created_at} 记 crm 时钟 {@code at.crmAtUtc()}。先按条件改 customer.sales_id（条件更新），改到了才关旧段、开新段；
    * 没改到（别人先改了）返回 false、一行不写。调用方先锁好客户行。
    */
-  boolean newSegmentIf(long customerId, Long expected, Long salesId, String source, java.time.LocalDateTime at);
+  boolean newSegmentIf(long customerId, Long expected, Long salesId, String source, app.crm.common.time.EffectiveTime.Stamp at);
 
   /** 客户经理（门户"我的"显示，G6）：在职销售的姓名、邮箱 */
   record Manager(String name, String email) {}

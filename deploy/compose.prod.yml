@@ -116,8 +116,8 @@ services:
       CRM_KYC_DIR: /var/lib/crm/kyc
       CRM_PORTAL_COOKIE_SECURE: ${CRM_PORTAL_COOKIE_SECURE:-true}
       CRM_PORTAL_URL: ${CRM_PORTAL_URL:-}
-      # 生产必须按合规清单填（ProductionGuard 拦；S-Q2 定之前 crm setup 会提示）
-      CRM_EXCLUDED_COUNTRIES: ${CRM_EXCLUDED_COUNTRIES:?用 crm setup 填 CRM_EXCLUDED_COUNTRIES}
+      # 生产必须填（留空 = 忘了填，这里和 ProductionGuard 都拦）；所有国家都接受就明确写 NONE（Amos 2026-12-31 定，crm-a-batch#1#2）
+      CRM_EXCLUDED_COUNTRIES: ${CRM_EXCLUDED_COUNTRIES:?用 crm setup 填 CRM_EXCLUDED_COUNTRIES（所有国家都接受就写 NONE）}
       CRM_TRUSTED_PROXIES: ${CRM_WEB_IP:-172.31.250.10}
       CRM_UNRELIABLE_CLIENT_IPS: ${CRM_NET_GATEWAY:-172.31.250.1}
       # 后台地址（https://，邀请链接用）：crm setup 按域名写；对公网开时 crm update 没填也会按域名补

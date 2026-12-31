@@ -148,7 +148,8 @@ class ReconDiffRepo implements ReconDiffs {
 
   @Override
   public void reopenAdjustment(long fundTxId) {
-    jdbc.update("UPDATE recon_diff SET status=?, adjustment_fund_tx_id=NULL, claimed_by=NULL, claimed_at_utc=NULL, wait_since_utc=NULL,"
+    // 按调账单号找行，钉 idx_recon_diff_adjustment（crm-a-batch#3#3：UPDATE 也查索引，status 上另有两个索引，优化器可能换）
+    jdbc.update("UPDATE recon_diff FORCE INDEX (idx_recon_diff_adjustment) SET status=?, adjustment_fund_tx_id=NULL, claimed_by=NULL, claimed_at_utc=NULL, wait_since_utc=NULL,"
         + " reminded_day=NULL WHERE adjustment_fund_tx_id=? AND status=?",
         OPEN, fundTxId, WAITING_ADJUSTMENT);
   }

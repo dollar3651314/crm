@@ -221,7 +221,7 @@ public final class TestRows {
         .migrate();
   }
 
-  static Connection connectMigrate() throws SQLException {
+  public static Connection connectMigrate() throws SQLException {
     String url = env("CRM_DB_URL", "jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC");
     return DriverManager.getConnection(url, env("CRM_DB_MIGRATE_USER", "crm_migrate"), env("CRM_DB_MIGRATE_PASSWORD", ""));
   }
