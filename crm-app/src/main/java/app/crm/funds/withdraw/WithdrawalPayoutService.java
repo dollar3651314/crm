@@ -804,7 +804,11 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       return false;
     }
     // B115：TopUP 回不认识的状态，不能继续当作付款中；转付款状态不明等人工处理。
-    markUnknown(row, attempts(row), "TopUP 未知状态：" + s);
+    // 本事务已按"客户行 → 钱包 → 出金单"锁住这张单（之后还锁了挂起原因），不再重锁出金单（LockOrder 规则 1）。
+    // 原状态按锁后读到的真实状态传（#290 审查 🟡1）：状态不明的上面已经转回付款中，传付款中；别的照实传——待付款的单
+    // （回调入口没按状态挡，或查完到加锁之间被改成待付款）也转状态不明，不留在待付款等重发；付款中 / 待付款 / 状态不明以外的不动
+    String from = PAYOUT_UNKNOWN.equals(row.status()) ? PAYING : row.status();
+    markPayoutUnknownLocked(row, from, attempts(row), "UNKNOWN", 0, "TopUP 未知状态：" + s);
     return true;
   }
 
@@ -1059,28 +1063,31 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /**
    * 转付款状态不明（含查回对不上）。crm-async-dispatch#4（#284 审查 🟡1）：这里不经过 {@code transitionLocked}，以前没写状态变更审计；
-   * 现在按原状态逐个条件更新（付款中 / 待付款 / 已经是状态不明），改到了就知道原状态，真变了状态的写一条"资金单状态变更"（系统经办，同 transitionLocked 的格式）。
-   * 本来就是状态不明的只改付款状态 / 次数，状态没变不写。
+   * 真变了状态的写一条"资金单状态变更"（系统经办，同 transitionLocked 的格式）；本来就是状态不明的只改付款状态 / 次数，状态没变不写。
+   * crm-a-batch#2（#286 审查 🟡2）：先锁住这张出金单读原状态，再按读到的原状态条件更新一次——不靠"三次条件更新之间没人插进来"
+   * （那要可重复读；读已提交下三次都可能改不到）。只有付款中 / 待付款 / 已是状态不明的转，别的状态（已退回、已完成……）不动。
    */
   private void markPayoutUnknown(WithdrawalRepo.Row row, int attempt, String payoutState, int mismatch, String reason, String failLog) {
     try {
       tx.executeWithoutResult(s -> {
-        LocalDateTime now = ClockConfig.utc(clock);
-        String why = trim(reason, 500);
-        for (String from : List.of(PAYING, WAIT_PAYMENT, PAYOUT_UNKNOWN)) {
-          int n = jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, unknown_at_utc=COALESCE(unknown_at_utc, ?),"
-              + " status='PAYOUT_UNKNOWN', payout_state=?, payout_mismatch=?, reason=?, updated_at=?"
-              + " WHERE id=? AND type='WITHDRAW' AND status=?",
-              attempt, now, now, payoutState, mismatch, why, now, row.id(), from);
-          if (n > 0) {
-            if (!PAYOUT_UNKNOWN.equals(from)) auditStatus(row, from, PAYOUT_UNKNOWN, why);
-            return;
-          }
-        }
+        WithdrawalRepo.Row cur = repo.lockForUpdate(row.id());
+        if (cur != null) markPayoutUnknownLocked(row, cur.status(), attempt, payoutState, mismatch, reason);
       });
     } catch (RuntimeException e) {
       log.error("出金 {} " + failLog, row.id(), e);
     }
+  }
+
+  /** 调用方已在本事务锁住这张出金单、知道它此刻的状态 {@code from}：按它条件更新一次，真变了状态的写审计 */
+  private void markPayoutUnknownLocked(WithdrawalRepo.Row row, String from, int attempt, String payoutState, int mismatch, String reason) {
+    if (!PAYING.equals(from) && !WAIT_PAYMENT.equals(from) && !PAYOUT_UNKNOWN.equals(from)) return;
+    LocalDateTime now = ClockConfig.utc(clock);
+    String why = trim(reason, 500);
+    int n = jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, unknown_at_utc=COALESCE(unknown_at_utc, ?),"
+        + " status='PAYOUT_UNKNOWN', payout_state=?, payout_mismatch=?, reason=?, updated_at=?"
+        + " WHERE id=? AND type='WITHDRAW' AND status=?",
+        attempt, now, now, payoutState, mismatch, why, now, row.id(), from);
+    if (n > 0 && !PAYOUT_UNKNOWN.equals(from)) auditStatus(row, from, PAYOUT_UNKNOWN, why);
   }
 
   /** crm-async-dispatch#4（#284 审查 🟡1）：不经过 transitionLocked 的出金状态变化，补一条和它同格式的"资金单状态变更"审计（系统经办；和改状态同一事务） */
@@ -1267,11 +1274,35 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   private static void validateAddress(String chain, String address) {
     boolean ok = switch (chain) {
-      case "TRC20" -> address.matches("T[1-9A-HJ-NP-Za-km-z]{33}");
+      case "TRC20" -> address.matches("T[1-9A-HJ-NP-Za-km-z]{33}") && tronChecksumOk(address);
       case "ERC20", "BSC" -> address.matches("0x[0-9a-fA-F]{40}");
       default -> false;
     };
     if (!ok) throw new BizException(400, "ADDRESS_INVALID", "收款地址格式不对");
+  }
+
+  private static final String BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+  /**
+   * TRC20 地址的校验和（crm-a-batch#3，#144 审查 🟡6）：base58 解出 25 字节 = 0x41 + 20 字节 + 4 字节校验和（前 21 字节两次 SHA-256 的前 4 字节）。
+   * 以前只核字符集和长度，抄错一位也能提交，到付款时才被 TopUP 拒。调用前已核过 T 开头、34 位 base58（34 位 base58 最大不到 58^34 < 2^200，解出来不会超过 25 字节）
+   */
+  static boolean tronChecksumOk(String address) {
+    java.math.BigInteger n = java.math.BigInteger.ZERO;
+    java.math.BigInteger b58 = java.math.BigInteger.valueOf(58);
+    for (int i = 0; i < address.length(); i++) n = n.multiply(b58).add(java.math.BigInteger.valueOf(BASE58.indexOf(address.charAt(i))));
+    byte[] raw = n.toByteArray();
+    byte[] b = new byte[25];
+    int len = Math.min(raw.length, 25);
+    System.arraycopy(raw, raw.length - len, b, 25 - len, len);
+    if (b[0] != 0x41) return false;
+    try {
+      java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+      byte[] h = sha.digest(sha.digest(java.util.Arrays.copyOf(b, 21)));
+      return java.util.Arrays.equals(java.util.Arrays.copyOf(h, 4), java.util.Arrays.copyOfRange(b, 21, 25));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private View replay(WithdrawalRepo.Row row, String chain, String address, BigDecimal amount) {

@@ -25,6 +25,9 @@
 #                             允许名单（技术方案 13.4）：list 只读（root）；add-temp、remove-temp 只许控制台 root（应急：Amos 的 SSH 钥匙坏了），
 #                             临时那一行 1 小时后自动失效；加、删都记高危审计 + 高级提醒；没删的临时行 crm update 每小时提醒一次
 #   crm harden-check          加固检查（只读，不改任何系统配置，技术方案 13.5）：sshd 只许密钥、不许 root；防火墙只开 SSH、80、443；自动安全更新；loginuid 锁定；列出 root 和每个能登录的用户名下的 SSH 公钥指纹（Amos 核对只有自己的）
+#   crm connlimit apply | remove | status
+#                             80 / 443 按来源地址限并发连接（crm-a-batch#1，只在生产机装）：宿主机 iptables 的 DOCKER-USER 链，从公网网卡进来的同一个地址同时最多
+#                             CRM_CONN_PER_IP 个（默认 32），多的直接断开；install --production 装 crm-connlimit.service，crm update 每分钟核、不在就补并告警。root
 #   crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…
 #                             日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条；生产机没有 node，和 scripts/scan-log-leaks.mjs 同一套规则的 python3 版）：
 #                             读 crm 各容器的 docker logs，按 .env 里的内部密钥（两个数据库密码、2FA 钥匙、证件密钥、盲索引密钥、网关令牌；--env 可再加）和给的证件号样子搜；
@@ -285,7 +288,7 @@ GATEWAY_SERVICE_TOKEN=
 CRM_PORTAL_COOKIE_SECURE=false
 # 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：默认空（Amos 2026-12-11 裁决③），空 = 不拦任何国家。
 # 测试服填 K-8 名单（方案第 4 版 D15，见项目地图"部署"一节）：US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,MM
-# 生产必须按合规清单填（没填 crm-app 拒绝启动）
+# 生产必须填（没填 crm-app 拒绝启动）；所有国家都接受就明确写 NONE（crm-a-batch#1#2，Amos 2026-12-31 定）
 CRM_EXCLUDED_COUNTRIES=
 # 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
 CRM_PROFILE=staging
@@ -730,10 +733,16 @@ cmd_install() {
   if [ "$prod" = 1 ]; then write_env_prod; else write_env; fi
   write_timer
   write_nightly_timer
-  if [ "$prod" = 1 ]; then write_backup_timer; fi
+  if [ "$prod" = 1 ]; then write_backup_timer; write_connlimit_unit; fi
   if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
     if [ "$prod" = 1 ]; then install_backup_tools; fi
     run systemctl daemon-reload
+    if [ "$prod" = 1 ]; then
+      # 连接上限先于定时器装（CI 第 1 次：定时器先开，第一次 crm update 看到规则还没装就补装并发了一封"规则不在"的告警）。
+      # 装不上（认不出网卡等）不挡安装：crm update 每分钟会再试、装不上就告警；harden-check 也列出来
+      run systemctl enable crm-connlimit.service
+      if [ "$DRY" = 0 ] && ! systemctl restart crm-connlimit.service; then say "提醒：连接上限没装上（sudo $CRM_HOME/crm connlimit status 看原因）"; fi
+    fi
     run systemctl enable --now crm-deploy.timer crm-nightly.timer
     if [ "$prod" = 1 ]; then run systemctl enable --now crm-backup.timer; fi
   else
@@ -809,6 +818,10 @@ cmd_update() {
     *) say "不认识的参数 $1（定时器调 crm update 不带参数；回滚后恢复用 crm update --resume --operator <姓名>）"; exit 2 ;;
   esac
   guard_paths
+  # 生产机：80 / 443 的按来源地址连接上限还在不在（crm-a-batch#1 PR-1），不在就补上并告警。放在最前：恢复中、暂停、配置没填齐时 web 也可能开着
+  connlimit_ensure
+  # 告警直发（crm-a-batch#1 PR-2）：放在最前，恢复中、暂停、配置没填齐、别的项目占着机器时也看（这些时候 crm-app 多半没在跑）
+  direct_mail_check
   # 恢复数据进行中（crm restore 建的记号）：不拉起任何容器，免得导入到一半 crm-app 被拉起来（B7-1）
   if [ -e "$CRM_HOME/.restoring" ]; then say "跳过：正在恢复数据（$CRM_HOME/.restoring 在；恢复失败时看 crm restore 的输出）"; return 0; fi
   # 演练模式（B7-6 crm restore --verify-only）：不换回普通模式、不拉起 mt-gateway；退出演练 = 演练机整台销毁，或在测试机上重新执行一次普通的 crm restore
@@ -831,7 +844,8 @@ cmd_update() {
   fi
   # 部署锁（第 8 批 B8-1）：rollback、restore 正拿着就跳过这一分钟
   if ! deploy_lock; then say "跳过：部署锁被占（crm rollback / restore 正在执行）"; return 0; fi
-  local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
+  # compose 调用一律走 crm_dc（crm-a-batch#1 PR-2，遗留"部署 5 ③ / 4 ⑨"）：和 restore、rollback 同一份（同样清掉调用者环境里的 CRM_* / COMPOSE_*、
+  # 对公网开时叠 compose.public.yml、Cookie 一律 Secure），restore 起的容器下一次 update 不会因为配置不同再重建一遍
   # 对公网开 80 / 443（第 2a 步）：CRM_WEB_PUBLIC=1 才叠 compose.public.yml
   local public=0 domain
   if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ]; then
@@ -839,16 +853,12 @@ cmd_update() {
     domain="$(env_value CRM_DOMAIN)"
     if ! valid_domain "$domain"; then alert_mail config "拒绝：CRM_WEB_PUBLIC=1 但 CRM_DOMAIN（${domain:-空}）不是合法的域名"; return 2; fi
     if [ ! -f "$CRM_HOME/compose.public.yml" ]; then alert_mail config "拒绝：没有 $CRM_HOME/compose.public.yml，先重跑 crm install"; return 2; fi
-    dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" -f "$CRM_HOME/compose.public.yml" --env-file "$CRM_HOME/.env")
-    # 邀请链接：没单独填 CRM_ADMIN_URL 就用 https://<域名>/admin（调用者环境里的值优先于 .env，所以只在 .env 没填时设）
-    [ -n "$(env_value CRM_ADMIN_URL)" ] || export CRM_ADMIN_URL="https://$domain/admin"
-    # 对公网开了就只走 HTTPS：会话 Cookie 一律带 Secure，不看 .env 里填的是什么（PR #10 运维安全审查 🟡⑥；调用者环境里的值优先于 .env）
+    # 邀请链接没单独填 CRM_ADMIN_URL 就用 https://<域名>/admin、会话 Cookie 一律带 Secure（PR #10 运维安全审查 🟡⑥）：都在 crm_dc 里设
     if [ "$(env_value CRM_COOKIE_SECURE)" = false ]; then say "提醒：.env 里 CRM_COOKIE_SECURE=false，对公网开时不采用，按 true 运行"; fi
-    export CRM_COOKIE_SECURE=true
   fi
   # 按 compose 解析后的结果核对（不自己读 .env：export 写法、行首空格、调用者 shell 里的同名变量都会改变 compose 实际拿到的值）
   local verdict
-  verdict="$("${dc[@]}" config --format json 2>/dev/null | check_resolved "$public" "$mode")" || true
+  verdict="$(crm_dc config --format json 2>/dev/null | check_resolved "$public" "$mode")" || true
   case "$verdict" in
     OK*) ;;
     *) alert_mail config "拒绝：${verdict:-读不到 compose 解析后的配置（docker compose config 失败）}"; return 2 ;;
@@ -901,12 +911,12 @@ cmd_update() {
   # 上限 CRM_DB_WAIT_S（默认 300 秒）：mysql 自己的健康检查 5 秒 × 30 次 = 150 秒连续失败才判 unhealthy、redis 5 × 20 = 100 秒，
   # 300 秒是 mysql 那个判断的两倍，留给慢机器的首次初始化；再长说明库本身有问题，按实话告警，不往下起 crm-app
   local db_wait="${CRM_DB_WAIT_S:-300}" t0=$SECONDS
-  if ! "${dc[@]}" up -d --no-recreate --wait --wait-timeout "$db_wait" mysql redis; then
+  if ! crm_dc up -d --no-recreate --wait --wait-timeout "$db_wait" mysql redis; then
     wait_fail "数据库 / Redis（mysql、redis）的" "$((SECONDS - t0))" "$db_wait"
     alert_cause="db-$WAIT_FAIL_HOW" alert_mail health "$WAIT_FAIL_MSG；没往下换 crm-app（看 docker compose -p crm ps 和 logs mysql）"
     return 3
   fi
-  "${dc[@]}" pull "${svcs[@]}"
+  crm_dc pull "${svcs[@]}"
   # 换完等健康检查通过（PR #6 测试 🟡）：crm-app、mt-gateway、web（PR #28 复审起）在 compose 里有健康检查，--wait 等到 healthy 才返回，超时或不健康就告警
   # 第一次起（一个 crm-app 容器都没有过，R7）：新装库要跑全部迁移（V13 一次种 100 万个登录号），等 CRM_FIRST_WAIT_S（默认 900 秒）
   local wait_s="${CRM_HEALTH_WAIT_S:-240}"
@@ -915,7 +925,7 @@ cmd_update() {
     say "第一次启动：新装库要跑全部迁移，最多等 ${wait_s} 秒"
   fi
   t0=$SECONDS
-  if ! "${dc[@]}" up -d --no-deps --wait --wait-timeout "$wait_s" "${svcs[@]}"; then
+  if ! crm_dc up -d --no-deps --wait --wait-timeout "$wait_s" "${svcs[@]}"; then
     wait_fail "换镜像后（${svcs[*]}）" "$((SECONDS - t0))" "$wait_s"
     alert_cause="app-$WAIT_FAIL_HOW" alert_mail health "$WAIT_FAIL_MSG（看 docker compose -p crm ps 和 logs crm-app）"
     return 3
@@ -1442,12 +1452,15 @@ d = json.loads(body); print(d["link"]); print(d["expiresAt"])' <<< "$out")
 
 # ---- 测试环境演示（crm-demo-env#1，Amos 2026-12-25"没有 MT5 测试服，做一个模拟数据出来，让我将 crm 跑起来"）----
 # 进 mt5-sim 容器调它自己的控制接口（127.0.0.1:8095；只在 crm-net 里，服务器上不映射到宿主机）。$1 方法 $2 路径 [$3 JSON]，输出 HTTP 响应原文
+# 一次 sim_call 最多等几秒（crm-a-batch#1#3：#289 同步 staging 后 CI e2e-demo 在 demo-persist 重启 mt5-sim 之后卡了 21 分钟、没有任何输出，
+# 卡在同步调用里——sim-restore / sim-mails / topup-sim 都经这里，以前 docker exec 和 cat 回话都不设上限）。超时当"问不了模拟器"，调用方照常报错、可以重试
+SIM_CALL_TIMEOUT=30
 sim_call() {
   local cid
-  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=mt5-sim | sed -n 1p)"
+  cid="$(timeout 20 docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=mt5-sim | sed -n 1p)"
   [ -n "$cid" ] || { say "mt5-sim 没在跑（测试环境才有它；先等 crm update 把它起来）"; return 4; }
   # shellcheck disable=SC2016 # 这段在容器里展开
-  printf '%s' "${3:-}" | docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat)
+  printf '%s' "${3:-}" | timeout -k 5 "$SIM_CALL_TIMEOUT" docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat)
 exec 3<>/dev/tcp/127.0.0.1/8095 || exit 9
 printf "%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "$1" "$2" "${#body}" "$body" >&3
 cat <&3' _ "$1" "$2"
@@ -2155,7 +2168,7 @@ wait_fail_text() {
     printf '%s健康检查没通过：等到第 %s 秒就失败了（上限 %s 秒，没等满），有容器中途变 unhealthy 或退出' "$1" "$2" "$3"
   fi
 }
-alert_mail() { # $1 类别（health、config、busy、memory、web、operators-temp、backup），其余是说明
+alert_mail() { # $1 类别（health、config、busy、memory、web、operators-temp、backup、connlimit），其余是说明
   local kind=$1; shift
   alert "$*"
   [ "$(deploy_mode)" = production ] || return 0
@@ -2163,10 +2176,98 @@ alert_mail() { # $1 类别（health、config、busy、memory、web、operators-t
   # 旧版 crm-app 不认这个字段就忽略（不会 400 卡住队列），标题照旧
   ops_queue_add /internal/ops/deploy-alerts "$(python3 -c 'import json, sys; a = {"kind": sys.argv[1], "detail": sys.argv[2], "atUtc": sys.argv[3]}; a.update({"cause": sys.argv[4]} if sys.argv[4] else {}); print(json.dumps({"alerts": [a]}, ensure_ascii=False))' "$kind" "$*" "$(utc_now)" "${alert_cause:-}")"
 }
+# 告警直发（crm-a-batch#1 PR-2，遗留"部署 5 ②"）：上面的告警要等 crm-app 在跑才报得进去、由它发邮件；crm-app 一直起不来（换镜像后不健康、库起不来、
+# 内存不够不启动……）时告警只在屏幕和系统日志，没人收到。所以 crm update 每分钟开头看一眼 .ops-queue：生产配置下，有告警在队列里超过
+# DIRECT_MAIL_AFTER_S（10 分钟）还没报进去，就绕过 crm-app，用 .env 里同一套发信配置（Resend 的 SMTP、CRM_MAIL_FROM）直接发一封汇总给
+# SECURITY_ALERT_EMAILS。发成功后 1 小时内不再发（DIRECT_MAIL_EVERY_S），发失败 10 分钟后再试；队列不动，crm-app 起来后照常再报一遍（会收到重复的，宁多勿漏）。
+# 密码只经 curl 的标准输入（-K -，配置文件格式）传，不进命令行、不打印；测试环境不发（同 alert_mail）。
+DIRECT_MAIL_AFTER_S=600
+DIRECT_MAIL_EVERY_S=3600
+DIRECT_MAIL_RETRY_S=600
+# curl 配置文件里双引号值的转义：先反斜杠、再双引号
+curl_cfg_quote() { local v=${1//\\/\\\\}; printf '"%s"' "${v//\"/\\\"}"; }
+# 读队列，挑出超过 $2 秒还没报进去的告警，写成一封信（RFC 5322，UTF-8）到 $3；没有就不写、退出码 1。$1 队列，$4 发件人，$5 收件人（逗号分隔），$6 主机名
+direct_mail_build() {
+  python3 -c '
+import json, sys, datetime
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+q, after, out, frm, to, host = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+alerts, audits = [], 0
+with open(q, encoding="utf-8") as f:
+    for l in f:
+        try: o = json.loads(l)
+        except Exception: continue
+        if o.get("path") == "/internal/ops/server-audit": audits += 1; continue
+        if o.get("path") != "/internal/ops/deploy-alerts": continue
+        for a in o["body"].get("alerts") or []:
+            try: at = datetime.datetime.strptime(a["atUtc"], "%Y-%m-%dT%H:%M:%S")
+            except Exception: continue
+            alerts.append((at, a.get("kind", "?"), " ".join(str(a.get("detail", "")).split())))
+if not alerts or (now - min(a[0] for a in alerts)).total_seconds() < after: sys.exit(1)
+alerts.sort()
+m = EmailMessage()
+m["From"], m["To"], m["Date"], m["Message-ID"] = frm, to, formatdate(usegmt=True), make_msgid(domain=frm.rsplit("@", 1)[-1])
+m["Subject"] = "[CRM 服务器告警] crm-app 收不到告警，服务器直接发出 %d 条（%s）" % (len(alerts), host)
+lines = ["服务器 %s 上的 crm update 发现：下面的告警在队列里超过 %d 分钟还没报进 crm-app（crm-app 没在跑或不健康），所以绕过 crm-app 直接发这封。" % (host, after // 60), ""]
+lines += ["%s UTC  [%s]  %s" % (at.strftime("%Y-%m-%d %H:%M:%S"), k, d) for at, k, d in alerts]
+if audits: lines += ["", "另有 %d 条服务器命令审计也在排队（不在这封里，crm-app 起来后补记进后台审计）。" % audits]
+lines += ["", "怎么看：ssh 上去执行 sudo docker compose -p crm ps、sudo docker compose -p crm logs --tail 200 crm-app；队列文件 /opt/crm/.ops-queue。",
+          "crm-app 起来后这些告警会照常再报一遍（可能重复收到）。这封最多每小时一封。"]
+m.set_content("\n".join(lines) + "\n", charset="utf-8", cte="base64")
+with open(out, "wb") as f: f.write(bytes(m))
+' "$@"
+}
+direct_mail_check() {
+  [ "$(deploy_mode)" = production ] || return 0
+  local q="$CRM_HOME/.ops-queue" mark="$CRM_HOME/.direct-mail" now last=0 st="" wait_s host port user pass from to url msg r
+  [ -s "$q" ] || return 0
+  now="$(date -u +%s)"
+  if [ -f "$mark" ]; then read -r last st < "$mark" || true; fi
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  if [ "$st" = ok ]; then wait_s=$DIRECT_MAIL_EVERY_S; else wait_s=$DIRECT_MAIL_RETRY_S; fi
+  [ $((now - last)) -ge "$wait_s" ] || return 0
+  host="$(env_value CRM_SMTP_HOST)"; host="${host:-smtp.resend.com}"
+  port="$(env_value CRM_SMTP_PORT)"; port="${port:-465}"
+  user="$(env_value CRM_SMTP_USERNAME)"; user="${user:-resend}"
+  from="$(env_value CRM_MAIL_FROM)"; to="$(env_value SECURITY_ALERT_EMAILS)"
+  msg="$(umask 077; mktemp "$CRM_HOME/.direct-mail.XXXXXX")" || return 0
+  if ! direct_mail_build "$q" "$DIRECT_MAIL_AFTER_S" "$msg" "$from" "$to" "$(hostname 2>/dev/null || echo 服务器)" 2>/dev/null; then rm -f -- "$msg"; return 0; fi
+  # 到这里：有告警超过 10 分钟没报进去。配置不全就只记系统日志（每 10 分钟一次），不猜
+  r=""
+  if ! [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || ! [[ "$port" =~ ^[0-9]{1,5}$ ]]; then r="CRM_SMTP_HOST / CRM_SMTP_PORT 不对"
+  elif ! [[ "$from" =~ ^[^@[:space:]\<\>]+@[A-Za-z0-9.-]+$ ]]; then r="CRM_MAIL_FROM 没填或不是邮箱"
+  elif ! setup_valid emails "$to"; then r="SECURITY_ALERT_EMAILS 没填或是假地址"
+  elif [ -z "$(env_value CRM_SMTP_PASSWORD)" ]; then r="CRM_SMTP_PASSWORD 没填"
+  elif ! command -v curl >/dev/null 2>&1; then r="本机没有 curl"
+  fi
+  if [ -n "$r" ]; then
+    rm -f -- "$msg"; printf '%s fail\n' "$now" > "$mark"
+    alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app，想直接发邮件但发不了：$r"; return 0
+  fi
+  if [ "$port" = 465 ]; then url="smtps://$host:$port"; else url="smtp://$host:$port"; fi
+  local rcpt=() a
+  IFS=, read -r -a a <<< "$to"
+  for r in "${a[@]}"; do rcpt+=(--mail-rcpt "$r"); done
+  pass="$(env_value CRM_SMTP_PASSWORD)"
+  if printf 'user = %s\n' "$(curl_cfg_quote "$user:$pass")" | curl -sS --max-time 60 --ssl-reqd --url "$url" --mail-from "$from" "${rcpt[@]}" -T "$msg" -K - >/dev/null 2>&1; then
+    pass=""; rm -f -- "$msg"; printf '%s ok\n' "$now" > "$mark"
+    alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app：已绕过 crm-app 直接发邮件给 SECURITY_ALERT_EMAILS（1 小时内不再直发）"
+  else
+    pass=""; rm -f -- "$msg"; printf '%s fail\n' "$now" > "$mark"
+    alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app，直接发邮件也失败了（$url，10 分钟后再试）"
+  fi
+  return 0
+}
 # 服务器命令审计（operators add-temp / remove-temp、rollback、update --resume）：先进队列再马上报一次
 server_audit() { # $1 命令，$2 经办人，$3 说明
-  ops_queue_add /internal/ops/server-audit "$(python3 -c 'import json, sys; print(json.dumps({"command": sys.argv[1], "operator": sys.argv[2], "detail": sys.argv[3], "atUtc": sys.argv[4], "identity": json.loads(sys.argv[5])}, ensure_ascii=False))' "$1" "$2" "$3" "$(utc_now)" "$(identity_json)")"
+  server_audit_queue "$@"
   ops_flush
+}
+# 只进队列、不马上报（crm setup 用：setup 不碰容器，第一次 setup 时 crm-app 也还没起来；之后 crm update 末尾报进去）
+server_audit_queue() {
+  ops_queue_add /internal/ops/server-audit "$(python3 -c 'import json, sys; print(json.dumps({"command": sys.argv[1], "operator": sys.argv[2], "detail": sys.argv[3], "atUtc": sys.argv[4], "identity": json.loads(sys.argv[5])}, ensure_ascii=False))' "$1" "$2" "$3" "$(utc_now)" "$(identity_json)")"
 }
 # 按顺序报队列里的每一行；有一行没报进去（crm-app 没在跑、回的不是 200）就停，剩下的留着下次
 ops_flush() {
@@ -2407,7 +2508,7 @@ SETUP_ITEMS=(
   "CRM_MAIL_FROM|发信地址（Resend 里验证过的域名下，例如 noreply@<域名>）|email"
   "CRM_HEARTBEAT_URL|Healthchecks 检查的网址（https:// 开头；网址本身就是凭据）|https"
   "SECURITY_ALERT_EMAILS|安全类提醒收件人（一个或几个邮箱，逗号分隔）|emails"
-  "CRM_EXCLUDED_COUNTRIES|不接受注册的国家 / 地区（ISO 两位大写字母，逗号分隔，按 S-Q2 定的名单）|countries"
+  "CRM_EXCLUDED_COUNTRIES|不接受注册的国家 / 地区（ISO 两位大写字母，逗号分隔；所有国家都接受就写 NONE（Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤），不能留空）|countries"
   "CRM_DOMAIN|对外域名（小写，例如 crm.<品牌>.com；后台地址按它生成）|domain"
 )
 setup_names() { local it; for it in "${SETUP_ITEMS[@]}"; do printf '%s\n' "${it%%|*}"; done; }
@@ -2427,7 +2528,7 @@ setup_valid() {
     len16) [ "${#v}" -ge 16 ] && [ "${#v}" -le 512 ] && [[ "$v" =~ ^[^[:space:]]+$ ]] ;;
     email) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] && [[ "$v" != *example.test* ]] ;;
     emails) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}(,[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,})*$ ]] && [[ "$v" != *example.test* ]] ;;
-    countries) [[ "$v" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]] ;;
+    countries) [ "${v^^}" = NONE ] || [[ "$v" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]] ;;
     domain) valid_domain "$v" ;;
     agepub) [[ "$v" =~ $AGE_RECIPIENT_RE ]] ;;
     destdir) backup_dest_valid "$v" ;;
@@ -2488,7 +2589,7 @@ cmd_setup() {
   guard_paths
   [ -f "$CRM_HOME/.env" ] || { say "没有 $CRM_HOME/.env：先执行 crm install --production"; exit 2; }
   have_tty || { say "拒绝：没有终端。crm setup 只在服务器终端里由人输入（不接受管道、脚本）"; exit 2; }
-  local items=() it name hint fmt cur tries ok changed=0
+  local items=() it name hint fmt cur tries ok changed=0 names=()
   if [ "$(deploy_mode)" = production ]; then
     items=("${SETUP_ITEMS[@]}" "${BACKUP_ITEMS[@]}")
     say "crm setup（生产机）：逐项填外部密钥。输入时屏幕上不显示；已填的直接回车保留。值只写进 $CRM_HOME/.env（600），不打印、不写日志。"
@@ -2525,7 +2626,7 @@ cmd_setup() {
       if setup_valid "$fmt" "$REPLY_LINE"; then
         printf '%s' "$REPLY_LINE" | env_put "$name" || { say "  $name：没写进去（.env 写不了）"; exit 1; }
         say "  $name：已填"
-        changed=1; ok=1; break
+        changed=1; ok=1; names+=("$name"); break
       fi
       say "  $name：格式不对（要求：$hint），没写进去，请重输（第 $tries 次，共 3 次）"
     done
@@ -2538,6 +2639,12 @@ cmd_setup() {
   done
   chmod 600 "$CRM_HOME/.env"
   [ "$changed" = 1 ] && say "已写进 $CRM_HOME/.env（值不打印）"
+  # 记审计（crm-a-batch#1 PR-2，遗留"部署 5 ①"）：改了哪几项（只写变量名，值不记录）、谁改的（登录身份）。第一次 setup 时 crm-app 还没起来，
+  # 先进 .ops-queue，之后定时器的 crm update 把它报进去；一项都没改就不记
+  if [ "$changed" = 1 ]; then
+    identify
+    server_audit_queue setup "${id_login:-${id_sudo:-root}}" "改了 ${#names[@]} 项：$(IFS=、; printf '%s' "${names[*]}")（值不记录）"
+  fi
   if [ "$(deploy_mode)" = production ]; then
     if setup_check; then say "下一步：定时器每分钟的 crm update 会自己拉镜像、启动（第一次要跑全部迁移，最多 15 分钟）；看进度：sudo systemctl status crm-deploy.service"; fi
   fi
@@ -2615,8 +2722,154 @@ harden_report() {
   d="$(auto_upgrades_conf)"
   if grep -Eq 'APT::Periodic::Unattended-Upgrade[[:space:]]+"1"' <<< "$d"; then say "  ✓ 自动安装安全更新开着"; else say "  提醒：自动安全更新没开（/etc/apt/apt.conf.d/20auto-upgrades 里要有 APT::Periodic::Unattended-Upgrade \"1\"）"; n=$((n + 1)); fi
   if loginuid_locked; then say "  ✓ loginuid 已锁定"; else say "  提醒：loginuid 没锁定（crm install --production 默认开 --harden-loginuid；刚开的要重启一次才生效）"; n=$((n + 1)); fi
+  # 按来源地址的连接上限（crm-a-batch#1 PR-1）：只读，不改
+  if ! connlimit_live; then say "  （不是装在 /opt/crm 的机器：不查连接上限）"
+  elif connlimit_proxy; then say "  （前面有代理，CRM_REAL_IP_FROM 有值：按设计不装连接上限）"
+  elif v="$(connlimit_status 2>&1)"; then say "  ✓ ${v}"; else say "  提醒：${v}"; n=$((n + 1)); fi
   authorized_keys_report
   if [ "$n" = 0 ]; then say "加固检查：全部通过"; else say "加固检查：$n 条提醒（不挡安装和启动）"; fi
+}
+# ---- 按来源地址限并发连接（crm-a-batch#1 PR-1；PR #29 第 3 轮 🟡2、第 4 轮 🟡2 留下的，遗留"一个地址开 128 个半连接就能占满网站"）----
+# web 一共只有 2 × 64 = 128 个连接（16 MB 内存的代价），请求头没发完的连接 Nginx 的 limit_conn 管不到：一个地址就能把 128 个占满、别人连不上。
+# 这一层只能在 Nginx 前面挡：宿主机 iptables 的 DOCKER-USER 链，按来源地址数 80 / 443 上"已经建立、还没关"的连接，超过上限的新连接直接 RST。
+#   - Docker 映射出去的端口走 FORWARD → DOCKER-USER，不走 INPUT（ufw 默认规则管不到）；DOCKER-USER 里看到的是转换后的容器端口，所以按 --ctorigdstport 认原来的 80 / 443
+#   - 只管从公网网卡进来的（-i <网卡>）：不加的话容器自己往外连 80 / 443 也会被数进去
+#   - 规则带注释 crm-connlimit，只增删带这个注释的，别的项目、Docker 自己的规则不碰
+#   - 持久化：生产机装 crm-connlimit.service（docker.service 之后执行、docker 重启跟着重来），crm update 每分钟核一遍，不在就补上并告警
+# 上限 CRM_CONN_PER_IP（默认 32，Amos 定；办公室共用一个出口地址时可能要调大：HTTP/2 下一个浏览器开一个连接），网卡 CRM_PUBLIC_IF（默认按到 1.1.1.1 的路由自动认）。
+# 限度：只挡"一个地址"；5 个地址照样能占满 128 个（要更多得放宽 web 的内存上限，遗留"网站同时最多约 120 个连接"）。只管 IPv4（Docker 默认没开 IPv6 映射）。
+CONNLIMIT_TAG=crm-connlimit
+CONNLIMIT_PORTS=(80 443)
+ipt() { iptables -w 5 "$@"; }
+public_if() { ip -o route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
+# 真装好的生产机才动 iptables（装在 /opt/crm、定时器写在 /etc/systemd/system）；测试用临时目录时一律不碰本机的防火墙
+connlimit_live() { [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ] && [ "$CRM_HOME" = /opt/crm ]; }
+# 读配置：设 cl_if、cl_max；不合法 → 说明原因、返回 1（不猜）
+# 前面有代理（.env 的 CRM_REAL_IP_FROM 有值：CDN、负载均衡）：所有连接都来自代理的几个地址，按来源地址限会把全站压到每个代理地址 CRM_CONN_PER_IP 个，不装（#288 审查 🟢2）
+# .env 里一个值按 docker compose 读 .env 的规矩取（crm-a-batch#1#4，#288 复审 🟡1；拿 Docker Compose v5.7.1 实测对过，结果表在 deploy/crm.test.mjs）：
+# 去前导空白；引号开头的取到配对的引号为止；不带引号的去掉行内注释（空格 + # 起；去掉前导空白后以 # 开头的不算注释，compose 原样保留）和末尾空白
+env_value_compose() {
+  local v
+  v="$(env_value "$1")"
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "$v" in
+    \"*\"*) v="${v:1}"; v="${v%%\"*}" ;;
+    \'*\'*) v="${v:1}"; v="${v%%\'*}" ;;
+    *) v="${v%% #*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf '%s' "$v"
+}
+# 和 web/real-ip.sh 同一条判空规则（那边：list=$(… | tr ',' ' ')；去掉空格后为空就不认任何 X-Forwarded-For）；deploy/crm.test.mjs 拿同一组写法对着真跑 real-ip.sh 核对两边一致
+# 有没有代理 = web/real-ip.sh 会不会真写出 set_real_ip_from（逐条照抄那边的判断）：逗号当空白、去掉空白后为空就不认任何头；
+# 有一项不是 IP / 网段、网段比 /16（IPv6 /48）宽，real-ip.sh 拒绝启动（web 起不来）。这几种都按"没有代理"，连接上限照装（起不来的 web 另有健康检查告警）。
+# deploy/crm.test.mjs 拿同一组写法对着真跑 web/real-ip.sh 核对两边一致
+real_ip_from_set() {
+  local list a bits min max n=0
+  list="$(env_value_compose CRM_REAL_IP_FROM | tr ',' ' ')"
+  for a in $list; do
+    case "$a" in *[!0-9A-Fa-f:./]* | */*/* | /*) return 1 ;; esac
+    case "$a" in
+      */*)
+        bits=${a#*/}
+        case "$bits" in "" | *[!0-9]*) return 1 ;; esac
+        case "$a" in *:*) min=48; max=128 ;; *) min=16; max=32 ;; esac
+        [ "$bits" -le "$max" ] && [ "$bits" -ge "$min" ] || return 1 ;;
+    esac
+    n=$((n + 1))
+  done
+  [ "$n" -gt 0 ]
+}
+connlimit_proxy() { real_ip_from_set; }
+connlimit_conf() {
+  if connlimit_proxy; then say "前面有代理（.env 的 CRM_REAL_IP_FROM 有值）：连接都来自代理的几个地址，按来源地址限会把全站压到每个代理地址几十个连接，不装连接上限"; return 3; fi
+  cl_max="$(env_value CRM_CONN_PER_IP)"; cl_max="${cl_max:-32}"
+  cl_if="$(env_value CRM_PUBLIC_IF)"; [ -n "$cl_if" ] || cl_if="$(public_if)"
+  if ! [[ "$cl_max" =~ ^[0-9]+$ ]] || [ "$cl_max" -lt 8 ] || [ "$cl_max" -gt 4096 ]; then say "CRM_CONN_PER_IP 要是 8～4096 的整数（现在是 ${cl_max}）"; return 1; fi
+  if ! [[ "$cl_if" =~ ^[A-Za-z0-9_.@-]{1,15}$ ]]; then say "认不出公网网卡（${cl_if:-空}）：在 .env 里写 CRM_PUBLIC_IF=<网卡名>（ip route get 1.1.1.1 里 dev 后面那个）"; return 1; fi
+}
+# 一个端口的规则（不含链名、-I / -C / -D），一个参数一行
+connlimit_rule() { # $1 网卡，$2 端口，$3 上限
+  printf '%s\n' -i "$1" -p tcp -m conntrack --ctstate NEW --ctorigdstport "$2" -m connlimit --connlimit-above "$3" --connlimit-mask 32 -m comment --comment "$CONNLIMIT_TAG" -j REJECT --reject-with tcp-reset
+}
+# 链里带 crm-connlimit 注释的规则编号（从大到小，删的时候编号不乱）
+connlimit_numbers() { ipt -L DOCKER-USER -n --line-numbers 2>/dev/null | awk -v t="/* $CONNLIMIT_TAG */" 'index($0, t) { print $1 }' | sort -rn; }
+# 规则都在、而且只有这几条：返回 0
+connlimit_ok() {
+  local p r n
+  for p in "${CONNLIMIT_PORTS[@]}"; do
+    mapfile -t r < <(connlimit_rule "$cl_if" "$p" "$cl_max")
+    ipt -C DOCKER-USER "${r[@]}" 2>/dev/null || return 1
+  done
+  n="$(connlimit_numbers | wc -l)"
+  [ "$n" = "${#CONNLIMIT_PORTS[@]}" ]
+}
+connlimit_remove() { local k; for k in $(connlimit_numbers); do ipt -D DOCKER-USER "$k" || return 1; done; }
+# 装上（可以重复执行）：已经对了什么都不动；不对（没有、上限或网卡换了、多了）就先删掉 crm 自己的再按现在的配置插到链的最前面
+connlimit_apply() {
+  local p r
+  connlimit_conf || return 1
+  if ! ipt -S DOCKER-USER >/dev/null 2>&1; then say "没有 DOCKER-USER 链（Docker 没在跑？）：连接上限没装上"; return 1; fi
+  if connlimit_ok; then return 0; fi
+  connlimit_remove || { say "删旧的连接上限规则失败"; return 1; }
+  for p in "${CONNLIMIT_PORTS[@]}"; do
+    mapfile -t r < <(connlimit_rule "$cl_if" "$p" "$cl_max")
+    ipt -I DOCKER-USER "${r[@]}" || { say "加连接上限规则失败（端口 $p）"; return 1; }
+  done
+  say "已装上连接上限：从 $cl_if 进来的 80 / 443，同一个来源地址同时最多 $cl_max 个连接（多的直接断开）"
+}
+# 每条规则挡过几次（iptables -v 的包数：被 RST 掉的新连接尝试，客户端重试也各算一次；计数从规则装上、Docker 重启起算）。#288 审查 🟡1：规则不记日志，正常用户被挡也要看得到
+connlimit_hits() {
+  ipt -L DOCKER-USER -v -n -x 2>/dev/null | awk -v t="/* $CONNLIMIT_TAG */" 'index($0, t) { p = "?"; for (i = 1; i < NF; i++) if ($i == "ctorigdstport") p = $(i + 1); out = out (out ? "、" : "") p " 端口 " $1 " 次" } END { print out }'
+}
+connlimit_status() {
+  connlimit_conf || return 1
+  local src="自动认的"; [ -n "$(env_value CRM_PUBLIC_IF)" ] && src=".env 的 CRM_PUBLIC_IF"
+  if connlimit_ok; then say "连接上限在：挂在网卡 $cl_if 上（$src），从它进来的 80 / 443，同一个来源地址同时最多 $cl_max 个；被挡过：$(connlimit_hits)（计数从规则装上或 Docker 重启起算）"; return 0; fi
+  say "连接上限不在或和配置不一样（应是 $cl_if、每个地址 $cl_max 个）：执行 sudo $CRM_HOME/crm connlimit apply"; return 1
+}
+write_connlimit_unit() {
+  say "写 crm-connlimit.service（docker.service 之后装上 80 / 443 的按来源地址连接上限，docker 重启跟着重来）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-connlimit.service"; return; fi
+  cat >"$CRM_SYSTEMD_DIR/crm-connlimit.service" <<UNIT
+[Unit]
+Description=crm: per-source-address connection limit on 80/443 (iptables DOCKER-USER)
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$CRM_HOME/crm connlimit apply
+ExecStop=$CRM_HOME/crm connlimit remove
+[Install]
+WantedBy=docker.service
+UNIT
+}
+# crm update 每分钟（只在生产机、真装在 /etc/systemd/system 时）：规则不在就补上并告警（有人手动清了 iptables、docker 重建了链）
+connlimit_ensure() {
+  [ "$(deploy_mode)" = production ] && connlimit_live || return 0
+  # 告警单独一类 connlimit（#288 审查 🟡2：用 config 的话，一直装不上时它每小时排第一个占掉 config 这一条，同一小时别的配置告警被去重丢掉）
+  if connlimit_proxy; then
+    [ -z "$(connlimit_numbers)" ] && return 0
+    connlimit_locked connlimit_remove >/dev/null 2>&1
+    alert_mail connlimit "前面有代理（.env 的 CRM_REAL_IP_FROM 有值），已撤掉 80 / 443 的按来源地址连接上限（不撤的话全站只剩每个代理地址几十个连接）"; return 0
+  fi
+  connlimit_conf >/dev/null || { alert_mail connlimit "连接上限没装：$(connlimit_conf)"; return 0; }
+  connlimit_ok && return 0
+  local out
+  if out="$(connlimit_locked connlimit_apply 2>&1)"; then alert_mail connlimit "连接上限规则不在或被改过（每个来源地址 $cl_max 个），已按配置重新装上：$out"
+  else alert_mail connlimit "连接上限规则不在，补装失败：$out（看 sudo iptables -L DOCKER-USER -n）"; fi
+}
+# 同一时刻只一个在改规则（crm-connlimit.service 和定时器的 crm update 可能同时跑：Docker 重启、刚装完时），两边都"先删再插"会插出两份
+connlimit_locked() { ( command -v flock >/dev/null 2>&1 && { flock -w 20 9 || { say "等不到连接上限的锁（$CRM_HOME/.connlimit.lock）"; exit 1; }; }; "$@" ) 9>"$CRM_HOME/.connlimit.lock"; }
+cmd_connlimit() {
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm connlimit …）"; exit 2; }
+  case "${1:-}" in
+    apply) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_locked connlimit_apply || exit 1 ;;
+    remove) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_locked connlimit_remove || exit 1; say "已删掉 crm 的连接上限规则" ;;
+    status) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_status || exit 1 ;;
+    *) say "用法：sudo crm connlimit apply | remove | status"; exit 2 ;;
+  esac
 }
 cmd_harden_check() {
   [ "$#" -eq 0 ] || { say "用法：sudo crm harden-check"; exit 2; }
@@ -3857,6 +4110,7 @@ main() {
     rollback) shift; cmd_rollback "$@" ;;
     operators) shift; cmd_operators "$@" ;;
     harden-check) shift; cmd_harden_check "$@" ;;
+    connlimit) shift; cmd_connlimit "$@" ;;
     scan-logs) shift; cmd_scan_logs "$@" || exit $? ;;
     reset-2fa) shift; cmd_reset_2fa "$@" ;;
     admin-init) shift; cmd_admin_init "$@" ;;

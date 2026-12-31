@@ -47,7 +47,8 @@ import tools.jackson.databind.JsonNode;
 class TopUpPayoutReconTest extends ApprovalTestSupport {
   static final String BASE = "/api/admin/recon/diffs";
   static final String GATE_WITHDRAWAL = "SELECT id FROM fund_tx WHERE id = ? FOR UPDATE";
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String GATE_CUSTOMER = "SELECT id FROM customer WHERE id = ? FOR UPDATE";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static volatile Clock now = Clock.systemUTC();
   static final FakeTopUp TOPUP = new FakeTopUp("pr-key", "pr-secret", new Clock() {
     @Override
@@ -446,6 +447,31 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
     assertThat(state(c).balance()).isEqualByComparingTo("10000.00");
     assertThat(diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo())).as("对账锁后见到已退回").isNotNull();
     assertThat(diffId("PAYOUT_STATUS_MISMATCH", w.txNo())).isNull();
+
+    // 遗留资金 A 第 1 条（不死锁；并进这条用例、用同一位客户，不多造客户和员工）：两边都排在客户行上。
+    // ① 退回钱包（客户行 → 钱包 → 出金单）先排、日对账记差异（客户行 → 出金单 → 插差异，外键锁客户行）后到 → 两个都成功；
+    //    变异：对账先锁出金单再锁客户行 → 退回拿到客户行后等出金单、对账等客户行，1213
+    WithdrawalPayoutOps.View w2 = paying(c, "6000.00", f1);
+    topUpFailed(w2);
+    topUpPaid(w2);
+    List<Res> byCustomer = race(GATE_CUSTOMER, c,
+        () -> post("/api/admin/funds/withdrawals/" + w2.id() + "/refund", f, Map.of("reason", "TopUP 显示失败")).andReturn(),
+        () -> recon.runTopUpPayouts(today()));
+    assertThat(byCustomer).as("退回先、对账后，同排客户行").containsExactly(new Res(200, "OK"), new Res(200, "OK"));
+    assertThat(statusOf(w2)).isEqualTo("REFUNDED");
+    assertThat(diffId("PAYOUT_PAID_AFTER_REFUND", w2.txNo())).isNotNull();
+    // ② 入金回调（客户行 → 钱包）和日对账再记一次这两张单的差异（插差异撞上已有行），两种先后都不死锁
+    String address = jdbc.queryForObject("SELECT address FROM deposit_address WHERE customer_id = ? AND chain = 'TRC20'", String.class, c);
+    for (boolean depositFirst : new boolean[] {true, false}) {
+      FakeTopUp.Callback cb = TOPUP.deposit("tron", address, "500.00").orElseThrow();
+      java.util.concurrent.Callable<Object> dep = () -> callback.handle(cb.body(), cb.headers());
+      java.util.concurrent.Callable<Object> rec = () -> recon.runTopUpPayouts(today());
+      List<Res> r = depositFirst ? race(GATE_CUSTOMER, c, dep, rec) : race(GATE_CUSTOMER, c, rec, dep);
+      assertThat(r).as(depositFirst ? "入金先、对账后" : "对账先、入金后").containsExactly(new Res(200, "OK"), new Res(200, "OK"));
+    }
+    assertThat(state(c).balance()).as("两笔入金都到账").isEqualByComparingTo("11000.00");
+    assertThat(count("SELECT seen_count FROM recon_diff WHERE diff_type = 'PAYOUT_PAID_AFTER_REFUND' AND ref_no = ?", w2.txNo()))
+        .as("对账三次都记到同一条差异").isEqualTo(3);
   }
 
   @Test

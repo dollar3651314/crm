@@ -116,7 +116,7 @@ export function containerState(service: string): { oomKilled: boolean; restarts:
 
 /** 重启整套里的一个容器（crm-demo-env#5：测试服换版本时 mt5-sim 会重启，验证它的状态落盘）；同一个容器，日志接着记 */
 export function restartService(service: string): void {
-  execFileSync('docker', ['restart', container(service, true)], { encoding: 'utf8' });
+  execFileSync('docker', ['restart', container(service, true)], { encoding: 'utf8', timeout: 120_000 });
 }
 
 /**
@@ -171,7 +171,7 @@ export function holdFromContainers(services: string[], o: { path: string; conns:
 
 /** 在 mysql 容器里执行 SQL，返回结果（制表符分隔、无表头） */
 export function sql(statement: string): string {
-  return execFileSync('docker', ['exec', '-i', container('mysql'), 'sh', '-c', 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql --default-character-set=utf8mb4 -ucrm crm -N -B'], { input: statement, encoding: 'utf8' }).trim();
+  return execFileSync('docker', ['exec', '-i', container('mysql'), 'sh', '-c', 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql --default-character-set=utf8mb4 -ucrm crm -N -B'], { input: statement, encoding: 'utf8', timeout: 120_000 }).trim(); // 同步调用设上限（crm-a-batch#1#3）
 }
 const q = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 

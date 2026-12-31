@@ -52,7 +52,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @Import(WithdrawalRefundDispatchRaceDbTest.Config.class)
 @ExtendWith(TestRows.CleanupAfterClass.class)
 class WithdrawalRefundDispatchRaceDbTest {
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static final FakeTopUp TOPUP = new FakeTopUp("refund-race-key", "refund-race-secret");
 
   static {

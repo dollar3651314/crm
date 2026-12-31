@@ -34,7 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-risk-b4-2"})
 @ActiveProfiles("test")
 class RiskRestrictionDbTest {
-  static final String ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static final BigDecimal SIX_THOUSAND = new BigDecimal("6000.00");
 
   @Autowired RiskRestrictionService restrictions;

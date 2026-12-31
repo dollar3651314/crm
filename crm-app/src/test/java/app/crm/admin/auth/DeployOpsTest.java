@@ -56,6 +56,12 @@ class DeployOpsTest extends AdminTestSupport {
       assertThat(jdbc.queryForObject("SELECT title_zh FROM mt_alert WHERE open_key = 'MON:MON_SERVER:backup@2026-12-23T11'", String.class))
           .isEqualTo("服务器告警（crm backup）：备份没做成或没传到异地");
       assertThat(openKeys()).hasSize(4);
+      // crm-a-batch#1 #288 审查 🟡2：连接上限单独一类 connlimit，和 config 同一小时各写一条（不再抢掉 config 那一条）
+      post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "connlimit", "detail", "连接上限没装：认不出公网网卡", "atUtc", "2026-12-23T11:01:00"),
+          Map.of("kind", "config", "detail", "拒绝：CRM_DOMAIN 不是合法的域名", "atUtc", "2026-12-23T11:01:00"))), ops.tokenForTests()).andExpect(jsonPath("$.raised").value(2));
+      assertThat(jdbc.queryForObject("SELECT title_zh FROM mt_alert WHERE open_key = 'MON:MON_SERVER:connlimit@2026-12-23T11'", String.class))
+          .isEqualTo("服务器告警（crm update）：80 / 443 连接上限不在或装不上");
+      assertThat(openKeys()).contains("MON:MON_SERVER:config@2026-12-23T11").hasSize(6);
       // 拒绝：什么都不写
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "rm -rf", "detail", "x", "atUtc", "2026-12-23T12:00:00"))), ops.tokenForTests()).andExpect(status().isBadRequest());
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "昨天"))), ops.tokenForTests()).andExpect(status().isBadRequest());
@@ -63,7 +69,7 @@ class DeployOpsTest extends AdminTestSupport {
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T13:00:00"))), null).andExpect(status().isNotFound());
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T13:00:00"))), "x" + ops.tokenForTests())
           .andExpect(status().isNotFound());
-      assertThat(openKeys()).as("被拒的一条都没写").hasSize(4);
+      assertThat(openKeys()).as("被拒的一条都没写").hasSize(6);
     } finally {
       clean();
     }
@@ -107,7 +113,7 @@ class DeployOpsTest extends AdminTestSupport {
     long before = jdbc.queryForObject(q, Long.class);
     try {
       var identity = Map.of("path", "console-root", "loginUser", "root", "tty", "tty1", "evil", "x");
-      for (String[] c : new String[][] {{"operators add-temp", "允许名单·临时加入"}, {"operators remove-temp", "允许名单·删除临时"}, {"rollback", "回滚版本"}, {"update --resume", "恢复自动更新"}, {"set-doc-keys", "写入证件密钥"}}) {
+      for (String[] c : new String[][] {{"operators add-temp", "允许名单·临时加入"}, {"operators remove-temp", "允许名单·删除临时"}, {"rollback", "回滚版本"}, {"update --resume", "恢复自动更新"}, {"set-doc-keys", "写入证件密钥"}, {"setup", "填写外部配置"}}) {
         post("/internal/ops/server-audit", Map.of("command", c[0], "operator", "Amos", "detail", "细节 " + c[0], "atUtc", "2026-12-23T10:0" + c[0].length() % 10 + ":00", "identity", identity),
             ops.tokenForTests()).andExpect(status().isOk());
         var row = jdbc.queryForMap("SELECT actor_type, actor_name, category, action, object_id, high_risk, reason, extra_json FROM audit_log WHERE object_type = 'server' ORDER BY id DESC LIMIT 1");
@@ -120,11 +126,11 @@ class DeployOpsTest extends AdminTestSupport {
         assertThat(row.get("reason")).isEqualTo("细节 " + c[0]);
         assertThat(String.valueOf(row.get("extra_json"))).contains("console-root").contains("atUtcOnServer").doesNotContain("evil");
       }
-      assertThat(jdbc.queryForObject(q, Long.class)).isEqualTo(before + 5);
+      assertThat(jdbc.queryForObject(q, Long.class)).isEqualTo(before + 6);
       assertThat(openKeys()).allMatch(k -> k.startsWith("MON:MON_SERVER:server-cmd@")).isNotEmpty();
       post("/internal/ops/server-audit", Map.of("command", "restore", "operator", "Amos", "detail", "x", "atUtc", "2026-12-23T10:00:00"), ops.tokenForTests()).andExpect(status().isBadRequest());
       post("/internal/ops/server-audit", Map.of("command", "rollback", "operator", "Amos", "detail", "x", "atUtc", "2026-12-23T10:00:00"), null).andExpect(status().isNotFound());
-      assertThat(jdbc.queryForObject(q, Long.class)).as("被拒的不记").isEqualTo(before + 5);
+      assertThat(jdbc.queryForObject(q, Long.class)).as("被拒的不记").isEqualTo(before + 6);
     } finally {
       clean();
     }

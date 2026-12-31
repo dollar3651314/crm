@@ -5085,3 +5085,437 @@ test('crm-demo-env#1 TopUP 模拟器进不了生产：生产编排里没有它�
   assert.match(staging, /CRM_TOPUP_URL: \$\{CRM_TOPUP_URL:-http:\/\/mt5-sim:8096\}/);
   assert.match(staging, /MT5_SIM_TOPUP_KEY: \$\{CRM_TOPUP_SIM_KEY:-\}/);
 });
+
+// ---- crm-a-batch#1 PR-1：80 / 443 按来源地址限并发连接（iptables DOCKER-USER） ----
+/**
+ * 假的 iptables：DOCKER-USER 链的规则存在 dir/rules（一行一条，参数用空格连），ipt 的每次调用记在 dir/iptcalls。
+ * opts.chain=false：没有 DOCKER-USER 链（-S、-L 失败）；opts.rules：一开始就有的规则行；opts.iface：public_if 认出来的网卡（null = 认不出）
+ */
+function fakeIpt(opts = {}) {
+  const dir = tmp('crm-ipt-');
+  writeFileSync(join(dir, 'rules'), (opts.rules ?? []).map((r) => r + '\n').join(''));
+  if (opts.chain !== false) writeFileSync(join(dir, 'chain'), '');
+  const sh = [
+    `ipt() {`,
+    `  echo "$*" >> '${dir}/iptcalls'`,
+    `  case "$1" in`,
+    `    -S) [ -f '${dir}/chain' ] || return 1; echo '-N DOCKER-USER'; sed 's/^/-A DOCKER-USER /' '${dir}/rules' ;;`,
+    `    -L) [ -f '${dir}/chain' ] || return 1; echo 'Chain DOCKER-USER'; if [ "$3" = -v ]; then echo 'pkts bytes target prot opt in out source destination'; while IFS= read -r l; do case "$l" in *'--comment crm-connlimit'*) p=\${l#*--ctorigdstport }; p=\${p%% *}; echo "$(cat '${dir}/hits' 2>/dev/null || echo 0) 0 REJECT 6 -- eth9 * 0.0.0.0/0 0.0.0.0/0 ctstate NEW ctorigdstport $p #conn src/32 > 32 /* crm-connlimit */ reject-with tcp-reset" ;; *) echo "0 0 RETURN all -- * * 0.0.0.0/0 0.0.0.0/0" ;; esac; done < '${dir}/rules'; return 0; fi; echo 'num target prot opt source destination'; n=0; while IFS= read -r l; do n=$((n + 1)); case "$l" in *'--comment crm-connlimit'*) echo "$n REJECT tcp -- 0.0.0.0/0 0.0.0.0/0 /* crm-connlimit */ ctorigdstport x" ;; *) echo "$n RETURN all -- 0.0.0.0/0 0.0.0.0/0" ;; esac; done < '${dir}/rules' ;;`,
+    `    -C) shift 2; grep -Fxq -- "$*" '${dir}/rules' ;;`,
+    `    -I) [ -f '${dir}/chain' ] || return 1; shift 2; { echo "$*"; cat '${dir}/rules'; } > '${dir}/r.tmp'; mv '${dir}/r.tmp' '${dir}/rules' ;;`,
+    `    -D) sed -i "$3d" '${dir}/rules' ;;`,
+    `    *) return 1 ;;`,
+    `  esac`,
+    `}`,
+    opts.iface === null ? `public_if() { :; }` : `public_if() { echo '${opts.iface ?? 'eth9'}'; }`,
+  ].join('\n');
+  return {
+    sh: sh + '\n',
+    rules: () => readFileSync(join(dir, 'rules'), 'utf8').split('\n').filter(Boolean),
+    calls: () => (existsSync(join(dir, 'iptcalls')) ? readFileSync(join(dir, 'iptcalls'), 'utf8') : ''),
+    clearCalls: () => writeFileSync(join(dir, 'iptcalls'), ''),
+    setHits: (n) => writeFileSync(join(dir, 'hits'), String(n)),
+  };
+}
+const CL = (iface, port, max) => `-i ${iface} -p tcp -m conntrack --ctstate NEW --ctorigdstport ${port} -m connlimit --connlimit-above ${max} --connlimit-mask 32 -m comment --comment crm-connlimit -j REJECT --reject-with tcp-reset`;
+const IPT_OTHER = '-s 203.0.113.9/32 -j DROP';
+
+test('crm-a-batch#1 crm connlimit apply：从公网网卡进来的 80 / 443 各一条"每个来源地址最多 32 个"插在最前；再跑一次不动；改上限 / 网卡后换成新的；别人的规则不碰', () => {
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\n');
+  const d = fakeDocker();
+  const ipt = fakeIpt({ rules: [IPT_OTHER] });
+  const r = b8(['connlimit', 'apply'], { d, home, extra: ipt.sh });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(ipt.rules(), [CL('eth9', 443, 32), CL('eth9', 80, 32), IPT_OTHER]);
+  assert.match(r.stdout, /同一个来源地址同时最多 32 个连接/);
+  // 再跑一次：只查（-S、-C、-L），不增不删
+  ipt.clearCalls();
+  const r2 = b8(['connlimit', 'apply'], { d, home, extra: ipt.sh });
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.doesNotMatch(ipt.calls(), /^-[ID] /m);
+  assert.deepEqual(ipt.rules(), [CL('eth9', 443, 32), CL('eth9', 80, 32), IPT_OTHER]);
+  // 上限改成 64、网卡写死 ens5：旧的两条删掉、按新的装；别人的那条还在
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\nCRM_CONN_PER_IP=64\nCRM_PUBLIC_IF=ens5\n');
+  const r3 = b8(['connlimit', 'apply'], { d, home, extra: ipt.sh });
+  assert.equal(r3.status, 0, r3.stdout);
+  assert.deepEqual(ipt.rules(), [CL('ens5', 443, 64), CL('ens5', 80, 64), IPT_OTHER]);
+  // status：对得上 → 0；remove 只删 crm 的
+  assert.equal(b8(['connlimit', 'status'], { d, home, extra: ipt.sh }).status, 0);
+  const rm = b8(['connlimit', 'remove'], { d, home, extra: ipt.sh });
+  assert.equal(rm.status, 0, rm.stdout);
+  assert.deepEqual(ipt.rules(), [IPT_OTHER]);
+  ipt.clearCalls();
+  const st = b8(['connlimit', 'status'], { d, home, extra: ipt.sh });
+  assert.equal(st.status, 1);
+  assert.doesNotMatch(ipt.calls(), /^-[ID] /m, 'status 只读、不补装');
+  assert.match(st.stdout, /连接上限不在/);
+  assert.equal(d.calls(), '', '不碰容器');
+});
+
+test('crm-a-batch#1 crm connlimit 拒绝（不猜、不动规则）：上限不是 8～4096 的整数、认不出网卡、网卡名带怪字符、没有 DOCKER-USER 链 → 1；多出一条 crm 的规则也算不对、重装；不是 root、参数不对 → 2', () => {
+  const d = fakeDocker();
+  for (const [env, iface, want] of [
+    ['CRM_CONN_PER_IP=abc\n', 'eth9', /8～4096 的整数（现在是 abc）/],
+    ['CRM_CONN_PER_IP=4\n', 'eth9', /现在是 4/],
+    ['CRM_CONN_PER_IP=5000\n', 'eth9', /现在是 5000/],
+    ['CRM_CONN_PER_IP=32 -j ACCEPT\n', 'eth9', /整数/],
+    ['', null, /认不出公网网卡（空）/],
+    ['CRM_PUBLIC_IF=eth0 -j ACCEPT\n', 'eth9', /认不出公网网卡/],
+  ]) {
+    const home = tmp('crm-home-');
+    writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\n' + env);
+    const ipt = fakeIpt({ iface });
+    const r = b8(['connlimit', 'apply'], { d, home, extra: ipt.sh });
+    assert.equal(r.status, 1, env + r.stdout);
+    assert.doesNotMatch(ipt.calls(), /^-[ID] /m, env);
+    assert.match(r.stdout, want);
+    assert.deepEqual(ipt.rules(), [], env);
+  }
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\n');
+  const nochain = fakeIpt({ chain: false });
+  const r = b8(['connlimit', 'apply'], { d, home, extra: nochain.sh });
+  assert.equal(r.status, 1);
+  assert.doesNotMatch(nochain.calls(), /^-[ID] /m);
+  assert.match(r.stdout, /没有 DOCKER-USER 链/);
+  // 多了一条 crm 的（例如以前装过 8080）：不算"对"，删掉 crm 的全部再按配置装
+  const extra = fakeIpt({ rules: [CL('eth9', 443, 32), CL('eth9', 80, 32), CL('eth9', 8080, 32)] });
+  assert.equal(b8(['connlimit', 'status'], { d, home, extra: extra.sh }).status, 1);
+  assert.doesNotMatch(extra.calls(), /^-[ID] /m, 'status 只读');
+  assert.equal(b8(['connlimit', 'apply'], { d, home, extra: extra.sh }).status, 0);
+  assert.deepEqual(extra.rules(), [CL('eth9', 443, 32), CL('eth9', 80, 32)]);
+  const ipt = fakeIpt();
+  assert.equal(b8(['connlimit', 'apply'], { fake: sys({ ruid: 1000 }), d, home, extra: ipt.sh }).status, 2);
+  assert.equal(ipt.calls(), '', '不是 root：一条 iptables 都没调');
+  assert.equal(b8(['connlimit'], { d, home, extra: ipt.sh }).status, 2);
+  assert.equal(ipt.calls(), '', '没给子命令：一条 iptables 都没调');
+  assert.equal(b8(['connlimit', 'apply', 'x'], { d, home, extra: ipt.sh }).status, 2);
+  assert.equal(ipt.calls(), '', '多给参数：一条 iptables 都没调');
+});
+
+test('crm-a-batch#1 install --production 写 crm-connlimit.service（docker.service 之后、跟着 docker 重来，ExecStart = crm connlimit apply、ExecStop = remove）；测试环境不写', () => {
+  const home = tmp('crm-home-');
+  const sd = tmp('crm-sd-');
+  const d = fakeDocker();
+  const r = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const unit = readFileSync(join(sd, 'crm-connlimit.service'), 'utf8');
+  for (const l of ['After=docker.service', 'Requires=docker.service', 'PartOf=docker.service', 'Type=oneshot', 'RemainAfterExit=yes', `ExecStart=${home}/crm connlimit apply`, `ExecStop=${home}/crm connlimit remove`, 'WantedBy=docker.service']) {
+    assert.ok(unit.split('\n').includes(l), `少了 ${l}`);
+  }
+  const home2 = tmp('crm-home-');
+  const sd2 = tmp('crm-sd-');
+  const r2 = asRoot(['install'], { CRM_HOME: home2, CRM_SYSTEMD_DIR: sd2, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.equal(existsSync(join(sd2, 'crm-connlimit.service')), false, '测试环境不装连接上限（测试服别的项目也用 80 / 443）');
+});
+
+test('crm-a-batch#1 crm update（生产机）：连接上限规则不在 → 补上并记一条 config 告警进 .ops-queue；在 → 不告警、不动；测试环境不管', () => {
+  const ups = (home, ipt) =>
+    b8(['update'], { d: fakeDocker(''), home, extra: ipt.sh + `connlimit_live() { return 0; }; other_projects() { echo trading-app-1; };` });
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\n');
+  const ipt = fakeIpt();
+  const r = ups(home, ipt);
+  assert.deepEqual(ipt.rules(), [CL('eth9', 443, 32), CL('eth9', 80, 32)], r.stdout + r.stderr);
+  const q = readFileSync(join(home, '.ops-queue'), 'utf8');
+  assert.match(q, /"kind": "connlimit"/);
+  assert.match(q, /连接上限规则不在或被改过（每个来源地址 32 个），已按配置重新装上/);
+  rmSync(join(home, '.ops-queue'));
+  ipt.clearCalls();
+  ups(home, ipt);
+  assert.doesNotMatch(ipt.calls(), /^-[ID] /m, '规则在：不增不删');
+  assert.doesNotMatch(existsSync(join(home, '.ops-queue')) ? readFileSync(join(home, '.ops-queue'), 'utf8') : '', /连接上限/);
+  // 补装失败（没有链）：告警写"补装失败"
+  const broken = fakeIpt({ chain: false });
+  ups(home, broken);
+  assert.match(readFileSync(join(home, '.ops-queue'), 'utf8'), /连接上限规则不在，补装失败：没有 DOCKER-USER 链/);
+  // #288 审查 🟡2：单独一类 connlimit，不占 config 那一条（队列按"同一类同一小时只留一条"去重）
+  const kinds = readFileSync(join(home, '.ops-queue'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).body.alerts?.[0]?.kind);
+  assert.ok(kinds.includes('connlimit') && !kinds.includes('config'), kinds.join(','));
+  // 测试环境：一条 iptables 都不调
+  const th = tmp('crm-home-');
+  writeFileSync(join(th, '.env'), '');
+  const t = fakeIpt();
+  ups(th, t);
+  assert.equal(t.calls(), '');
+});
+
+test('crm-a-batch#1 crm harden-check 列出连接上限：规则对得上 ✓；不在 → 提醒（算一条）；不是 /opt/crm 的机器 → 不查、不调 iptables', () => {
+  const good = `sshd_dump() { printf 'port 22\\npermitrootlogin no\\npasswordauthentication no\\nkbdinteractiveauthentication no\\n'; }; ufw_status() { printf 'Status: active\\n\\nTo Action From\\n22/tcp ALLOW Anywhere\\n80/tcp ALLOW Anywhere\\n443/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }; passwd_entries() { :; };`;
+  const d = fakeDocker();
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\n');
+  const on = fakeIpt({ rules: [CL('eth9', 443, 32), CL('eth9', 80, 32)] });
+  const r = b8(['harden-check'], { d, home, extra: good + on.sh + 'connlimit_live() { return 0; };' });
+  assert.match(r.stdout, /✓ 连接上限在：挂在网卡 eth9 上（自动认的），从它进来的 80 \/ 443，同一个来源地址同时最多 32 个；被挡过：443 端口 0 次、80 端口 0 次/, r.stdout);
+  assert.match(r.stdout, /加固检查：全部通过/);
+  assert.doesNotMatch(on.calls(), /^-[ID] /m, 'harden-check 只读');
+  const off = fakeIpt();
+  const r2 = b8(['harden-check'], { d, home, extra: good + off.sh + 'connlimit_live() { return 0; };' });
+  assert.match(r2.stdout, /提醒：连接上限不在或和配置不一样（应是 eth9、每个地址 32 个）：执行 sudo \S+ connlimit apply/);
+  assert.match(r2.stdout, /加固检查：1 条提醒/);
+  assert.deepEqual(off.rules(), [], 'harden-check 不补装');
+  const no = fakeIpt();
+  const r3 = b8(['harden-check'], { d, home, extra: good + no.sh });
+  assert.match(r3.stdout, /不是装在 \/opt\/crm 的机器：不查连接上限/);
+  assert.equal(no.calls(), '');
+});
+
+test('crm-a-batch#1#2（#288 审查）crm connlimit status 打印挂在哪块网卡（自动认 / .env 写死）和每条规则挡过几次；告警和 config 分开；前面有代理（CRM_REAL_IP_FROM 有值）不装、已装的撤掉并告警一次', () => {
+  const d = fakeDocker();
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\nCRM_PUBLIC_IF=ens5\n');
+  const ipt = fakeIpt({ rules: [CL('ens5', 443, 32), CL('ens5', 80, 32)] });
+  ipt.setHits(17);
+  const st = b8(['connlimit', 'status'], { d, home, extra: ipt.sh });
+  assert.equal(st.status, 0, st.stdout);
+  assert.match(st.stdout, /挂在网卡 ens5 上（\.env 的 CRM_PUBLIC_IF）/);
+  assert.match(st.stdout, /被挡过：443 端口 17 次、80 端口 17 次（计数从规则装上或 Docker 重启起算）/);
+  assert.doesNotMatch(ipt.calls(), /^-[ID] /m, 'status 只读');
+  // 前面有代理：apply 拒绝（不装），status 说原因
+  const ph = tmp('crm-home-');
+  writeFileSync(join(ph, '.env'), 'CRM_DEPLOY=production\nCRM_REAL_IP_FROM=173.245.48.0/20\n');
+  const pi = fakeIpt();
+  const ap = b8(['connlimit', 'apply'], { d, home: ph, extra: pi.sh });
+  assert.equal(ap.status, 1, ap.stdout);
+  assert.deepEqual(pi.rules(), [], '前面有代理：不装');
+  assert.match(ap.stdout, /前面有代理（\.env 的 CRM_REAL_IP_FROM 有值）/);
+  // update（生产机）：有代理时以前装过的规则撤掉、告警一次（connlimit 类）；没有规则就什么都不做、不告警
+  const old = fakeIpt({ rules: [CL('eth9', 443, 32), CL('eth9', 80, 32), IPT_OTHER] });
+  const up = (ipt2) => b8(['update'], { d: fakeDocker(''), home: ph, extra: ipt2.sh + 'connlimit_live() { return 0; }; other_projects() { echo trading-app-1; };' });
+  up(old);
+  assert.deepEqual(old.rules(), [IPT_OTHER], '只撤 crm 的');
+  const q = readFileSync(join(ph, '.ops-queue'), 'utf8');
+  assert.match(q, /"kind": "connlimit"/);
+  assert.match(q, /前面有代理（\.env 的 CRM_REAL_IP_FROM 有值），已撤掉/);
+  rmSync(join(ph, '.ops-queue'));
+  old.clearCalls();
+  up(old);
+  assert.doesNotMatch(old.calls(), /^-[ID] /m);
+  assert.doesNotMatch(existsSync(join(ph, '.ops-queue')) ? readFileSync(join(ph, '.ops-queue'), 'utf8') : '', /连接上限|代理/, '撤过以后不再告警');
+  // harden-check：有代理是按设计不装，不算提醒
+  const good = `sshd_dump() { printf 'port 22\\npermitrootlogin no\\npasswordauthentication no\\nkbdinteractiveauthentication no\\n'; }; ufw_status() { printf 'Status: active\\n\\nTo Action From\\n22/tcp ALLOW Anywhere\\n80/tcp ALLOW Anywhere\\n443/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }; passwd_entries() { :; };`;
+  const hc = b8(['harden-check'], { d, home: ph, extra: good + pi.sh + 'connlimit_live() { return 0; };' });
+  assert.match(hc.stdout, /前面有代理，CRM_REAL_IP_FROM 有值：按设计不装连接上限/);
+  assert.match(hc.stdout, /加固检查：全部通过/);
+  // deploy/crm 用到的告警类别都在 crm-app 的 ALERT_KINDS 里（不认识的类别回 400，会卡住队列）
+  const java = readFileSync(join(dirname(CRM), '..', 'crm-app', 'src', 'main', 'java', 'app', 'crm', 'admin', 'auth', 'DeployOpsController.java'), 'utf8');
+  const allowed = new Set([...(/ALERT_KINDS = Set\.of\(([^)]*)\)/.exec(java)[1]).matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+  const used = new Set([...readFileSync(CRM, 'utf8').matchAll(/alert_mail ([a-z-]+) /g)].map((m) => m[1]).filter((k) => k !== 'kind'));
+  for (const k of used) assert.ok(allowed.has(k), `deploy/crm 用了告警类别 ${k}，crm-app 的 ALERT_KINDS 不认`);
+  assert.ok(used.has('connlimit'));
+});
+
+test('crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤）crm setup 的不接受国家：明确写 NONE（大小写都行）可以；留空、小写国家码、和国家混写不行', () => {
+  const ok = (v) => spawnSync('bash', ['-c', 'source "$1"; setup_valid countries "$2"', '_', CRM, v]).status === 0;
+  // #288 复审 🟢1：小写 none、None 也认（crm-app 不分大小写）
+  for (const v of ['NONE', 'none', 'None', 'US', 'US,KP,IR']) assert.ok(ok(v), v);
+  for (const v of ['', 'NONE,US', 'US,NONE', 'none,US', ' NONE', 'us']) assert.ok(!ok(v), `[${v}]`);
+  const src = readFileSync(CRM, 'utf8');
+  assert.match(src, /"CRM_EXCLUDED_COUNTRIES\|[^"]*所有国家都接受就写 NONE[^"]*不能留空[^"]*\|countries"/);
+  // 生产编排照旧防"忘了填"：留空 compose 就起不来
+  assert.match(readFileSync(join(dirname(CRM), 'compose.prod.yml'), 'utf8'), /CRM_EXCLUDED_COUNTRIES: \$\{CRM_EXCLUDED_COUNTRIES:\?/);
+});
+
+// ---- crm-a-batch#1 PR-2：crm-app 起不来时告警直发、setup 记审计、web 被杀的告警进队列 ----
+/** 假的 curl（bash 函数，盖过 PATH 里的）：参数一行一个写进 dir/args，标准输入（-K - 的配置）写进 dir/cfg，-T 的信件复制成 dir/mail；退出码取 dir/rc（没有 = 0） */
+function fakeCurl() {
+  const dir = tmp('crm-curl-');
+  const sh = `curl() { local a prev=""; : > '${dir}/args'; for a in "$@"; do printf '%s\\n' "$a" >> '${dir}/args'; [ "$prev" = -T ] && cp "$a" '${dir}/mail'; prev=$a; done; cat > '${dir}/cfg'; echo x >> '${dir}/n'; return "$(cat '${dir}/rc' 2>/dev/null || echo 0)"; }\n`;
+  const rd = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : '');
+  return { sh, args: () => rd('args').split('\n').filter(Boolean), cfg: () => rd('cfg'), mail: () => rd('mail'), n: () => rd('n').split('\n').filter(Boolean).length, fail: () => writeFileSync(join(dir, 'rc'), '7') };
+}
+const isoAgo = (min) => new Date(Date.now() - min * 60000).toISOString().slice(0, 19);
+const qAlert = (kind, detail, min) => JSON.stringify({ path: '/internal/ops/deploy-alerts', body: { alerts: [{ kind, detail, atUtc: isoAgo(min) }] } });
+const qAudit = (min) => JSON.stringify({ path: '/internal/ops/server-audit', body: { command: 'rollback', operator: 'Amos', detail: 'x', atUtc: isoAgo(min), identity: {} } });
+
+test('crm-a-batch#1 PR-2 告警直发：生产机队列里有告警超过 10 分钟没报进 crm-app → 用 .env 的发信配置直接发一封汇总（密码只走标准输入）；1 小时内不再发；队列不动', () => {
+  const home = prodHome();
+  writeFileSync(join(home, '.paused'), 'rollback\n'); // 暂停中也要看（crm-app 多半没在跑）
+  const queue = [qAlert('health', '换镜像后（mt-gateway crm-app web）健康检查没通过：等满上限 240 秒', 25), qAudit(20), qAlert('memory', '不启动：可用内存 500 MB', 11)].join('\n') + '\n';
+  writeFileSync(join(home, '.ops-queue'), queue);
+  const c = fakeCurl();
+  const d = fakeDocker();
+  const r = b8(['update'], { d, home, extra: c.sh });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(c.n(), 1, r.stdout);
+  const args = c.args();
+  for (const a of ['--ssl-reqd', '--url', 'smtps://smtp.resend.com:465', '--mail-from', 'noreply@brand.example.com', '--mail-rcpt', 'amos@brand.example.com', '-T', '-K', '-']) assert.ok(args.includes(a), `少了参数 ${a}：${args.join(' ')}`);
+  assert.ok(!args.join(' ').includes('re_FAKEresendKEYonlytest90'), '密码不许进命令行');
+  assert.equal(c.cfg(), 'user = "resend:re_FAKEresendKEYonlytest90"\n');
+  const mail = c.mail();
+  assert.match(mail, /^Subject: .*=\?utf-8\?b\?/m, '标题按 RFC 2047 编码');
+  assert.match(mail, /^Content-Transfer-Encoding: base64$/m);
+  assert.match(mail, /^To: amos@brand\.example\.com$/m);
+  const body = Buffer.from(mail.split(/\r?\n\r?\n/).slice(1).join('\n').replace(/\s/g, ''), 'base64').toString('utf8');
+  assert.match(body, /\[health\]  换镜像后（mt-gateway crm-app web）健康检查没通过/);
+  assert.match(body, /\[memory\]  不启动：可用内存 500 MB/);
+  assert.ok(body.indexOf('[health]') < body.indexOf('[memory]'), '按时间先后');
+  assert.match(body, /另有 1 条服务器命令审计也在排队/);
+  assert.ok(!mail.includes('re_FAKEresendKEYonlytest90'), '信里没有密码');
+  assert.match(r.stdout, /已绕过 crm-app 直接发邮件给 SECURITY_ALERT_EMAILS/);
+  assert.doesNotMatch(r.stdout + r.stderr, /re_FAKEresendKEYonlytest90/);
+  assert.equal(readFileSync(join(home, '.ops-queue'), 'utf8'), queue, '队列不动，crm-app 起来后照常报');
+  assert.match(readFileSync(join(home, '.direct-mail'), 'utf8'), /^\d+ ok\n$/);
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.direct-mail.')), [], '临时信件删掉了');
+  assert.equal(d.calls(), '', '不碰容器');
+  // 1 小时内再跑：不再发
+  b8(['update'], { d, home, extra: c.sh });
+  assert.equal(c.n(), 1, '1 小时内只发一封');
+  // 过了 1 小时：再发
+  writeFileSync(join(home, '.direct-mail'), `${Math.floor(Date.now() / 1000) - 3601} ok\n`);
+  b8(['update'], { d, home, extra: c.sh });
+  assert.equal(c.n(), 2);
+});
+
+test('crm-a-batch#1 PR-2 告警直发不发的情况：最旧的告警不到 10 分钟、队列里只有审计、测试环境；配置不全 → 只记系统日志、不调 curl、10 分钟后再试；发失败 → 10 分钟后再试；密码里的引号和反斜杠转义对', () => {
+  const run = (home, c) => b8(['update'], { d: fakeDocker(), home, extra: c.sh });
+  const paused = (values) => { const h = prodHome(values); writeFileSync(join(h, '.paused'), 'x\n'); return h; };
+  // 不到 10 分钟
+  let home = paused();
+  writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 9) + '\n');
+  let c = fakeCurl();
+  run(home, c);
+  assert.equal(c.n(), 0);
+  assert.equal(existsSync(join(home, '.direct-mail')), false);
+  // 只有审计（不是告警）
+  home = paused();
+  writeFileSync(join(home, '.ops-queue'), qAudit(60) + '\n');
+  run(home, c);
+  assert.equal(c.n(), 0);
+  // 测试环境：不发（同 alert_mail）
+  home = homeWithEnv({ SECURITY_ALERT_EMAILS: 'amos@brand.example.com', CRM_MAIL_FROM: 'noreply@brand.example.com', CRM_SMTP_PASSWORD: 'k' });
+  writeFileSync(join(home, '.paused'), 'x\n');
+  writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 60) + '\n');
+  run(home, c);
+  assert.equal(c.n(), 0);
+  // 配置不全：发不了，记系统日志；马上再跑不重复告警
+  for (const [values, want] of [
+    [{ CRM_SMTP_PASSWORD: '' }, /发不了：CRM_SMTP_PASSWORD 没填/],
+    [{ CRM_MAIL_FROM: '' }, /发不了：CRM_MAIL_FROM 没填或不是邮箱/],
+    [{ SECURITY_ALERT_EMAILS: 'x@crm.example.test' }, /发不了：SECURITY_ALERT_EMAILS 没填或是假地址/],
+    [{ CRM_SMTP_HOST: 'smtp.x;rm -rf /' }, /发不了：CRM_SMTP_HOST \/ CRM_SMTP_PORT 不对/],
+  ]) {
+    home = paused(values);
+    writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 60) + '\n');
+    c = fakeCurl();
+    const r = run(home, c);
+    assert.match(r.stdout, want, JSON.stringify(values));
+    assert.equal(c.n(), 0);
+    assert.match(readFileSync(join(home, '.direct-mail'), 'utf8'), /^\d+ fail\n$/);
+    assert.doesNotMatch(run(home, c).stdout, /发不了/, '10 分钟内不重复');
+  }
+  // 发失败（curl 退出码不为 0）：告警、记 fail；过 10 分钟再试
+  home = paused({ CRM_SMTP_PASSWORD: 'a"b\\c', CRM_SMTP_PORT: '587' });
+  writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 60) + '\n');
+  c = fakeCurl();
+  c.fail();
+  const r = run(home, c);
+  assert.equal(c.n(), 1);
+  assert.ok(c.args().includes('smtp://smtp.resend.com:587'), '不是 465 就用 smtp:// + --ssl-reqd（STARTTLS）');
+  assert.ok(c.args().includes('--ssl-reqd'));
+  assert.equal(c.cfg(), 'user = "resend:a\\"b\\\\c"\n', 'curl 配置文件里的双引号、反斜杠转义');
+  assert.match(r.stdout, /直接发邮件也失败了（smtp:\/\/smtp\.resend\.com:587，10 分钟后再试）/);
+  run(home, c);
+  assert.equal(c.n(), 1, '10 分钟内不重试');
+  writeFileSync(join(home, '.direct-mail'), `${Math.floor(Date.now() / 1000) - 601} fail\n`);
+  run(home, c);
+  assert.equal(c.n(), 2, '过了 10 分钟再试');
+});
+
+test('crm-a-batch#1 PR-2 crm setup 改了值就记一条服务器命令审计（只写变量名、不写值），只进 .ops-queue、不碰容器；一项都没改不记', () => {
+  const home = homeWithEnv({});
+  const d = fakeDocker();
+  const r = b8(['setup'], { d, home, input: 'ops@company.example.com\n' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(d.calls(), '', 'setup 不碰容器');
+  const lines = readFileSync(join(home, '.ops-queue'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].path, '/internal/ops/server-audit');
+  assert.equal(lines[0].body.command, 'setup');
+  assert.equal(lines[0].body.detail, '改了 1 项：SECURITY_ALERT_EMAILS（值不记录）');
+  assert.ok(!JSON.stringify(lines[0]).includes('ops@company.example.com'), '不记值');
+  assert.ok(lines[0].body.identity && lines[0].body.identity.path, '带身份');
+  // 全部回车（没改）：不再记
+  const r2 = b8(['setup'], { d, home, input: '\n' });
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.equal(readFileSync(join(home, '.ops-queue'), 'utf8').split('\n').filter(Boolean).length, 1);
+  assert.equal(d.calls(), '');
+});
+
+test('crm-a-batch#1 PR-2（遗留"通知 4"的验证）：生产机上 web 被 OOM 杀 / 重启 → 告警进 .ops-queue（kind web，crm-app 在跑时发邮件）；测试环境只打印', () => {
+  const home = prodHome();
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { inspect: 'aaa111 0 false\n' });
+  update(home, d);
+  d.setInspect('aaa111 1 true\n');
+  const r = update(home, d);
+  assert.match(r.stdout, /告警：web 被 OOM 杀过（容器 aaa111，共重启 1 次）/);
+  // 进了 .ops-queue，update 末尾 crm-app 在跑就报进去（/internal/ops/deploy-alerts，crm-app 发邮件给提醒邮箱）
+  const sent = d.execIn().filter((o) => o.alerts);
+  assert.ok(sent.some((o) => o.alerts[0].kind === 'web' && /web 被 OOM 杀过/.test(o.alerts[0].detail)), JSON.stringify(sent));
+  assert.match(d.calls(), /_ \/internal\/ops\/deploy-alerts$/m);
+  const sh = homeWithEnv({});
+  const ds = fakeDocker('crm-crm-app-1\n', resolved(), { inspect: 'bbb222 0 false\n' });
+  update(sh, ds);
+  ds.setInspect('bbb222 1 true\n');
+  assert.match(update(sh, ds).stdout, /告警：web 被 OOM 杀过/);
+  assert.equal(existsSync(join(sh, '.ops-queue')), false, '测试环境不进队列');
+});
+
+test('crm-a-batch#1#3 sim_call 有上限：docker exec 进 mt5-sim 卡住（模拟器刚重启、回话不来）时按 SIM_CALL_TIMEOUT 断开、当"问不了模拟器"返回非 0，不会把调用方（e2e 的同步调用）挂死', () => {
+  const bin = tmp('crm-bin-');
+  // 假 docker：ps 回一个容器号；exec 一直不回（模拟卡住）
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\ncase "$1" in ps) echo cid123 ;; exec) cat >/dev/null; exec sleep 600 ;; esac\n');
+  chmodSync(join(bin, 'docker'), 0o755);
+  const t0 = Date.now();
+  const r = spawnSync('bash', ['-c', 'source "$1"; set +e; SIM_CALL_TIMEOUT=2; out="$(sim_call POST /sim/demo/missing "{}")"; echo "rc=$? out=[$out]"', '_', CRM], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 30_000,
+  });
+  const took = Date.now() - t0;
+  assert.equal(r.error, undefined, '整个调用 30 秒内要返回');
+  assert.match(r.stdout, /rc=(124|137) out=\[\]/, r.stdout + r.stderr);
+  assert.ok(took < 15_000, `按 2 秒上限断开（实际 ${took} 毫秒）`);
+  // 默认上限 30 秒，docker ps 也有上限；sim-restore / sim-mails / topup-sim 都只经 sim_call 进模拟器
+  const src = readFileSync(CRM, 'utf8');
+  assert.match(src, /^SIM_CALL_TIMEOUT=30$/m);
+  assert.match(src, /timeout -k 5 "\$SIM_CALL_TIMEOUT" docker exec -i "\$cid"/);
+  assert.match(src, /cid="\$\(timeout 20 docker ps -q /);
+  assert.equal((src.match(/\/dev\/tcp\/127\.0\.0\.1\/8095/g) || []).length, 1, '进 mt5-sim 只有 sim_call 这一处');
+});
+
+test('crm-a-batch#1#4（#288 复审 🟡1）CRM_REAL_IP_FROM 判"有没有代理"和 compose + web/real-ip.sh 一致：空白、两种空引号、只有逗号、注释都不算代理（连接上限照装）', () => {
+  // .env 原文 → docker compose 读出来的值（Docker Compose v5.7.1 实测：`docker compose config` 看 ${CRM_REAL_IP_FROM:-}）
+  const COMPOSE = [
+    [' ', ''], ['""', ''], ["''", ''], [',', ','], ['  # 注释', '# 注释'], ['#x', '#x'], ['a#b', 'a#b'],
+    ['10.0.0.1', '10.0.0.1'], ['"10.0.0.1" # x', '10.0.0.1'], [' 10.0.0.1 , 10.0.0.2 # c', '10.0.0.1 , 10.0.0.2'], ["'1.2.3.4'", '1.2.3.4'],
+    ["'a' # c", 'a'], ['"a b"', 'a b'], ['a # b', 'a'],
+    ['10.0.0.0/8', '10.0.0.0/8'], ['10.1.0.0/16', '10.1.0.0/16'], ['2001:db8::/32', '2001:db8::/32'], ['2001:db8::1', '2001:db8::1'], ['1.2.3.4/x', '1.2.3.4/x'],
+  ];
+  const realIp = join(dirname(CRM), '..', 'web', 'real-ip.sh');
+  const home = tmp('crm-home-');
+  for (const [raw, composed] of COMPOSE) {
+    writeFileSync(join(home, '.env'), `CRM_REAL_IP_FROM=${raw}\n`);
+    const r = spawnSync('bash', ['-c', 'source "$1"; printf "%s\\n" "$(env_value_compose CRM_REAL_IP_FROM)"; real_ip_from_set && echo yes || echo no', '_', CRM], {
+      env: { ...process.env, CRM_HOME: home }, encoding: 'utf8',
+    });
+    const [got, proxy] = r.stdout.split('\n');
+    assert.equal(got, composed, `env_value_compose 和 compose 读法不一样：<${raw}>`);
+    // 对着真跑 web/real-ip.sh：写出 set_real_ip_from 才算有代理（为空、拒绝启动都不算）
+    const conf = join(tmp('crm-rip-'), 'x.conf');
+    spawnSync('sh', [realIp], { env: { ...process.env, CRM_REAL_IP_FROM: composed, CRM_REAL_IP_CONF: conf }, encoding: 'utf8' });
+    const webProxy = existsSync(conf) && /set_real_ip_from/.test(readFileSync(conf, 'utf8'));
+    assert.equal(proxy === 'yes', webProxy, `<${raw}>：deploy/crm 判${proxy === 'yes' ? '有' : '没有'}代理，web/real-ip.sh 判${webProxy ? '有' : '没有'}`);
+  }
+  // 审查列的 5 种写法：connlimit apply 照装（不当成有代理拒绝）
+  for (const raw of [' ', '""', "''", ',', '  # 注释']) {
+    const h = tmp('crm-home-');
+    writeFileSync(join(h, '.env'), `CRM_DEPLOY=production\nCRM_PUBLIC_IF=ens5\nCRM_REAL_IP_FROM=${raw}\n`);
+    const ipt = fakeIpt();
+    const ap = b8(['connlimit', 'apply'], { d: fakeDocker(), home: h, extra: ipt.sh });
+    assert.equal(ap.status, 0, `<${raw}> ${ap.stdout}`);
+    assert.equal(ipt.rules().length, 2, `<${raw}> 两条规则都装上`);
+    assert.doesNotMatch(ap.stdout, /前面有代理/);
+  }
+});

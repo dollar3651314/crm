@@ -23,6 +23,8 @@ import java.util.regex.Pattern;
  * 找到的地址在原文里从第一个字到最后一个字整段换成"前 6 + … + 后 4"（按折好的写法），夹在中间的空格一起换掉。
  *
  * <p>不管的（#283 审查 🟡1，主会话定档位 C，记遗留）：有意改写的地址——用 - _ . , 拆段、汉字隔开、西里尔 / 希腊形近字、小写 t 开头。
+ * 还有：没有数字、又被空格拆成两段以上的 TRON 不打码（"像随机串"要有数字，真地址没有数字的约 0.4%，还得同时被拆开；#285 复审，主会话 12-31 定【C 不改】）。
+ * 贴着字母写的 64 位哈希（"TxHash…"）不会被当成 TRON 打掉前半截（{@link #inHexRun}）。
  * 主流程只要求正常抄写的地址一定打码。
  */
 public final class WalletMask {
@@ -125,14 +127,32 @@ public final class WalletMask {
     return out.append(text, copied, text.length()).toString();
   }
 
-  /** 词里第一个贴着别的字的 TRON 地址的起点；没有为 -1。整个词正好是地址的已按整词判过，这里只管词比地址长的 */
+  /**
+   * 词里第一个贴着别的字的 TRON 地址的起点；没有为 -1。整个词正好是地址的已按整词判过，这里只管词比地址长的。
+   * 候选后面紧跟着十六进制、和候选末尾的十六进制连成 40 位以上的，是贴着字母写的哈希（"TxHash" + 64 位哈希，哈希前 28 位碰巧没有 0 时
+   * "TxHash…" 正好是 34 位 base58），不认（crm-a-batch#3，#285 复审 🟡1）
+   */
   static int gluedTron(String ws) {
     if (ws.length() <= TRON_LEN) return -1;
     for (int i = ws.indexOf('T'); i >= 0 && i + TRON_LEN <= ws.length(); i = ws.indexOf('T', i + 1)) {
       String c = ws.substring(i, i + TRON_LEN);
-      if (TRON.matcher(c).matches() && address(c, true)) return i;
+      if (TRON.matcher(c).matches() && address(c, true) && !inHexRun(ws, i + TRON_LEN)) return i;
     }
     return -1;
+  }
+
+  /** 位置 end 前后连着的十六进制（end 之后至少 1 位）加起来有没有 40 位：候选其实是一段长十六进制（哈希）的前半截 */
+  static boolean inHexRun(String ws, int end) {
+    int after = 0;
+    while (end + after < ws.length() && hex(ws.charAt(end + after))) after++;
+    if (after == 0) return false;
+    int before = 0;
+    while (end - before - 1 >= 0 && hex(ws.charAt(end - before - 1))) before++;
+    return before + after >= 40;
+  }
+
+  private static boolean hex(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
   }
 
   /** 有 a～f 字母或 0x 前缀（十六进制地址几乎不会全是数字） */

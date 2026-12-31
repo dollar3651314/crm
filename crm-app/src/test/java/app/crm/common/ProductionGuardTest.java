@@ -3,6 +3,7 @@ package app.crm.common;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import app.crm.common.guard.ProductionGuard;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
 
@@ -191,6 +192,26 @@ class ProductionGuardTest {
     var noCountries = real("prod");
     noCountries.setProperty("crm.registration.excluded-countries", "");
     assertThat(ProductionGuard.problems(noCountries)).singleElement().asString().contains("CRM_EXCLUDED_COUNTRIES");
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册）：明确写 NONE 可以启动；留空、只有空白照旧拒绝；NONE 和国家混写拒绝")
+  void 不接受的国家_明确写NONE() {
+    for (String v : new String[] {"NONE", " none ", "None"}) {
+      var env = real("prod");
+      env.setProperty("crm.registration.excluded-countries", v);
+      assertThat(ProductionGuard.problems(env)).as(v).isEmpty();
+    }
+    for (String v : new String[] {"", "   "}) {
+      var env = real("prod");
+      env.setProperty("crm.registration.excluded-countries", v);
+      assertThat(ProductionGuard.problems(env)).as("[" + v + "]").singleElement().asString().contains("缺变量 CRM_EXCLUDED_COUNTRIES").contains("NONE");
+    }
+    for (String v : new String[] {"NONE,US", "us; none"}) {
+      var env = real("prod");
+      env.setProperty("crm.registration.excluded-countries", v);
+      assertThat(ProductionGuard.problems(env)).as(v).singleElement().asString().contains("NONE 只能单独写");
+    }
   }
 
   @Test

@@ -171,6 +171,26 @@ class WalletMaskTest {
       "地址 Tv d9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv",
       "地址 0x 5290 8400 0985 2788 6E0F 7030 0698 57D2 E416 9EE7");
 
+  /** 另一个真 TRON 地址（有数字），和一个整段写、没有数字的 TRON 形式 */
+  static final String TRON2 = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
+  static final String TRON_NO_DIGIT = "TQnYkhEsLJWChVWFMSMeRDowKcbLSEabcd";
+  static final String DIGITS40 = "1234567890123456789012345678901234567890";
+
+  /**
+   * #285 复审补的探针（crm-a-batch#3）：主会话给的 9 种写法，其中 "TRC20" 贴地址带冒号、不带冒号各一条，共 10 条；每条是输入、地址中段（输出里不许再有）。
+   */
+  static final java.util.List<String[]> PROBES_285 = java.util.List.of(
+      new String[] {"地址 TQn9Y2khEsLJW1ChV\nWFMSMeRDow5KcbLSE 已核", "EsLJW1ChVWFMSMeRDow"},
+      new String[] {"TRC20:" + TRON2, "EsLJW1ChVWFMSMeRDow"},
+      new String[] {"TRC20" + TRON2, "EsLJW1ChVWFMSMeRDow"},
+      new String[] {"地址 " + HEX + " 已核", "8527886E0F7030069857D2"},
+      new String[] {DIGITS40, "7890123456789012345678901234"},
+      new String[] {"addr" + EVM + "ok", "8527886E0F7030069857D2"},
+      new String[] {"ID" + HEX, "8527886E0F7030069857D2"},
+      new String[] {TRON_NO_DIGIT, "EsLJWChVWFMSMeRDowK"},
+      new String[] {TRON2 + "a", "EsLJW1ChVWFMSMeRDow"},
+      new String[] {"地址 TQn9Y2kh\u200BEsLJW1Ch\u200CVWFMSMeRDow\u2060" + "5KcbLSE 已核", "EsLJW1ChVWFMSMeRDow"});
+
   @Test
   @DisplayName("新旧对比：固定的一组探针（#279 / #283 / #285 审查实测的写法）每条都打码")
   void 探针都打码() {
@@ -180,5 +200,48 @@ class WalletMaskTest {
       assertThat(shown).as("探针：%s", probe).contains("…");
       assertThat(flat).as("探针：%s → %s", probe, shown).doesNotContainIgnoringCase("8527886E0F7030069857D2").doesNotContain("MQiVtGxUa8hzkc1kY3");
     }
+    for (String[] p : PROBES_285) {
+      String shown = WalletMask.mask(p[0]);
+      String flat = java.text.Normalizer.normalize(shown, java.text.Normalizer.Form.NFKC).replaceAll("[\\s\\u200B-\\u200D\\u2060]", "");
+      assertThat(shown).as("#285 复审探针：%s", p[0]).contains("…");
+      assertThat(flat).as("#285 复审探针：%s → %s", p[0], shown).doesNotContain(p[1]);
+    }
+  }
+
+  /**
+   * 必须原样输出的固定反例（crm-a-batch#3，#285 复审）：#283 时被多打的 7 条——单号、金额、两句英文、"TxID 哈希"、0x + 64 位哈希、"TxID:"贴哈希。
+   */
+  static final String HASH = "9f2c4e6a8b0d1f3e5a7c9b1d3f5e7a9c0b2d4f6e8a1c3e5b7d9f0a2c4e6b8d0f";
+  static final java.util.List<String> KEEP_283 = java.util.List.of(
+      "合并处理 2026123100001 2026123100002 2026123100003 2026123100004",
+      "金额 1000 2000 3000 4000 5000 6000 7000 8000 9000 2000",
+      "The customer requested a refund because the transfer was late",
+      "Transfer requested by customer because funds arrived late",
+      "TxID " + HASH,
+      "0x" + HASH,
+      "TxID:" + HASH);
+
+  @Test
+  @DisplayName("#283 多打的 7 条固定反例：原样输出")
+  void 反例原样() {
+    for (String keep : KEEP_283) assertThat(WalletMask.mask(keep)).as(keep).isEqualTo(keep);
+  }
+
+  @Test
+  @DisplayName("#285 复审 🟡1：TxHash 贴 64 位哈希，不会被当成 TRON 打掉前半截——专门放一个前 28 位没有 0 的哈希，再加 500 个随机哈希")
+  void TxHash贴哈希() {
+    String no0 = "9f2c4e6a8b1d1f3e5a7c9b1d3f5e7a9c1b2d4f6e8a1c3e5b7d9f1a2c4e6b8d1f";
+    assertThat(no0.substring(0, 28)).doesNotContain("0");
+    assertThat(WalletMask.mask("TxHash" + no0)).isEqualTo("TxHash" + no0);
+    assertThat(WalletMask.mask("TxHash" + no0.toUpperCase())).isEqualTo("TxHash" + no0.toUpperCase());
+    java.util.Random r = new java.util.Random(20261231L);
+    for (int i = 0; i < 500; i++) {
+      StringBuilder h = new StringBuilder();
+      for (int k = 0; k < 64; k++) h.append("0123456789abcdef".charAt(r.nextInt(16)));
+      String s = "TxHash" + h;
+      assertThat(WalletMask.mask(s)).as(s).isEqualTo(s);
+    }
+    // 真 TRON 后面贴着短的十六进制照样打（不是长串哈希）
+    assertThat(WalletMask.mask(TRON2 + "abc123")).isEqualTo("TQn9Y2…bLSEabc123");
   }
 }
