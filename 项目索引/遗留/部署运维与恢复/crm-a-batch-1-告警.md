@@ -14,3 +14,5 @@
 | 9 | 【A 未修】Resend API Key 的格式只核"≥ 16 个字、没有空格"，没查到官方格式说明【推断】（B8-1 ⑦） | 要 Amos 在 Resend 后台看一眼真 key 的样子（只说格式，不发值） |
 | 10 | 【A 未修】`CRM_EXCLUDED_COUNTRIES` 生产名单等 S-Q2（B8-1 ⑧） | 等 Amos 定 S-Q2 |
 | 11 | 【D 未修】主流程演示里执行人核对是放行的（CI 虚拟机既不是 SSH 也不是控制台），真核对靠 `deploy/crm.test.mjs`（B8-1 ⑨） | CI 里造不出真 SSH 登录；测试设施 |
+| 12 | 【D 未修】CI e2e-demo 的 demo-persist 在重启 mt5-sim 之后卡住 21 分钟的具体位置没查明（crm-a-batch#1#3）：证实是第 ② 步的同步调用（都经 `sim_call`），没查明是 docker exec 还是 /dev/tcp 回话 | 已给 `sim_call` 和 e2e 的同步调用加了上限；下次再卡会当场失败、看得到是哪条命令。再出现就按报错查 |
+| 13 | 【B 未修】`ops_call`（进 crm-app 的 /dev/tcp 调用，restore、demo-seed 等用）还没有上限，同样可能卡住 | restore 的有些步骤本来就慢，要先按每个端点定上限再加，不能一刀切 30 秒 |

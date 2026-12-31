@@ -1441,12 +1441,15 @@ d = json.loads(body); print(d["link"]); print(d["expiresAt"])' <<< "$out")
 
 # ---- 测试环境演示（crm-demo-env#1，Amos 2026-12-25"没有 MT5 测试服，做一个模拟数据出来，让我将 crm 跑起来"）----
 # 进 mt5-sim 容器调它自己的控制接口（127.0.0.1:8095；只在 crm-net 里，服务器上不映射到宿主机）。$1 方法 $2 路径 [$3 JSON]，输出 HTTP 响应原文
+# 一次 sim_call 最多等几秒（crm-a-batch#1#3：#289 同步 staging 后 CI e2e-demo 在 demo-persist 重启 mt5-sim 之后卡了 21 分钟、没有任何输出，
+# 卡在同步调用里——sim-restore / sim-mails / topup-sim 都经这里，以前 docker exec 和 cat 回话都不设上限）。超时当"问不了模拟器"，调用方照常报错、可以重试
+SIM_CALL_TIMEOUT=30
 sim_call() {
   local cid
-  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=mt5-sim | sed -n 1p)"
+  cid="$(timeout 20 docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=mt5-sim | sed -n 1p)"
   [ -n "$cid" ] || { say "mt5-sim 没在跑（测试环境才有它；先等 crm update 把它起来）"; return 4; }
   # shellcheck disable=SC2016 # 这段在容器里展开
-  printf '%s' "${3:-}" | docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat)
+  printf '%s' "${3:-}" | timeout -k 5 "$SIM_CALL_TIMEOUT" docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat)
 exec 3<>/dev/tcp/127.0.0.1/8095 || exit 9
 printf "%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "$1" "$2" "${#body}" "$body" >&3
 cat <&3' _ "$1" "$2"

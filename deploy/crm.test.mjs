@@ -5230,3 +5230,24 @@ test('crm-a-batch#1 PR-2（遗留"通知 4"的验证）：生产机上 web 被 O
   assert.match(update(sh, ds).stdout, /告警：web 被 OOM 杀过/);
   assert.equal(existsSync(join(sh, '.ops-queue')), false, '测试环境不进队列');
 });
+
+test('crm-a-batch#1#3 sim_call 有上限：docker exec 进 mt5-sim 卡住（模拟器刚重启、回话不来）时按 SIM_CALL_TIMEOUT 断开、当"问不了模拟器"返回非 0，不会把调用方（e2e 的同步调用）挂死', () => {
+  const bin = tmp('crm-bin-');
+  // 假 docker：ps 回一个容器号；exec 一直不回（模拟卡住）
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\ncase "$1" in ps) echo cid123 ;; exec) cat >/dev/null; exec sleep 600 ;; esac\n');
+  chmodSync(join(bin, 'docker'), 0o755);
+  const t0 = Date.now();
+  const r = spawnSync('bash', ['-c', 'source "$1"; set +e; SIM_CALL_TIMEOUT=2; out="$(sim_call POST /sim/demo/missing "{}")"; echo "rc=$? out=[$out]"', '_', CRM], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 30_000,
+  });
+  const took = Date.now() - t0;
+  assert.equal(r.error, undefined, '整个调用 30 秒内要返回');
+  assert.match(r.stdout, /rc=(124|137) out=\[\]/, r.stdout + r.stderr);
+  assert.ok(took < 15_000, `按 2 秒上限断开（实际 ${took} 毫秒）`);
+  // 默认上限 30 秒，docker ps 也有上限；sim-restore / sim-mails / topup-sim 都只经 sim_call 进模拟器
+  const src = readFileSync(CRM, 'utf8');
+  assert.match(src, /^SIM_CALL_TIMEOUT=30$/m);
+  assert.match(src, /timeout -k 5 "\$SIM_CALL_TIMEOUT" docker exec -i "\$cid"/);
+  assert.match(src, /cid="\$\(timeout 20 docker ps -q /);
+  assert.equal((src.match(/\/dev\/tcp\/127\.0\.0\.1\/8095/g) || []).length, 1, '进 mt5-sim 只有 sim_call 这一处');
+});
