@@ -29,9 +29,12 @@
 //
 // **这个检查能被怎么骗**：
 //   拦了（反例在 .test.mjs）：没写标记；标记写错（小写档位、E 档、全角空格、"未修复"、少了括号）；标记不在格子开头（写在句子中间）；
-//     一行两个标记；条目写成列表项而不是表格行；新加的文件；表格行缺了行首竖线以外的写法（行首有空格也算表格行）。
-//   拦不了（只能靠审查）：条目写成普通段落、缩进的列表项、写进 HTML 注释或代码块；档位定错（脚本不知道该是几档）；
-//     状态改成已修但其实没修；标题写得看不懂。
+//     一行两个标记；条目写成列表项而不是表格行；新加的文件；行首有空格的表格行；
+//     标记写在序号格或建议格、正文格没标（#281 审查 🟡1 / 🟢3）；省掉行首竖线的表格行（表头分隔行之后、空行之前有竖线的行）、
+//     "+ " 列表项、"1) " 编号项、扩展名大写的 .MD 文件（#281 审查 🟡2）。
+//   拦不了（只能靠审查）：条目写成普通段落、缩进的列表项（含列表项下的续行）、写进 HTML 注释或代码块；
+//     没有表头分隔行、也没有行首竖线的"表格"（Markdown 本身也不认它是表格）；扩展名不是 .md 的文件（.markdown、.txt）；
+//     档位定错（脚本不知道该是几档）；状态改成已修但其实没修；标题写得看不懂。
 import { readFileSync, readdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -100,25 +103,36 @@ export function cells(line) {
   return out;
 }
 
-function isTableRow(line) {
-  return clean(line).startsWith('|');
+/** 行里有没有没转义的竖线 */
+function hasPipe(line) {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '\\' && line[i + 1] === '|') { i++; continue; }
+    if (line[i] === '|') return true;
+  }
+  return false;
 }
 
+/** 表格行：行首是竖线；或者在表格里（表头分隔行之后、空行之前）、行里有没转义的竖线（GFM 允许省掉行首竖线，#281 审查 🟡2） */
+function isTableRow(line, inTable = false) {
+  return clean(line).startsWith('|') || (inTable && hasPipe(line));
+}
+
+/** 分隔行：|---|:--:| 这种；行首竖线可以省（---|---） */
 function isSeparator(line) {
-  if (!isTableRow(line)) return false;
+  if (!hasPipe(line)) return false;
   const cs = cells(line);
   return cs.length > 0 && cs.every((c) => {
     const t = clean(c);
-    return t.length > 0 && [...t].every((ch) => ch === '-' || ch === ':' || ch === ' ');
+    return t.length > 0 && [...t].every((ch) => ch === '-' || ch === ':' || ch === ' ') && t.includes('-');
   });
 }
 
-/** 顶格列表项：返回 { key, text }（key 是编号，没有就是空），不是返回 null */
+/** 顶格列表项（"- " "* " "+ " "1. " "1) "，#281 审查 🟡2 补了 + 和 1)）：返回 { key, text }（key 是编号，没有就是空），不是返回 null */
 export function listItem(line) {
-  if (line.startsWith('- ') || line.startsWith('* ')) return { key: '', text: line.slice(2) };
+  if (line.startsWith('- ') || line.startsWith('* ') || line.startsWith('+ ')) return { key: '', text: line.slice(2) };
   let k = 0;
   while (k < line.length && line[k] >= '0' && line[k] <= '9') k++;
-  if (k > 0 && line.slice(k, k + 2) === '. ') return { key: line.slice(0, k), text: line.slice(k + 2) };
+  if (k > 0 && (line.slice(k, k + 2) === '. ' || line.slice(k, k + 2) === ') ')) return { key: line.slice(0, k), text: line.slice(k + 2) };
   return null;
 }
 
@@ -146,40 +160,50 @@ export function parseFile(text) {
   const lines = text.split('\n');
   let inComment = false;
   let inFence = false;
+  let inTable = false;
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
     const no = i + 1;
     if (inFence) { if (clean(raw).startsWith('```')) inFence = false; continue; }
-    if (clean(raw).startsWith('```')) { inFence = true; continue; }
+    if (clean(raw).startsWith('```')) { inFence = true; inTable = false; continue; }
     if (inComment) { if (raw.includes('-->')) inComment = false; continue; }
     if (clean(raw).startsWith('<!--')) { if (!raw.includes('-->')) inComment = true; continue; }
+    if (clean(raw) === '') { inTable = false; continue; }
     let parts;
     let key = '';
-    if (isTableRow(raw)) {
-      if (isSeparator(raw)) continue;
-      if (i + 1 < lines.length && isSeparator(lines[i + 1])) continue; // 表头
+    const next = i + 1 < lines.length ? lines[i + 1].replace(/\r$/, '') : '';
+    if (isSeparator(raw)) { inTable = true; continue; }
+    if (hasPipe(raw) && isSeparator(next)) continue; // 表头（行首竖线可以省）
+    // 顶格列表项优先于"省掉行首竖线的表格行"（紧跟表格的 "- …a|b" 算列表项）
+    if (isTableRow(raw, inTable && !listItem(raw))) {
       parts = cells(raw);
     } else {
+      inTable = false;
       const li = listItem(raw);
       if (!li) continue;
       parts = [li.text];
       key = li.key;
     }
+    // 正文那一格：有序号格（两格以上）时是第 2 格，否则第 1 格。标记只认这一格开头（#281 审查 🟡1 / 🟢3：写在建议格、序号格不算）
+    const at = parts.length > 1 ? 1 : 0;
     const good = [];
     let bad = false;
     let inside = false;
+    let elsewhere = false;
     parts.forEach((c, k) => {
       const m = readMarker(c);
       if (m && m.bad) bad = true;
-      else if (m) good.push({ k, m });
+      else if (m && k === at) good.push({ k, m });
+      else if (m) elsewhere = true;
       else if (markerInside(c)) inside = true;
     });
     const text = clean(raw);
-    const keyCell = parts.length > 1 && !(good.length && good[0].k === 0);
+    const keyCell = parts.length > 1;
     if (keyCell) key = clean(parts[0]);
     const body = clean((keyCell ? parts.slice(1) : parts).map(clean).join(' | '));
-    if (good.length !== 1) {
-      if (good.length > 1) problems.push({ line: no, why: '一条只能有一个标记' });
+    if (good.length !== 1 || elsewhere) {
+      if (good.length + (elsewhere ? 1 : 0) > 1) problems.push({ line: no, why: '一条只能有一个标记' });
+      else if (elsewhere) problems.push({ line: no, why: '标记要写在正文那一格开头（有序号格时是第 2 格，否则第 1 格），不能写在序号格、建议格' });
       else if (bad) problems.push({ line: no, why: '标记写错了（要写成【A 未修】这样：档位 A/B/C/D、一个半角空格、状态 未修/已修/不改）' });
       else if (inside) problems.push({ line: no, why: '标记要写在正文那一格（或列表项）的开头，不能写在中间' });
       else problems.push({ line: no, why: '没有档位和状态标记（正文那一格开头写【A 未修】这样的标记）' });
@@ -201,7 +225,7 @@ export function leftoverFiles(root) {
     for (const n of readdirSync(d)) {
       const p = join(d, n);
       if (statSync(p).isDirectory()) walk(p);
-      else if (n.endsWith('.md')) out.push(relative(root, p).split(sep).join('/'));
+      else if (n.toLowerCase().endsWith('.md')) out.push(relative(root, p).split(sep).join('/'));
     }
   };
   walk(base);
@@ -372,7 +396,7 @@ export function parseCsv(text) {
 
 /** 给一行写上标记：表格行写进正文那一格（有序号格时是第 2 格，否则第 1 格）开头的空白之后；列表项写在"- "、"1. "之后 */
 export function addMarker(raw, mark) {
-  if (isTableRow(raw)) {
+  if (isTableRow(raw) || (hasPipe(raw) && !listItem(raw))) {
     const n = cells(raw).length;
     const target = n > 1 ? 1 : 0;
     // 找到第 target 格的起点（跳过行首空白和行首竖线，按没转义的竖线数格子）

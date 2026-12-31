@@ -338,3 +338,60 @@ test('migrate 自证：写标记的位置算错（标记吃掉了原文）时不
   assert.ok(r.problems.some((p) => p.includes('去掉标记后和迁移前不一样')), r.problems.join('\n'));
   assert.ok(!r.files.has('项目索引/遗留/资金/crm-a-1.md'));
 });
+
+test('#281 审查 🟡1 / 🟢3：标记只认正文那一格（有序号格时第 2 格，否则第 1 格）；写在建议格、序号格，正文格没标——报出来，总表标题不会取成建议格', () => {
+  // 正例：正文格有标记，建议格里另外写着【…】样子的文字以外的内容
+  assert.deepEqual(problemsOf(`${HEAD}| 1 | 【B 未修】正文。原文 | 建议照做 |\n`), []);
+  assert.match(problemsOf('| 只有一格 |\n')[0].why, /没有档位和状态标记/);
+  assert.equal(parseFile('| 【C 未修】只有一格的正文 |\n').items[0].title, '只有一格的正文');
+  // 反例：建议格
+  const p1 = problemsOf(`${HEAD}| 1 | 正文没标 | 【B 未修】建议格的标题 |\n`);
+  assert.equal(p1.length, 1);
+  assert.match(p1[0].why, /正文那一格开头.*不能写在序号格、建议格/);
+  // 反例：序号格
+  const p2 = problemsOf(`${HEAD}| 【A 未修】1 | 正文没标 | x |\n`);
+  assert.equal(p2.length, 1);
+  assert.match(p2[0].why, /不能写在序号格、建议格/);
+  // 反例：正文格和建议格都标了
+  const p3 = problemsOf(`${HEAD}| 1 | 【B 未修】正文 | 【A 未修】建议 |\n`);
+  assert.equal(p3.length, 1);
+  assert.match(p3[0].why, /只能有一个标记/);
+  // 整体走一遍 --check：退出码 1，报到行
+  const dir = repo({ '资金/crm-x-1.md': `${HEAD}| 1 | 正文没标 | 【B 未修】建议格 |\n` });
+  const r = check(dir);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /资金\/crm-x-1\.md:3/);
+});
+
+test('#281 审查 🟡2：省掉行首竖线的表格行、"+ " 列表项、"1) " 编号项、大写 .MD 文件——都认成条目，没标就报', () => {
+  // 省掉行首竖线的表格（GFM 认的写法）：表头 + 分隔行都没有行首竖线
+  const noPipe = '# | 事项 | 说明\n---|---|---\n1 | 没标的一条 | x\n2 | 【C 未修】标了的一条 | x\n';
+  const r1 = parseFile(noPipe);
+  assert.equal(r1.items.length, 2);
+  assert.deepEqual(r1.problems.map((p) => p.line), [3]);
+  assert.equal(r1.items[1].grade, 'C');
+  assert.equal(r1.items[1].key, '2');
+  // 行首有竖线的表头后面跟一行省掉竖线的
+  const mixed = `${HEAD}1 | 没标的省竖线行 | x\n| 2 | 【A 未修】有竖线 | x |\n`;
+  assert.deepEqual(problemsOf(mixed).map((p) => p.line), [3]);
+  // 空行以后的竖线段落不算表格（不误报）
+  assert.deepEqual(parseFile(`${HEAD}| 1 | 【A 未修】x | y |\n\n这句话里有 a|b 竖线\n`).problems, []);
+  // 紧跟表格的列表项仍是列表项
+  const li = parseFile(`${HEAD}| 1 | 【A 未修】x | y |\n- 【C 不改】列表 a|b\n`);
+  assert.deepEqual(li.problems, []);
+  assert.equal(li.items[1].grade, 'C');
+  // + 和 1)
+  assert.deepEqual(problemsOf('+ 没标的加号项\n+ 【D 未修】标了\n').map((p) => p.line), [1]);
+  const paren = parseFile('1) 没标的编号项\n2) 【B 已修】标了\n');
+  assert.deepEqual(paren.problems.map((p) => p.line), [1]);
+  assert.equal(paren.items[1].key, '2');
+  // 迁移的写标记也认这几种写法
+  assert.equal(addMarker('+ 加号项', '【C 未修】'), '+ 【C 未修】加号项');
+  assert.equal(addMarker('3) 编号项', '【C 未修】'), '3) 【C 未修】编号项');
+  assert.equal(addMarker('1 | 省竖线 | x', '【C 未修】'), '1 | 【C 未修】省竖线 | x');
+  // 大写 .MD：照样扫到
+  const dir = repo({ '资金/crm-y-1.MD': `${HEAD}| 1 | 没标 | x |\n` });
+  const r = check(dir);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /资金\/crm-y-1\.MD:3/);
+});
