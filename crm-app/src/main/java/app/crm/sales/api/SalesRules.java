@@ -18,12 +18,10 @@ public interface SalesRules {
 
   /**
    * 定第一段并返回销售（池里返回 null）。promoSalesId 是推广码所属 IB 的销售；country 是注册国家。
-   * 写 {@code sales_assignment_log} 一行，起点为空。
+   * 写 {@code sales_assignment_log} 一行，起点为空。createdAt 是这一行的记录时刻（注册时刻，调用方给；不是生效时刻）：
+   * 写段的类不自己取时间（{@code arch/EffectiveTimeOnlyTest}，crm-effective-time-scope 起管 sales 包）。
    */
-  Long firstSegment(long customerId, Long promoSalesId, String country);
-
-  /** 换销售/交接时补一段：先关当前段（effective_to），再开新段（起点用注入时钟的 MT5 UTC 秒） */
-  void newSegment(long customerId, Long salesId, String source);
+  Long firstSegment(long customerId, Long promoSalesId, String country, java.time.LocalDateTime createdAt);
 
   /**
    * 条件换段（AC-12-56、AC-12-60）：只有客户现在的销售还是 {@code expected}（都为空也算相等）才换，起点 = 调用方给的生效时刻 {@code at.mt5Utc()}
