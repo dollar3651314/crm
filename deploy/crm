@@ -737,13 +737,14 @@ cmd_install() {
   if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
     if [ "$prod" = 1 ]; then install_backup_tools; fi
     run systemctl daemon-reload
-    run systemctl enable --now crm-deploy.timer crm-nightly.timer
     if [ "$prod" = 1 ]; then
-      run systemctl enable --now crm-backup.timer
-      # 连接上限装不上（认不出网卡等）不挡安装：crm update 每分钟会再试、装不上就告警；harden-check 也列出来
+      # 连接上限先于定时器装（CI 第 1 次：定时器先开，第一次 crm update 看到规则还没装就补装并发了一封"规则不在"的告警）。
+      # 装不上（认不出网卡等）不挡安装：crm update 每分钟会再试、装不上就告警；harden-check 也列出来
       run systemctl enable crm-connlimit.service
       if [ "$DRY" = 0 ] && ! systemctl restart crm-connlimit.service; then say "提醒：连接上限没装上（sudo $CRM_HOME/crm connlimit status 看原因）"; fi
     fi
+    run systemctl enable --now crm-deploy.timer crm-nightly.timer
+    if [ "$prod" = 1 ]; then run systemctl enable --now crm-backup.timer; fi
   else
     say "（测试安装到 $CRM_SYSTEMD_DIR：不开定时器）"
   fi
@@ -2712,14 +2713,16 @@ connlimit_ensure() {
   connlimit_conf >/dev/null || { alert_mail config "连接上限没装：$(connlimit_conf)"; return 0; }
   connlimit_ok && return 0
   local out
-  if out="$(connlimit_apply 2>&1)"; then alert_mail config "连接上限规则不在或被改过（每个来源地址 $cl_max 个），已按配置重新装上：$out"
+  if out="$(connlimit_locked connlimit_apply 2>&1)"; then alert_mail config "连接上限规则不在或被改过（每个来源地址 $cl_max 个），已按配置重新装上：$out"
   else alert_mail config "连接上限规则不在，补装失败：$out（看 sudo iptables -L DOCKER-USER -n）"; fi
 }
+# 同一时刻只一个在改规则（crm-connlimit.service 和定时器的 crm update 可能同时跑：Docker 重启、刚装完时），两边都"先删再插"会插出两份
+connlimit_locked() { ( command -v flock >/dev/null 2>&1 && { flock -w 20 9 || { say "等不到连接上限的锁（$CRM_HOME/.connlimit.lock）"; exit 1; }; }; "$@" ) 9>"$CRM_HOME/.connlimit.lock"; }
 cmd_connlimit() {
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm connlimit …）"; exit 2; }
   case "${1:-}" in
-    apply) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_apply || exit 1 ;;
-    remove) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_remove || exit 1; say "已删掉 crm 的连接上限规则" ;;
+    apply) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_locked connlimit_apply || exit 1 ;;
+    remove) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_locked connlimit_remove || exit 1; say "已删掉 crm 的连接上限规则" ;;
     status) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_status || exit 1 ;;
     *) say "用法：sudo crm connlimit apply | remove | status"; exit 2 ;;
   esac

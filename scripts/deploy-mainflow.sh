@@ -98,13 +98,14 @@ DOCKER0_IP="$(ip -4 -o addr show docker0 | awk '{ split($4, a, "/"); print a[1];
 [ -n "$DOCKER0_IP" ] || fail "读不到 docker0 的地址"
 mapfile -t CL_RULE < <(bash -c 'source "$1"; connlimit_rule docker0 "$2" 8' _ "$HOME_DIR/crm" "$CL_PORT" | sed 's/^crm-connlimit$/crm-connlimit-test/')
 cl_count() { # 客户端容器里开 20 个连接都不关，数连上了几个
-  docker run --rm --network bridge crm-app:local bash -c 'n=0; for i in $(seq 1 20); do if exec {fd}<>"/dev/tcp/$1/$2"; then n=$((n + 1)); fi 2>/dev/null; done; echo "$n"' _ "$DOCKER0_IP" "$CL_PORT" 2>/dev/null
+  # crm-app 镜像的 ENTRYPOINT 是 java，要换成 bash（CI 第 1 次没换：docker run 失败、set -e 悄悄退出）
+  docker run --rm --network bridge --entrypoint bash crm-app:local -c 'n=0; for i in $(seq 1 20); do if exec {fd}<>"/dev/tcp/$1/$2"; then n=$((n + 1)); fi 2>/dev/null; done; echo "$n"' _ "$DOCKER0_IP" "$CL_PORT"
 }
-before="$(cl_count)"
+before="$(cl_count)" || fail "客户端容器没跑起来（没规则那次）"
 sudo iptables -I DOCKER-USER "${CL_RULE[@]}"
-limited="$(cl_count)"
+limited="$(cl_count)" || { sudo iptables -D DOCKER-USER "${CL_RULE[@]}" || true; fail "客户端容器没跑起来（有规则那次）"; }
 sudo iptables -D DOCKER-USER "${CL_RULE[@]}"
-after="$(cl_count)"
+after="$(cl_count)" || fail "客户端容器没跑起来（删掉规则那次）"
 docker rm -f crm-cl-srv >/dev/null; docker network rm crm-cl-test >/dev/null
 echo "没规则 $before 个、有规则 $limited 个、删掉规则 $after 个（每次 20 个连接）"
 [ "$before" = 20 ] || fail "没规则时应连上 20 个，实际 $before"
