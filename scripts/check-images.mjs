@@ -50,6 +50,14 @@ export function imageRefs(name, text) {
   return out;
 }
 
+/**
+ * Docker Hub 镜像的同一个名字：CI 的服务容器改写成 mirror.gcr.io/library/mysql（crm-ci-dockerhub#1），和编排里的 mysql、docker.io/library/mysql 是同一个镜像，
+ * 按同一个名字比 digest（不然 CI 和编排各钉各的、改一处忘了别处就核不出来了）
+ */
+export function hubName(name) {
+  return name.replace(/^(?:docker\.io|index\.docker\.io|registry-1\.docker\.io|mirror\.gcr\.io)\//, '').replace(/^library\//, '');
+}
+
 export function checkRefs(refs) {
   const problems = [];
   const seen = new Map();
@@ -63,7 +71,7 @@ export function checkRefs(refs) {
       problems.push(`${where}：${ref} 没有钉到 版本@sha256:digest`);
       continue;
     }
-    const key = `${m[1]}:${m[2]}`;
+    const key = `${hubName(m[1])}:${m[2]}`;
     const prev = seen.get(key);
     if (prev && prev.digest !== m[3]) problems.push(`${where}：${key} 的 digest 和 ${prev.where} 不一样`);
     else if (!prev) seen.set(key, { digest: m[3], where });

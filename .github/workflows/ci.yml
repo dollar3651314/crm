@@ -366,7 +366,8 @@ jobs:
     timeout-minutes: 20
     services:
       mysql:
-        image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+        # crm-ci-dockerhub#1：服务容器在第一步之前就拉，改不了 daemon 镜像源，直接写 mirror.gcr.io（同一个 digest，check-images 核和编排一致）
+        image: mirror.gcr.io/library/mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
           MYSQL_DATABASE: crm_test
@@ -377,7 +378,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 30
       # 第 1 批起：登录限次、验证码限次、后台会话最后活动时刻（和 deploy/compose.yml 同一个镜像）
       redis:
-        image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+        image: mirror.gcr.io/library/redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
         ports:
           - 6379:6379
         options: >-
@@ -481,6 +482,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
           persist-credentials: false
+      # crm-ci-dockerhub#1：先让 Docker 拉 Docker Hub 镜像走 mirror.gcr.io（没有的回 Docker Hub），免得匿名限次（#300 prod-mainflow 撞过 toomanyrequests）
+      - name: Docker Hub 镜像改走 mirror.gcr.io
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
         with:
           distribution: temurin
@@ -660,6 +664,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
           persist-credentials: false
+      # crm-ci-dockerhub#1：先让 Docker 拉 Docker Hub 镜像走 mirror.gcr.io（没有的回 Docker Hub），免得匿名限次（#300 prod-mainflow 撞过 toomanyrequests）
+      - name: Docker Hub 镜像改走 mirror.gcr.io
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
         with:
           distribution: temurin
@@ -736,6 +743,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
           persist-credentials: false
+      # crm-ci-dockerhub#1：先让 Docker 拉 Docker Hub 镜像走 mirror.gcr.io（没有的回 Docker Hub），免得匿名限次（#300 prod-mainflow 撞过 toomanyrequests）
+      - name: Docker Hub 镜像改走 mirror.gcr.io
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
         with:
           distribution: temurin
@@ -1022,6 +1032,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
           persist-credentials: false
+      # crm-ci-dockerhub#1：先让 Docker 拉 Docker Hub 镜像走 mirror.gcr.io（没有的回 Docker Hub），免得匿名限次（#300 prod-mainflow 撞过 toomanyrequests）
+      - name: Docker Hub 镜像改走 mirror.gcr.io
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
         with:
           distribution: temurin
@@ -1122,6 +1135,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
           persist-credentials: false
+      # crm-ci-dockerhub#1：先让 Docker 拉 Docker Hub 镜像走 mirror.gcr.io（没有的回 Docker Hub），免得匿名限次（#300 prod-mainflow 撞过 toomanyrequests）
+      - name: Docker Hub 镜像改走 mirror.gcr.io
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
         with:
           distribution: temurin
