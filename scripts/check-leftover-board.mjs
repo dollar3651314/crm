@@ -171,7 +171,7 @@ export function parseFile(text) {
     if (clean(raw) === '') { inTable = false; continue; }
     let parts;
     let key = '';
-    const next = i + 1 < lines.length ? lines[i + 1].replace(/\r$/, '') : '';
+    const next = i + 1 < lines.length ? (lines[i + 1].endsWith('\r') ? lines[i + 1].slice(0, -1) : lines[i + 1]) : '';
     if (isSeparator(raw)) { inTable = true; continue; }
     if (hasPipe(raw) && isSeparator(next)) continue; // 表头（行首竖线可以省）
     // 顶格列表项优先于"省掉行首竖线的表格行"（紧跟表格的 "- …a|b" 算列表项）
