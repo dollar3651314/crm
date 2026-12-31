@@ -93,7 +93,8 @@ function StatusTag({ s }: { s: string }) {
   return <Tag color={color}>{t(`funds.status.${s}`, { defaultValue: s })}</Tag>;
 }
 
-function Detail({ customerId, no, canFunds, onClose }: { customerId: number; no: string; canFunds: boolean; onClose: () => void }) {
+/** id：在列表里点的单号带着 id，按 id 取；从网址 ?xfer=单号 打开的没有 id，按单号取（子单号打开父单） */
+function Detail({ customerId, no, id, canFunds, onClose }: { customerId: number; no: string; id?: number; canFunds: boolean; onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const [d, setD] = useState<Row | null>(null);
   const [error, setError] = useState('');
@@ -101,10 +102,10 @@ function Detail({ customerId, no, canFunds, onClose }: { customerId: number; no:
   useEffect(() => {
     let live = true;
     setD(null); setError(''); setCopied(false);
-    api<Row>(`/api/admin/customers/${customerId}/transfers/no/${encodeURIComponent(no)}`).then((r) => { if (live) setD(r); })
-      .catch((e) => { if (live) setError(errorText(t, e)); });
+    const url = id != null ? `/api/admin/customers/${customerId}/transfers/${id}` : `/api/admin/customers/${customerId}/transfers/no/${encodeURIComponent(no)}`;
+    api<Row>(url).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setError(errorText(t, e)); });
     return () => { live = false; };
-  }, [customerId, no, t]);
+  }, [customerId, no, id, t]);
   if (error) return <Alert type="error" showIcon message={error} action={<Button size="small" onClick={onClose}>{t('cust.xfer.close')}</Button>} />;
   if (!d) return null;
   const portal = RUNNING.includes(d.status) ? 'processing' : d.status === 'DONE' ? 'done' : d.status.startsWith('PARTIAL') ? 'partial' : 'failed';
@@ -172,6 +173,8 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
   // 打开的详情记在网址 ?xfer=单号（R-06-26：可以发给同事）
   const [params, setParams] = useSearchParams();
   const open = params.get('xfer');
+  // 在列表里点开的记下 id（按 id 取详情）；网址带来的、或网址里的单号和它对不上时按单号取
+  const [openRow, setOpenRow] = useState<{ no: string; id: number } | null>(null);
   const setOpen = useCallback((no: string | null) => {
     setParams((old) => {
       const n = new URLSearchParams(old);
@@ -240,7 +243,7 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
           <span>{t('cust.xfer.statFailed', { n: stats.failed })}</span>
         </div>
       )}
-      {open && <Detail customerId={customerId} no={open} canFunds={canFunds} onClose={() => setOpen(null)} />}
+      {open && <Detail customerId={customerId} no={open} id={openRow?.no === open ? openRow.id : undefined} canFunds={canFunds} onClose={() => setOpen(null)} />}
       {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => void load(null)}>{t('cust.xfer.reload')}</Button>} />}
       {/* 第一次加载、还没有任何行：显示骨架，不渲染只有表头的空表（#171 e2e：加载中的空表在 390 宽下每列表头只有 44px，被排版检查量到）；已有行时翻页照旧在表上转圈 */}
       {!error && items.length === 0 && loading && <div data-testid="xf-loading"><Skeleton active title={false} paragraph={{ rows: 2 }} /></div>}
@@ -251,7 +254,7 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
       ) : (
         <Table<Row> size="small" rowKey="id" pagination={false} loading={loading} dataSource={items} scroll={{ x: 'max-content' }}
           columns={[
-            { title: t('cust.xfer.order'), dataIndex: 'txNo', render: (v: string, r) => <Button type="link" size="small" className="mono" onClick={() => setOpen(r.txNo)}>{v}</Button> },
+            { title: t('cust.xfer.order'), dataIndex: 'txNo', render: (v: string, r) => <Button type="link" size="small" className="mono" onClick={() => { setOpenRow({ no: r.txNo, id: r.id }); setOpen(r.txNo); }}>{v}</Button> },
             { title: t('cust.xfer.type'), dataIndex: 'type', render: (v: string) => t(`funds.type.${v}`, { defaultValue: v }) },
             { title: t('cust.xfer.path'), key: 'path', render: (_: unknown, r) => <Path r={r} /> },
             { title: t('cust.xfer.amountUsd'), dataIndex: 'amount' },

@@ -817,7 +817,7 @@ test('B6-11c 客户档案：有 KH-17 看到划转 / 互转（默认近 30 天�
       items: [parent, { id: 30, txNo: 'T2612070027', type: 'WALLET_TO_MT5', status: 'MANUAL', login: 5100231, toLogin: null, leg: null, amount: 1000, mt5Deal: null, reason: null, at: '2026-12-20 09:15:02' }],
       total: 2, next: null, stats: { count: 2, amount: 1150, running: 1, failed: 1, from: '2026-11-22', to: '2026-12-21' },
     }),
-    '/api/admin/customers/7/transfers/no/X2612040003': () => json({ ...parent, children: [
+    '/api/admin/customers/7/transfers/31': () => json({ ...parent, children: [
       { id: 32, txNo: 'T2612040011', type: 'TRANSFER_CHILD', status: 'DONE', login: 5100288, toLogin: null, leg: 1, amount: 150, mt5Deal: '88116502', reason: null, at: '2026-12-21 10:00:00' },
       { id: 33, txNo: 'T2612040012', type: 'TRANSFER_CHILD', status: 'FAILED', login: null, toLogin: 5100231, leg: 2, amount: 150, mt5Deal: null, reason: null, at: '2026-12-21 10:00:00' },
     ] }),
@@ -865,7 +865,7 @@ test('B6-11c 客户档案：财务（KH-17 + ZJ-01）详情里有"在资金管�
   loggedIn({
     '/api/admin/customers/7': () => json(DETAIL),
     '/api/admin/customers/7/transfers?size=20&span=30d': () => json({ items: [row], total: 1, next: null, stats: { count: 1, amount: 1000, running: 0, failed: 0, from: '2026-11-22', to: '2026-12-21' } }),
-    '/api/admin/customers/7/transfers/no/T2612070027': () => json(row),
+    '/api/admin/customers/7/transfers/30': () => json(row),
   }, FN);
   const { unmount } = renderAt('/customers/7');
   const card = await screen.findByTestId('cust-transfers', {}, LONG);

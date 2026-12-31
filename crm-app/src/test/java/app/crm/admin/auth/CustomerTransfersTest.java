@@ -164,8 +164,10 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     assertThat(customerTransfers.list(noKh15, c, 10, null, "all", null, null, null, null, "5100288").total()).as("没有 KH-15 不按登录号搜").isZero();
     assertThat(getOk(base + "&q=5100231", cs).get("total").asLong()).as("登录号整号：9 笔划转 + 31 天前那笔 + 互转（转入）").isEqualTo(11);
     assertThat(getOk(base + "&q=510023", cs).get("total").asLong()).as("登录号不做部分匹配").isZero();
+    long d1 = denials(cs);
     assertThat(raw(base + "&type=TRANSFER_CHILD", cs).getStatus()).as("子单不单独列，类型不认").isEqualTo(400);
     assertThat(raw(base + "&status=NOPE", cs).getStatus()).isEqualTo(400);
+    assertThat(denials(cs)).as("参数不对不记越权").isEqualTo(d1);
     assertThat(raw("/api/admin/customers/" + c + "/transfers?size=10", cs).getStatus()).as("每页 10").isEqualTo(200);
     assertThat(raw("/api/admin/customers/" + c + "/transfers?size=50", cs).getStatus()).as("每页 50").isEqualTo(200);
 
@@ -173,8 +175,10 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     assertThat(getOk("/api/admin/customers/" + c + "/transfers/no/" + leg1No, cs).get("id").asLong()).isEqualTo(parent);
     assertThat(getOk("/api/admin/customers/" + c + "/transfers/no/" + parentNo.toLowerCase(java.util.Locale.ROOT), cs).get("id").asLong()).isEqualTo(parent);
     String theirNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, theirs);
+    long d2 = denials(cs);
     assertThat(raw("/api/admin/customers/" + c + "/transfers/no/" + theirNo, cs).getStatus()).isEqualTo(404);
     assertThat(raw("/api/admin/customers/" + c + "/transfers/no/NOPE", cs).getStatus()).isEqualTo(404);
+    assertThat(denials(cs)).as("范围内别的客户的单号、不存在的单号：只 404 不记越权").isEqualTo(d2);
     // ② 人工处理人和原因：读审计里最近一次标完成 / 标失败（后一次为准），原因里的地址打码
     jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, reason, high_risk)"
         + " VALUES ('STAFF', ?, '财务甲', ?, '资金', 'fund_tx', ?, '资金单标完成', '先标完成', 1)", cs.id(), Timestamp.valueOf(now.minusMinutes(9)), String.valueOf(recent.get(0)));
