@@ -446,6 +446,13 @@ class Mt5ReconService implements ReconOps {
 
   /** 这个批次还没发过才发（重跑不重复发）；条件更新和发件箱同一事务，排不进发件箱就回滚、下次重跑再发 */
   private boolean mail(LocalDate day, String party, Run run) {
+    // crm-a-batch#2（遗留资金 A 第 3 条 ②）："对账差异"一个收件人都没有时不标已发（以前照样写 mailed_utc，配上收件人后重跑也不再发）；
+    // 页面保证每类至少 1 个，这里是兜底：记日志，配好收件人后重跑这一天再发
+    List<String> to = recipients.emailsOf(AlertCategory.RECON);
+    if (to.isEmpty()) {
+      log.warn("对账差异邮件没发：提醒邮箱\"对账差异\"类没有收件人（{} {}，配好后重跑再发）", day, party);
+      return false;
+    }
     try {
       Boolean sent = tx.execute(s -> {
         if (jdbc.update("UPDATE recon_batch SET mailed_utc = ? WHERE server_day = ? AND party = ? AND mailed_utc IS NULL",
@@ -470,7 +477,7 @@ class Mt5ReconService implements ReconOps {
           zh.append("- ").append(d.type()).append(" ").append(d.refNo()).append('\n');
           en.append("- ").append(d.type()).append(" ").append(d.refNo()).append('\n');
         }
-        mailer.alertList(TemplateKey.RECON_DIFF, recipients.emailsOf(AlertCategory.RECON), MailVars.of().put("day", day.toString()).put("party", party)
+        mailer.alertList(TemplateKey.RECON_DIFF, to, MailVars.of().put("day", day.toString()).put("party", party)
             .put("match", String.valueOf(run.matched)).put("diff", String.valueOf(run.found.size())).put("detail", zh.toString().strip(), en.toString().strip()));
         return true;
       });

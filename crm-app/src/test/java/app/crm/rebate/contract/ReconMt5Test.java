@@ -209,25 +209,40 @@ class ReconMt5Test extends CommissionCalcContractSupport {
 
   @Test
   @DisplayName("AC-38-19 AC-08-60 未知账号的成交：不出佣金明细；账号同步在受管组里见过的 → 对账差异一条\"crm 没有这个账号\"（关联号 = 登录号）；"
-      + "不受管组（demo\\x，补拉掩码 * 也拉进来了）的号同样有成交 → 不出差异（#114 审查 🔴1）")
+      + "不受管组（demo\\x，补拉掩码 * 也拉进来了）的号同样有成交 → 不出差异（#114 审查 🔴1）；"
+      + "遗留资金 A 第 3 条 ②（并进这条用例，不多造客户）：提醒邮箱\"对账差异\"类一个收件人都没有 → 有差异也不标已发、不发；配上收件人后重跑 → 发一封、标已发")
   void unknownLogin() {
-    long stranger = next();
-    long demo = next();
-    // 账号同步在受管组里见到 crm 没有的号会写一条 RECON 变更（MtSyncService）；demo\x 组的号同步不管，没有这一行
-    jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT', ?, 'login', NULL, ?, 'RECON', 'LOW', 'NEW', UTC_TIMESTAMP(3))",
-        stranger, String.valueOf(stranger));
-    strangers.add(stranger);
-    deal(demo, now.minusSeconds(350), 1, 1, w.eur, 10_000, 10_000);
-    CommissionCalcMt5Fake.Deal d = deal(stranger, now.minusSeconds(400), 1, 1, w.eur, 10_000, 10_000);
-    deal(stranger, now.minusSeconds(300), 1, 1, w.eur, 10_000, 10_000);
-    pull();
-    refillDone();
-    ReconOps.Batch b = recon.runMt5(day);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM commission_item WHERE deal = ?", Integer.class, d.deal())).isZero();
-    assertThat(diffs()).containsExactly("UNKNOWN_LOGIN " + stranger + " - - - - - 1");
-    assertThat(jdbc.queryForObject("SELECT login FROM recon_diff WHERE server_day = ? AND diff_type = 'UNKNOWN_LOGIN'", Long.class, Date.valueOf(day))).isEqualTo(stranger);
-    assertThat(b.diffs()).isEqualTo(1);
-    assertThat(b.matched()).as("三笔交易成交本身一致（demo 那笔也在补拉里）").isEqualTo(3);
+    List<String> others = jdbc.queryForList("SELECT email FROM alert_recipient WHERE category = 'RECON' AND email <> ?", String.class, RECIPIENT);
+    jdbc.update("DELETE FROM alert_recipient WHERE category = 'RECON'");
+    try {
+      long stranger = next();
+      long demo = next();
+      // 账号同步在受管组里见到 crm 没有的号会写一条 RECON 变更（MtSyncService）；demo\x 组的号同步不管，没有这一行
+      jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT', ?, 'login', NULL, ?, 'RECON', 'LOW', 'NEW', UTC_TIMESTAMP(3))",
+          stranger, String.valueOf(stranger));
+      strangers.add(stranger);
+      deal(demo, now.minusSeconds(350), 1, 1, w.eur, 10_000, 10_000);
+      CommissionCalcMt5Fake.Deal d = deal(stranger, now.minusSeconds(400), 1, 1, w.eur, 10_000, 10_000);
+      deal(stranger, now.minusSeconds(300), 1, 1, w.eur, 10_000, 10_000);
+      pull();
+      refillDone();
+      ReconOps.Batch b = recon.runMt5(day);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM commission_item WHERE deal = ?", Integer.class, d.deal())).isZero();
+      assertThat(diffs()).containsExactly("UNKNOWN_LOGIN " + stranger + " - - - - - 1");
+      assertThat(jdbc.queryForObject("SELECT login FROM recon_diff WHERE server_day = ? AND diff_type = 'UNKNOWN_LOGIN'", Long.class, Date.valueOf(day))).isEqualTo(stranger);
+      assertThat(b.diffs()).isEqualTo(1);
+      assertThat(b.matched()).as("三笔交易成交本身一致（demo 那笔也在补拉里）").isEqualTo(3);
+      // 没收件人：不标已发（变异：没收件人照样写 mailed_utc → 下面重跑后 0 封，本用例失败）
+      assertThat(b.mailed()).isFalse();
+      assertThat(batch()).endsWith(" 0");
+      assertThat(mails()).isZero();
+      jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('RECON', ?, UTC_TIMESTAMP(3))", RECIPIENT);
+      assertThat(recon.runMt5(day).mailed()).as("配上收件人重跑：发").isTrue();
+      assertThat(batch()).endsWith(" 1");
+      assertThat(mails()).isEqualTo(1);
+    } finally {
+      for (String e : others) jdbc.update("INSERT IGNORE INTO alert_recipient (category, email, created_at) VALUES ('RECON', ?, UTC_TIMESTAMP(3))", e);
+    }
   }
 
   @Test
