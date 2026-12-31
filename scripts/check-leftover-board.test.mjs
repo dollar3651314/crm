@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { parseFile, titleOf, collect, toCsv, board, main, readMarker, stripMarker, BOARD } from './check-leftover-board.mjs';
+import { parseFile, titleOf, collect, toCsv, board, main, readMarker, stripMarker, BOARD, migrate, addMarker, parseCsv } from './check-leftover-board.mjs';
 
 const made = [];
 test.after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -248,4 +248,93 @@ test('绕过：来源只是像 staging、目标只是名字带 main、没给来�
     const r = checkAgainst(dir, base, head);
     assert.equal(r.code, 1, `${base} ${head}`);
   }
+});
+
+// ---------------------------------------------------------------- --migrate（crm-leftover-board#3）
+
+/** 迁移前的一组遗留文件：表格（有转义竖线、CRLF 行）、列表项、两行一样的 */
+const RAW = {
+  '资金/crm-a-1.md': `${HEAD}| 1 | 一样 | x |\n| 1 | 一样 | x |\n| a\\|b | 带竖线 | y |\r\n`,
+  '其他/零散.md': '说明段落不算\n\n- 列表一\n12. 列表二：带编号\n',
+};
+
+/** 按当前仓库导出 CSV，再按 grades（按顺序）填档位、状态；带 BOM */
+function csvFor(dir, grades) {
+  const rows = parseCsv(toCsv(collect(dir).items));
+  rows.forEach((r, k) => { [r['档位'], r['状态']] = grades[k]; });
+  const f = (x) => '"' + String(x).split('"').join('""') + '"';
+  const head = Object.keys(rows[0]);
+  return '\uFEFF' + [head, ...rows.map((r) => head.map((h) => r[h]))].map((r) => r.map(f).join(',')).join('\r\n') + '\r\n';
+}
+
+function run(dir, argv) {
+  const lines = [];
+  const err = console.error;
+  console.error = (s) => lines.push(String(s));
+  try {
+    const code = main(argv, dir, (s) => lines.push(String(s)));
+    return { code, out: lines.join('\n') };
+  } finally {
+    console.error = err;
+  }
+}
+
+/** 遗留目录下所有文件的内容快照 */
+function snap(dir) {
+  return Object.fromEntries(Object.keys(RAW).map((f) => [f, readFileSync(join(dir, '项目索引/遗留', f), 'utf8')]));
+}
+
+const G5 = [['A', '未修'], ['B', '已修'], ['C', '不改'], ['D', '未修'], ['C', '未修']];
+
+test('--migrate：按指纹写上标记（正文那一格 / 列表项开头），去掉标记后每个文件逐行和迁移前一样；之后 --check 通过；已标的再跑一遍不动', () => {
+  const dir = repo(RAW);
+  const csv = join(dir, '分档.csv');
+  writeFileSync(csv, csvFor(dir, G5));
+  const r = run(dir, ['--migrate', csv]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /2 个文件、5 条写上了标记/);
+  const after = snap(dir);
+  // 文件按路径排序：其他/ 在 资金/ 前面
+  assert.equal(after['其他/零散.md'], '说明段落不算\n\n- 【A 未修】列表一\n12. 【B 已修】列表二：带编号\n');
+  assert.equal(after['资金/crm-a-1.md'], `${HEAD}| 1 | 【C 不改】一样 | x |\n| 1 | 【D 未修】一样 | x |\n| a\\|b | 【C 未修】带竖线 | y |\r\n`);
+  for (const f of Object.keys(RAW)) assert.deepEqual(after[f].split('\n').map(stripMarker), RAW[f].split('\n'), f);
+  assert.equal(check(dir).code, 0);
+  const again = run(dir, ['--migrate', csv]);
+  assert.equal(again.code, 0, again.out);
+  assert.deepEqual(snap(dir), after);
+  assert.equal(addMarker('|  只有一格  |', '【A 未修】'), '|  【A 未修】只有一格  |');
+  // CSV：两个双引号是一个双引号，字段里可以有逗号、换行（Excel 存出来的样子）
+  assert.deepEqual(parseCsv('\uFEFF"指纹","正文"\r\n"ab","x,""y""\n第二行"\r\n\r\n'), [{ 指纹: 'ab', 正文: 'x,"y"\n第二行' }]);
+});
+
+test('绕过：CSV 少一条、CSV 多一条找不到的指纹、档位写成 E、状态写成"未修复"、两个 CSV 给同一条不同档位——都列出来、退出码 1、一个文件都不改', () => {
+  const dir = repo(RAW);
+  const good = csvFor(dir, G5);
+  const lines = good.split('\r\n');
+  const cases = {
+    少一条: [lines.filter((_, k) => k !== 2).join('\r\n')],
+    多一条: [good + '"deadbeef0000","资金","x","1","","","A","未修"\r\n'],
+    E档: [good.replace('"A","未修"', '"E","未修"')],
+    未修复: [good.replace('"D","未修"', '"D","未修复"')],
+    两处不一样: [good, good.replace('"A","未修"', '"B","未修"')],
+  };
+  const want = { 少一条: /CSV 里没有这条/, 多一条: /deadbeef0000 在仓库里找不到/, E档: /档位 \/ 状态写错了/, 未修复: /档位 \/ 状态写错了/, 两处不一样: /两处给的不一样/ };
+  const before = snap(dir);
+  for (const [name, texts] of Object.entries(cases)) {
+    const files = texts.map((t, k) => { const p = join(dir, `${name}-${k}.csv`); writeFileSync(p, t); return p; });
+    const r = run(dir, ['--migrate', ...files]);
+    assert.equal(r.code, 1, name);
+    assert.match(r.out, want[name], name);
+    assert.match(r.out, /一个文件都没改/, name);
+    assert.deepEqual(snap(dir), before, name);
+  }
+  assert.equal(run(dir, ['--migrate']).code, 2);
+});
+
+test('migrate 自证：写标记的位置算错（标记吃掉了原文）时不写、报"去掉标记后和迁移前不一样"', () => {
+  const dir = repo(RAW);
+  const csv = csvFor(dir, G5);
+  const r = migrate(dir, [['x', csv]], (raw, mark) => raw.replace('一样', mark));
+  assert.ok(r.problems.some((p) => p.includes('去掉标记后和迁移前不一样')), r.problems.join('\n'));
+  assert.ok(!r.files.has('项目索引/遗留/资金/crm-a-1.md'));
 });

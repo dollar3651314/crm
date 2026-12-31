@@ -18,6 +18,10 @@
 //   node scripts/check-leftover-board.mjs --write [--ref origin/staging] [--now 时间]
 //                                                          生成总表写进 项目索引/遗留总表.md；有条目缺标记就不写、退出码 1。
 //   node scripts/check-leftover-board.mjs --print [--ref …]   同 --write，但打印到屏幕、不写文件（主会话现场取数）。
+//   node scripts/check-leftover-board.mjs --migrate 分档.csv [分档2.csv …]
+//                                                          一次性迁移（crm-leftover-board#3）：按 CSV 的"指纹"列给还没标的条目写上【档位 状态】（CSV 要有 指纹、档位、状态 三列，带不带 BOM 都行）。
+//                                                          不猜：没标的条目在 CSV 里找不到、CSV 里的指纹在仓库里找不到、档位或状态写错、同一指纹两个 CSV 给的不一样——
+//                                                          全部列出来、退出码 1、一个文件都不改。写之前自证：每个文件去掉标记后和迁移前逐行一样（行数、每行内容），不一样也不写。
 //   总表开头写"生成于 staging <ref 的版本号>，<UTC 时间>"；工作区里的遗留文件和 ref 不一样时加一句"工作区和它有差别"。
 //   功能 PR 不改总表（主会话每天开一个只刷新总表的 PR，发版 PR 里再刷一次），所以 CI 只跑 --check，不比总表。
 //
@@ -342,6 +346,105 @@ export function board(items, { ref, sha, now, dirty }) {
   return out.join('\n') + '\n';
 }
 
+/** 解析 CSV（RFC 4180：双引号包、两个双引号转义、字段里可以有逗号和换行）；去掉 BOM */
+export function parseCsv(text) {
+  const t = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let q = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) {
+      if (c === '"' && t[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c;
+      continue;
+    }
+    if (c === '"') q = true;
+    else if (c === ',') { row.push(cur); cur = ''; } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && t[i + 1] === '\n') i++;
+      row.push(cur); rows.push(row); row = []; cur = '';
+    } else cur += c;
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  const head = rows.shift() || [];
+  return rows.filter((r) => r.some((x) => x !== '')).map((r) => Object.fromEntries(head.map((h, k) => [h, r[k] ?? ''])));
+}
+
+/** 给一行写上标记：表格行写进正文那一格（有序号格时是第 2 格，否则第 1 格）开头的空白之后；列表项写在"- "、"1. "之后 */
+export function addMarker(raw, mark) {
+  if (isTableRow(raw)) {
+    const n = cells(raw).length;
+    const target = n > 1 ? 1 : 0;
+    // 找到第 target 格的起点（跳过行首空白和行首竖线，按没转义的竖线数格子）
+    let i = 0;
+    while (raw[i] === ' ' || raw[i] === '\t') i++;
+    if (raw[i] === '|') i++;
+    for (let k = 0; k < target; i++) {
+      if (raw[i] === '\\' && raw[i + 1] === '|') { i++; continue; }
+      if (raw[i] === '|') k++;
+    }
+    while (raw[i] === ' ' || raw[i] === '\t') i++;
+    return raw.slice(0, i) + mark + raw.slice(i);
+  }
+  const li = listItem(raw);
+  const at = raw.length - li.text.length;
+  let i = at;
+  while (raw[i] === ' ') i++;
+  return raw.slice(0, i) + mark + raw.slice(i);
+}
+
+/** --migrate 的核心（测试直接调；markWith 只给测试换成写错位置的版本，验自证）：返回 { problems: [文字], files: Map<相对路径, 新内容>, count } */
+export function migrate(root, csvTexts, markWith = addMarker) {
+  const problems = [];
+  const want = new Map();
+  for (const [name, text] of csvTexts) {
+    for (const r of parseCsv(text)) {
+      const fp = r['指纹'];
+      if (!fp) { problems.push(`${name}：有一行没有指纹`); continue; }
+      const mark = `【${r['档位']} ${r['状态']}】`;
+      const m = readMarker(mark);
+      if (!m || m.bad) { problems.push(`${name}：指纹 ${fp} 的档位 / 状态写错了（"${r['档位']}" / "${r['状态']}"）`); continue; }
+      if (want.has(fp) && want.get(fp) !== mark) problems.push(`指纹 ${fp}：两处给的不一样（${want.get(fp)} / ${mark}）`);
+      want.set(fp, mark);
+    }
+  }
+  const { items } = collect(root);
+  const used = new Set();
+  const byFile = new Map();
+  for (const it of items) {
+    if (it.grade) { used.add(it.fp); continue; } // 已经标好的不动
+    const mark = want.get(it.fp);
+    if (!mark) { problems.push(`${it.file}:${it.line}：CSV 里没有这条（指纹 ${it.fp}）：${[...stripMarker(it.body)].slice(0, 40).join('')}`); continue; }
+    used.add(it.fp);
+    if (!byFile.has(it.file)) byFile.set(it.file, []);
+    byFile.get(it.file).push({ line: it.line, mark });
+  }
+  for (const fp of want.keys()) if (!used.has(fp)) problems.push(`CSV 里的指纹 ${fp} 在仓库里找不到（条目改过字或删了）`);
+  const files = new Map();
+  let count = 0;
+  for (const [file, marks] of byFile) {
+    const before = readFileSync(join(root, file), 'utf8');
+    const lines = before.split('\n');
+    for (const { line, mark } of marks) {
+      const raw = lines[line - 1];
+      const cr = raw.endsWith('\r');
+      const body = cr ? raw.slice(0, -1) : raw;
+      lines[line - 1] = markWith(body, mark) + (cr ? '\r' : '');
+      count++;
+    }
+    const after = lines.join('\n');
+    // 自证：去掉标记后逐行和迁移前一样
+    const a = after.split('\n').map(stripMarker);
+    const b = before.split('\n');
+    if (a.length !== b.length || a.some((l, k) => l !== b[k])) { problems.push(`${file}：去掉标记后和迁移前不一样，不写`); continue; }
+    const re = parseFile(after);
+    const marked = new Set(marks.map((x) => x.line));
+    for (const p of re.problems) if (marked.has(p.line)) problems.push(`${file}:${p.line}：写上标记后还是不对：${p.why}`);
+    files.set(file, after);
+  }
+  return { problems, files, count };
+}
+
 function report(problems) {
   for (const p of problems) console.error(`${p.file}:${p.line}：${p.why}`);
 }
@@ -353,6 +456,20 @@ function arg(argv, name) {
 
 /** 命令行入口；返回退出码（测试直接调） */
 export function main(argv, root = process.cwd(), log = console.log) {
+  if (argv.includes('--migrate')) {
+    const k = argv.indexOf('--migrate');
+    const names = argv.slice(k + 1).filter((a) => !a.startsWith('--'));
+    if (!names.length) { console.error('--migrate 后面要给分档 CSV'); return 2; }
+    const r = migrate(root, names.map((n) => [n, readFileSync(n, 'utf8')]));
+    if (r.problems.length) {
+      for (const p of r.problems) console.error(p);
+      console.error(`迁移没做：${r.problems.length} 处对不上（一个文件都没改）`);
+      return 1;
+    }
+    for (const [file, text] of r.files) writeFileSync(join(root, file), text);
+    log(`迁移完：${r.files.size} 个文件、${r.count} 条写上了标记；每个文件去掉标记后和迁移前逐行一样`);
+    return 0;
+  }
   const { items, problems } = collect(root);
   if (argv.includes('--list')) {
     const csv = toCsv(items);
@@ -400,7 +517,7 @@ export function main(argv, root = process.cwd(), log = console.log) {
     else { writeFileSync(join(root, BOARD), md); log(`写好了 ${BOARD}：${items.length} 条`); }
     return 0;
   }
-  console.error('用法：--check | --list [--out 文件] | --write [--ref origin/staging] [--now 时间] | --print');
+  console.error('用法：--check | --list [--out 文件] | --write [--ref origin/staging] [--now 时间] | --print | --migrate 分档.csv …');
   return 2;
 }
 
