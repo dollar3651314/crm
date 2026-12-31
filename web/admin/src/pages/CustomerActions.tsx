@@ -6,11 +6,13 @@ import { ReasonModal } from './StaffPage';
 
 /**
  * 第 6 批 B6-11b 客户档案的两张卡片（原型 内部后台.html 客户档案"银行和钱包地址""备注"两个标签；现在的档案页是一列卡片，照现有写法做成卡片）：
- * - {@link AddressCard}：出金钱包地址（KH-06），有 KH-07 的每行有"停用…"（高危：二次确认 + 原因必填，原型 addrStop）；银行账户第一期没有（原型原文）。
+ * - {@link AddressCard}：出金钱包地址（KH-06，后端只给前 6 后 4，crm-scope-fix#1），有 KH-07 的每行有"停用…"（高危：二次确认 + 原因必填，原型 addrStop）；银行账户第一期没有（原型原文）。
  * - {@link NoteCard}：备注（KH-10），客户看不到；只能追加（原型 noteAdd）。
  */
 
 interface AddressRow {
+  /** 停用时传回去的那张出金单（后端不收地址原文） */
+  ref: number;
   chain: string;
   address: string;
   firstUsedAt: string;
@@ -48,7 +50,7 @@ export function AddressCard({ customerId, canBlock }: { customerId: number; canB
         <p className="hint">{t('cust.b.addrEmpty')}</p>
       ) : (
         !error && (
-          <Table<AddressRow> size="small" rowKey={(r) => `${r.chain}|${r.address}`} loading={loading} dataSource={rows} pagination={false} scroll={{ x: 'max-content' }}
+          <Table<AddressRow> size="small" rowKey={(r) => r.ref} loading={loading} dataSource={rows} pagination={false} scroll={{ x: 'max-content' }}
             columns={[
               { title: t('cust.b.chain'), dataIndex: 'chain' },
               { title: t('cust.b.address'), dataIndex: 'address', render: (v: string) => <span className="mono">{v}</span> },
@@ -65,7 +67,7 @@ export function AddressCard({ customerId, canBlock }: { customerId: number; canB
       <ReasonModal open={!!target} title={t('cust.b.blockTitle')} warn={t('cust.b.blockWarn', { address: target?.address ?? '' })} okText={t('cust.b.blockOk')}
         onCancel={() => setTarget(null)}
         onOk={async (reason) => {
-          await api(`/api/admin/customers/${customerId}/withdraw-addresses/block`, { chain: target?.chain, address: target?.address, reason });
+          await api(`/api/admin/customers/${customerId}/withdraw-addresses/block`, { ref: target?.ref, reason });
           setTarget(null);
           setDone(t('cust.b.blockDone'));
           await load();

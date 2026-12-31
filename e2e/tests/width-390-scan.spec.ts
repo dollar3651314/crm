@@ -105,8 +105,8 @@ const ADMIN_DATA: Record<string, unknown> = {
     salesId: 3, salesName: LONG, parentIbName: LONG, parentIbNo: 'C8M3QZ7KD2X1', tags: [], createdAt: '2026-12-09T11:00', refSource: 'PROMO_LINK', kycVerifiedAt: '2026-12-09T12:00:00',
     lastLoginAt: null, lastFollowUp: null, lastFollowUpAt: null, promoCode: 'IB1A2B3C4D', kycLocked: false, followUps: [],
     accounts: [{ login: 5100231, group: 'real\\std', leverage: 100, status: 'ACTIVE' }], ibId: null },
-  '/api/admin/customers/7/withdraw-addresses': { items: [{ chain: 'TRC20', address: ADDR, firstUsedAt: '2026-12-08 09:00:00', blocked: false },
-    { chain: 'ERC20', address: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F', firstUsedAt: '2026-12-08 09:00:00', blocked: true }] },
+  '/api/admin/customers/7/withdraw-addresses': { items: [{ ref: 1, chain: 'TRC20', address: 'TQn9Y2…MwXz', firstUsedAt: '2026-12-08 09:00:00', blocked: false },
+    { ref: 2, chain: 'ERC20', address: '0x71C7…976F', firstUsedAt: '2026-12-08 09:00:00', blocked: true }] },
   '/api/admin/customers/sales-options': { items: [{ id: 3, name: LONG, status: 'ACTIVE' }, { id: 4, name: 'Sari', status: 'ACTIVE' }], dstFreeze: false },
 };
 

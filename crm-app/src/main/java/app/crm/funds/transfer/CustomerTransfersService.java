@@ -71,10 +71,10 @@ public class CustomerTransfersService {
     return n != null && n > 0;
   }
 
-  /** LB-11：像钱包地址的串（0x + 40 位十六进制、T 开头 34 位 base58）只留前 6 后 4 */
+  /** LB-11：像钱包地址的串（0x + 40 位十六进制、T 开头 34 位 base58）只留前 6 后 4（资金管理的划转列表、全部流水的原因也用，crm-scope-fix#1） */
   static final java.util.regex.Pattern WALLET = java.util.regex.Pattern.compile("0x[0-9a-fA-F]{40}|T[1-9A-HJ-NP-Za-km-z]{33}");
 
-  static String maskWallets(String text) {
+  public static String maskWallets(String text) {
     if (text == null) return null;
     return WALLET.matcher(text).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(m.group().substring(0, 6) + "…" + m.group().substring(m.group().length() - 4)));
   }
