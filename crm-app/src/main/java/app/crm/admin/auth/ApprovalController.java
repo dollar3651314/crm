@@ -1,7 +1,7 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
-import app.crm.admin.api.NoDataScope;
+import app.crm.admin.api.DataScoped;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
@@ -45,8 +45,8 @@ class ApprovalController {
     this.production = ProductionGuard.isProduction(env);
   }
 
-  @NoDataScope("现在只按审批类型的权限点（SP-0x）过滤；带客户的单（KYC）按客户归属过滤（R-31-02、TZ-9）还没做，"
-      + "等数据范围接客户的批次改成 @DataScoped（项目索引第 9 节待办）")
+  /** 按审批类型的权限点 + 看的人的客户数据范围过滤（crm-scope-fix#1）：涉及的客户都在范围里才列；不涉及客户的类型只按权限点 */
+  @DataScoped
   @GetMapping("/api/admin/approvals")
   Map<String, Object> list(@RequestParam(defaultValue = "mine") String tab, @RequestParam(required = false) String span,
       @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {

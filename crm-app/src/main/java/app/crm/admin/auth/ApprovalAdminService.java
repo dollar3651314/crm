@@ -5,6 +5,7 @@ import app.crm.admin.api.ApprovalDecisions;
 import app.crm.approval.api.Approval;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.approval.api.ClaimExpiredException;
+import app.crm.approval.api.CustomerScope;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.error.BizException;
@@ -43,8 +44,11 @@ public class ApprovalAdminService implements ApprovalDecisions {
   /** "通过"用的事务：超时 {@link #APPROVE_TX_TIMEOUT_SECONDS} 秒 */
   private final TransactionTemplate approveTx;
 
-  ApprovalAdminService(StaffAuthRepo repo, ApprovalCenter center, PlatformTransactionManager txm) {
+  private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+  ApprovalAdminService(StaffAuthRepo repo, ApprovalCenter center, PlatformTransactionManager txm, org.springframework.jdbc.core.JdbcTemplate jdbc) {
     this.repo = repo;
+    this.jdbc = jdbc;
     this.center = center;
     this.tx = new TransactionTemplate(txm);
     this.approveTx = new TransactionTemplate(txm);
@@ -68,7 +72,19 @@ public class ApprovalAdminService implements ApprovalDecisions {
 
   Target locate(AdminContext ctx, long id) {
     long roleId = locateRole(ctx);
-    return new Target(roleId, center.locate(id));
+    return new Target(roleId, scopedLocate(ctx, id));
+  }
+
+  /** 事务外定位并核对数据范围（crm-scope-fix#1）：范围外 404，和没有这张单一样；这时还没锁、没写任何东西 */
+  private ApprovalCenter.Located scopedLocate(AdminContext ctx, long id) {
+    ApprovalCenter.Located l = center.locate(id);
+    center.requireInScope(scope(ctx), ctx.staffId(), l);
+    return l;
+  }
+
+  /** 看的人的客户数据范围 */
+  CustomerScope scope(AdminContext ctx) {
+    return AdminCustomerScope.of(jdbc, ctx);
   }
 
   /**
@@ -107,7 +123,7 @@ public class ApprovalAdminService implements ApprovalDecisions {
     if (role == null || s.roleId() != role.id() || !"ACTIVE".equals(role.status())) {
       throw new BizException(403, "NO_PERMISSION", "你的权限刚被修改，请刷新后再试");
     }
-    return new Reviewer(s.id(), s.name(), s.emailLc(), "sa".equals(role.code()), Set.copyOf(perms), s.linkedCustomerId(), ctx.ip());
+    return new Reviewer(s.id(), s.name(), s.emailLc(), "sa".equals(role.code()), Set.copyOf(perms), s.linkedCustomerId(), ctx.ip(), scope(ctx));
   }
 
   /** 只读接口用的身份：按会话里的权限点（每次请求现查），不加锁 */
@@ -115,7 +131,7 @@ public class ApprovalAdminService implements ApprovalDecisions {
     if (ctx.testAdmin()) throw new BizException(403, "TEST_ADMIN_FORBIDDEN", "测试管理员不能审批");
     StaffAuthRepo.Reviewing s = repo.reviewer(ctx.staffId());
     return new Reviewer(ctx.staffId(), ctx.name(), s == null ? "" : s.emailLc(), ctx.superAdmin(), ctx.effectivePerms(), s == null ? null : s.linkedCustomerId(),
-        ctx.ip());
+        ctx.ip(), scope(ctx));
   }
 
   /** 写进审批单、审计的文字：必填（按看不见的字判）、最多 max 个字、不能有控制 / 方向控制 / 看不见的字；multiline 时可以换行（\r\n 统一成 \n） */
@@ -172,7 +188,7 @@ public class ApprovalAdminService implements ApprovalDecisions {
       String code;
       try {
         // 每张单事务外定位（规则 15）；没有 / 看不出类型 → 404 码跳过，和以前在 claimOne 里一样
-        Target l = new Target(locateRole(ctx), center.locate(id));
+        Target l = new Target(locateRole(ctx), scopedLocate(ctx, id));
         code = tx.execute(st -> center.claimOne(lockReviewer(ctx, l.roleId()), l.approval()));
       } catch (BizException e) {
         if (e.status() == 401 || e.status() == 403) throw e;
