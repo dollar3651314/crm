@@ -160,6 +160,19 @@ class ApprovalScopeTest extends ApprovalTestSupport {
     post("/api/admin/approvals/" + theirs + "/approve", me).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"));
     post("/api/admin/approvals/" + theirs + "/reject", me, Map.of("reason", "材料不全")).andExpect(status().isNotFound());
     post("/api/admin/kyc/approvals/" + theirs + "/reject", me, AdminKycTest.rejectBody("SELFIE", "UNREADABLE", null, null)).andExpect(status().isNotFound());
+    // #278 审查 🔴1：KYC 专用驳回在核范围之前做逐项检查，范围外的人能用 400 / 404 的区别探出单子存在、证件类型（PASSPORT 回 400 = 身份证）。
+    // 现在不管驳回项写什么，范围外和"没有这张单"回的一字不差（状态、错误码、文案），单子、驳回项、审计都不变
+    long noSuch = count("SELECT COALESCE(MAX(id), 0) FROM approval") + 100000;
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    for (Map<String, Object> bad : List.of(AdminKycTest.rejectBody("BOGUS", "UNREADABLE", null, null), AdminKycTest.rejectBody("PASSPORT", "UNREADABLE", null, null),
+        AdminKycTest.rejectBody("ID_FRONT", "BOGUS", null, null), AdminKycTest.rejectBody("SELFIE", "", null, null),
+        AdminKycTest.rejectBody("SELFIE", "OTHER", null, null))) {
+      String out = post("/api/admin/kyc/approvals/" + theirs + "/reject", me, bad).andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+      String missing = post("/api/admin/kyc/approvals/" + noSuch + "/reject", me, bad).andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+      assertThat(out).as("范围外和不存在一字不差：%s", bad).isEqualTo(missing);
+    }
+    assertThat(trace(theirs)).isEqualTo(claimed);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("探测不写审计").isEqualTo(audits);
     post("/api/admin/approvals/" + theirs + "/release", me, Map.of("reason", "放弃")).andExpect(status().isNotFound());
     assertThat(trace(theirs)).isEqualTo(claimed);
     assertThat(count("SELECT COUNT(*) FROM kyc_reject_item WHERE application_id = ?", otherApp)).isZero();
@@ -182,13 +195,71 @@ class ApprovalScopeTest extends ApprovalTestSupport {
     assertThat(statusOf(mine)).isEqualTo("APPROVED");
   }
 
+  /** 直接插 n 张待领取的调账审批单（客户 customerId、截止 deadlineHours 小时后、系统发起），返回单号前缀；造量用，收尾由 stowOldApprovals 撤回 */
+  String bulkAdjustments(int n, long customerId, int deadlineHours) {
+    String tag = "APR-PG" + (SEQ.incrementAndGet() % 1_000_000) + "-";
+    jdbc.update("INSERT INTO approval (approval_no, type, ref_id, summary, payload_json, initiator_type, initiator_id, initiator_name, status, deadline_at_utc, created_at)"
+        + " WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)"
+        + " SELECT CONCAT(?, i), 'ADJUSTMENT', CONCAT('pg', i), '翻页造量', JSON_OBJECT('customerId', ?), 'SYSTEM', NULL, '系统', 'PENDING',"
+        + " TIMESTAMPADD(HOUR, ?, UTC_TIMESTAMP(3)), UTC_TIMESTAMP(3) FROM n", n, tag, customerId, deadlineHours);
+    return tag;
+  }
+
+  @Test
+  @DisplayName("#278 审查 🟡1：列表最多 500 张、按页取再过滤——范围外 1000 张排在前面，名下那张在第 3 页照样列出；名下凑够 601 张时列表正好 500 张、角标 601、首页待办 601")
+  void 列表翻页() throws Exception {
+    String own = role("OWN", "SP-01", "ZJ-08");
+    Who me = who(own, "翻页审核人");
+    Who other = who(own, "翻页别的销售");
+    long mineC = customerOf(me.id());
+    long theirC = customerOf(other.id());
+    bulkAdjustments(1000, theirC, 1);
+    String mineTag = bulkAdjustments(1, mineC, 2);
+    long mine = count("SELECT id FROM approval WHERE approval_no = ?", mineTag + "1");
+    List<Long> first = ids(getOk("/api/admin/approvals?tab=mine", me));
+    assertThat(first).as("前 1000 张都是范围外的，名下那张在第 3 页").containsExactly(mine);
+    assertThat(getOk("/api/admin/approvals/badge", me).get("n").asLong()).isEqualTo(1);
+
+    bulkAdjustments(600, mineC, 3);
+    List<Long> full = ids(getOk("/api/admin/approvals?tab=mine", me));
+    assertThat(full).hasSize(500).contains(mine).doesNotHaveDuplicates();
+    assertThat(getOk("/api/admin/approvals/badge", me).get("n").asLong()).isEqualTo(601);
+    assertThat(todoCount(me)).isEqualTo(601);
+  }
+
+  @Test
+  @DisplayName("#278 审查 🟡2：我的待办里\"我领着的\"那一半（标签数 mine、早于时间段的 olderMine）也按范围数：客户改归别人以后都不算了")
+  void 我领着的按范围数() throws Exception {
+    String own = role("OWN", "SP-01", "ZJ-08");
+    Who me = who(own, "领着审核人");
+    Who other = who(own, "领着别的销售");
+    long c1 = customerOf(me.id());
+    long c2 = customerOf(me.id());
+    long a1 = count("SELECT id FROM approval WHERE approval_no = ?", bulkAdjustments(1, c1, 5) + "1");
+    long a2 = count("SELECT id FROM approval WHERE approval_no = ?", bulkAdjustments(1, c2, 5) + "1");
+    // 造量的单没有真的调账单，领取锁业务单会失败：直接写成"我领着"（领取 30 分钟内有效）
+    jdbc.update("UPDATE approval SET status = 'CLAIMED', claimed_by = ?, claimed_by_name = ?, claimed_at = UTC_TIMESTAMP(3) WHERE id IN (?, ?)", me.id(), "领着审核人", a1, a2);
+    // 两张都算"早于近 30 天"
+    jdbc.update("UPDATE approval SET created_at = TIMESTAMPADD(DAY, -60, UTC_TIMESTAMP(3)) WHERE id IN (?, ?)", a1, a2);
+    JsonNode badge = getOk("/api/admin/approvals/badge", me);
+    assertThat(badge.get("n").asLong()).isZero();
+    assertThat(badge.get("mine").asLong()).as("领着的 2 张").isEqualTo(2);
+    assertThat(getOk("/api/admin/approvals?tab=mine&span=30d", me).get("olderMine").asLong()).isEqualTo(2);
+
+    jdbc.update("UPDATE customer SET sales_id = ? WHERE id = ?", other.id(), c2);
+    badge = getOk("/api/admin/approvals/badge", me);
+    assertThat(badge.get("mine").asLong()).as("客户改归别人：领着的那张也不算了").isEqualTo(1);
+    assertThat(getOk("/api/admin/approvals?tab=mine&span=30d", me).get("olderMine").asLong()).isEqualTo(1);
+    assertThat(ids(getOk("/api/admin/approvals?tab=mine&span=all", me))).contains(a1).doesNotContain(a2);
+  }
+
   @Test
   @DisplayName("本团队（TEAM）：同队同事名下客户的单看得到、能领；别的团队的 404、列表和角标不算；没有团队的 TEAM 退成只看本人")
   void 本团队看同队() throws Exception {
     String teamRole = role("TEAM");
     String ownRole = role("OWN");
     Who sa = who("sa", "范围超管");
-    // 队长先不登录：团队成员在登录（认证）时读，调好团队再登录（同一 30 秒里重登会撞 2FA 防重放）
+    // 队长先不登录：团队成员每次请求都重读（AdminAuthService.teamOf），这里只是为了只登录一次——同一 30 秒里重登会撞 2FA 防重放
     Staff leadStaff = staff(teamRole, "队长");
     Staff mate = staff(ownRole, "同队销售");
     Staff outsider = staff(ownRole, "别队销售");

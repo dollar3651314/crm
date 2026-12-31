@@ -76,6 +76,9 @@ public class AdminKycController {
     // 现在：先不加锁核对是不是 KYC 单、逐项检查入参（证件类型建单后不变，不加锁读），再交审批中心按顺序锁好、核对状态（已结束、撤回、挂起、不是自己领着的都在那里拒），
     // 锁好之后才写逐项原因（处理器 onRejected 再读它们），同一个事务
     Long applicationId = kycApplicationOf(approvalId);
+    // crm-scope-fix#1（#278 审查 🔴1）：逐项检查之前先按认证单的客户核数据范围——逐项检查要读证件类型，先查会让范围外的人用 400 / 404 的区别
+    // 探出单子存不存在、证件类型是什么；范围外和"没有这张认证单"一字不差
+    applicationInScope(AdminContext.of(req), applicationId, "NOT_FOUND", "没有这张认证单");
     String docType = jdbc.queryForObject("SELECT doc_type FROM kyc_application WHERE id = ?", String.class, applicationId);
     List<String> allowed = KycReject.itemsFor(docType);
     List<KycReject.Entry> entries = new java.util.ArrayList<>();
