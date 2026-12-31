@@ -80,8 +80,26 @@ public class TopUpCallbackService {
    * 超过 60 秒基本是 TopUP 重发（crm 回错、超时）——这时 TopUP 的到账时刻才是钱真正到的时候，按"现在"记会把中途换了销售的入金记给新销售。
    * 门槛内仍用 MT5 时钟，是为了和销售分配段同一把钟（TopUP 时钟和 MT5 时钟的差没取样）。
    */
-  @Value("${crm.payment.topup.callback-late-seconds:60}")
   long lateSeconds = 60;
+
+  /** 门槛的合法范围（crm-a-batch#2#8，#312 审查 🟢2）：写错（0、负数、超过上限）就拒绝启动，不悄悄用一个怪值 */
+  static final long LATE_SECONDS_MIN = 1;
+  /**
+   * 上限 1 小时：门槛内的回调都按"现在"记，门槛太大就等于没有门槛（迟到一小时内的重发都会记给新销售）；
+   * 正常回调几秒内就到，要调大到一小时以上说明 TopUP 那边出了别的问题，该去查而不是放宽
+   */
+  static final long LATE_SECONDS_MAX = 3600;
+
+  @Value("${crm.payment.topup.callback-late-seconds:60}")
+  void setLateSeconds(long v) {
+    this.lateSeconds = checkLateSeconds(v);
+  }
+
+  static long checkLateSeconds(long v) {
+    if (v < LATE_SECONDS_MIN || v > LATE_SECONDS_MAX)
+      throw new IllegalStateException("crm.payment.topup.callback-late-seconds 要在 " + LATE_SECONDS_MIN + "～" + LATE_SECONDS_MAX + " 秒之间，现在是 " + v);
+    return v;
+  }
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,

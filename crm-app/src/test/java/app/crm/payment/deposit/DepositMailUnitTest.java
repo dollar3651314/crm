@@ -167,6 +167,21 @@ class DepositMailUnitTest {
   }
 
   @Test
+  @DisplayName("crm-a-batch#2#8（#312 审查 🟢2）：迟到门槛只许 1～3600 秒，写错（0、负数、超上限）拒绝启动；Spring 经 setter 注入，同一个检查")
+  void 门槛范围() {
+    assertThat(TopUpCallbackService.checkLateSeconds(1)).isEqualTo(1);
+    assertThat(TopUpCallbackService.checkLateSeconds(60)).isEqualTo(60);
+    assertThat(TopUpCallbackService.checkLateSeconds(3600)).isEqualTo(3600);
+    for (long bad : new long[] {0, -1, 3601})
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> TopUpCallbackService.checkLateSeconds(bad))
+          .as("门槛 %d", bad).isInstanceOf(IllegalStateException.class).hasMessageContaining("callback-late-seconds");
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.setLateSeconds(0)).isInstanceOf(IllegalStateException.class);
+    assertThat(service.lateSeconds).as("写错的值没被收下").isEqualTo(60);
+    service.setLateSeconds(120);
+    assertThat(service.lateSeconds).isEqualTo(120);
+  }
+
+  @Test
   @DisplayName("crm-a-batch#2#7（#302 复审 🟢3）：回调入口的两个时刻 times()——迟到、不迟到、解析不出（固定时钟 08:00:00，不碰数据库）")
   void 回调入口的时刻() throws Exception {
     tools.jackson.databind.json.JsonMapper m = tools.jackson.databind.json.JsonMapper.builder().build();

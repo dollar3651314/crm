@@ -83,6 +83,7 @@ crm:
       secret: ${CRM_TOPUP_SECRET:}
       # 回调"迟到"的门槛（秒）：crm 收到回调时比 TopUP 给的到账时刻晚了超过它（多半是 TopUP 重发），业绩按 TopUP 到账时刻记，否则按 MT5 时钟"现在"记。
       # 60 秒：正常回调几秒内就到、时钟偏差在秒级，60 秒远大于两者；TopUP 时刻在将来时一律按现在记（crm-a-batch#2#6、#2#7）
+      # 只许 1～3600，写错拒绝启动（超过 1 小时就等于没有门槛；crm-a-batch#2#8）
       callback-late-seconds: 60
   # 邮件：smtp 或 fake（SMTP 模拟）
   mail:
