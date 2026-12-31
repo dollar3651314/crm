@@ -111,7 +111,7 @@ class PortalHttpTest {
     long id = customers.create(new Customers.NewCustomer(email, email, encoder.encode(PASSWORD), "TH", null, null, null, "NATURAL", null, "127.0.0.1", at));
     customers.markEmailVerified(id, at);
     wallets.createBoth(id);
-    sales.firstSegment(id, null, "TH");
+    sales.firstSegment(id, null, "TH", java.time.LocalDateTime.of(2026, 12, 1, 3, 0));
     return id;
   }
 
