@@ -122,6 +122,29 @@ test('base 上已经拆过：跳过（返回 null）', () => {
   assert.equal(verify(d, migrated), null);
 });
 
+test('#281 审查 🔴1：已拆过的第 7 / 9 节里多出说明以外的一行——base 或 head 带上都直接报这一行（不再静默不跳过、报几百行"多了"）', () => {
+  const d = dir();
+  split(d);
+  const migrated = readFileSync(join(d, '项目索引.md'), 'utf8');
+  const extra = '每条遗留的正文开头写【档位 状态】，CI 会查';
+  const withLine = (sec) => migrated.split('\n').flatMap((l) => (l === sec ? [l, extra] : [l])).join('\n');
+  for (const sec of [S7, S9]) {
+    const bad = withLine(sec);
+    // base 带上：报 base，且只有这一条
+    const pb = verify(d, bad, migrated);
+    assert.equal(pb.length, 1, sec);
+    assert.match(pb[0], /^base 的 .*已经拆过.*多了一行：每条遗留的正文开头写/);
+    assert.match(pb[0], /写进项目地图/);
+    // head 带上（本 PR 自己加这句）：报 head
+    const ph = verify(d, migrated, bad);
+    assert.equal(ph.length, 1, sec);
+    assert.match(ph[0], /^head 的 .*多了一行：每条遗留的正文开头写/);
+  }
+  // 只有说明和指向表：照旧跳过；没拆过的 base（没有指向表）照旧逐行比
+  assert.equal(verify(d, migrated, migrated), null);
+  assert.deepEqual(verify(d, ORIGINAL, migrated), []);
+});
+
 test('分类和文件名：关键词分高的赢、没命中进其他；任务号成文件名、去掉禁放词', () => {
   assert.equal(classify('| 出金审批卡住 | 钱包 | 改 |').name, '资金');
   assert.equal(classify('| CI e2e 红 | playwright 超时 | 等待 |').name, 'CI与测试设施');
