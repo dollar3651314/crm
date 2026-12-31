@@ -314,8 +314,21 @@
     "WITHDRAW_REFUND_BLOCKED": "{{serverText}}",
     "MANUAL_CHECK_REQUIRED": "请先填写 TopUP 后台核对结果",
     "REFUND_REASON_REQUIRED": "请填写退回原因",
-    "WITHDRAWAL_NOT_FOUND": "出金单不存在",
-    "IMPORT_OUT_OF_SCOPE": "{{serverText}}"
+    "WITHDRAWAL_NOT_FOUND": "{{serverText}}",
+    "IMPORT_OUT_OF_SCOPE": "{{serverText}}",
+    "BAD_CIDR": "{{serverText}}",
+    "TOO_BROAD": "{{serverText}}",
+    "NOTE_INVALID": "{{serverText}}",
+    "NAME_BAD_CHAR": "{{serverText}}",
+    "OPERATOR_INVALID": "{{serverText}}",
+    "NOTE_BAD_CHAR": "{{serverText}}",
+    "REASON_BAD_CHAR": "{{serverText}}",
+    "SUMMARY_BAD_CHAR": "{{serverText}}",
+    "SUMMARY_REQUIRED": "{{serverText}}",
+    "SUMMARY_TOO_LONG": "{{serverText}}",
+    "SESSION_EXPIRED": "请重新登录",
+    "SESSION_IDLE": "请重新登录",
+    "SESSION_REVOKED": "请重新登录"
   },
   "staff": {
     "noPermission": "没有权限",
