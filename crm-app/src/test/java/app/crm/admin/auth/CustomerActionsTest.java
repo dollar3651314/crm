@@ -146,7 +146,7 @@ class CustomerActionsTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("B6-11b 主流程·备注：客服写备注（去首尾空格），列表新的在前、写的人和时间；空的、超 500 字的拦下；记审计「写备注」；没有改和删的接口")
+  @DisplayName("B6-11b 主流程·备注：客服写备注（去首尾空格），列表新的在前、写的人和时间；空的、超 500 字的拦下；记审计「写备注」；没有改和删的接口；钱包地址打码（LB-11）")
   void 备注() throws Exception {
     Who cs = who("cs", "客服C");
     long c = customer(null, true);
@@ -180,6 +180,11 @@ class CustomerActionsTest extends ApprovalTestSupport {
     assertThat(p2.get("items")).hasSize(1);
     assertThat(p2.get("items").get(0).get("content").asString()).isEqualTo("旧9");
     assertThat(p2.get("next").isNull()).isTrue();
+    // LB-11（crm-scope-fix#3，#283 审查 🟡2）：备注里的钱包地址列表上只留前 6 后 4，库里原文不动
+    String raw = "客户说新钱包是 Tvd9ER MQiVtGxUa8hzkc1kY3ZFmvt CeSZv";
+    okPost("/api/admin/customers/" + c + "/notes", cs, Map.of("content", raw));
+    assertThat(getOk("/api/admin/customers/" + c + "/notes?size=10", cs).get("items").get(0).get("content").asString()).isEqualTo("客户说新钱包是 Tvd9ER…eSZv");
+    assertThat(jdbc.queryForObject("SELECT content FROM customer_note WHERE customer_id = ? ORDER BY id DESC LIMIT 1", String.class, c)).isEqualTo(raw);
   }
 
   @Test

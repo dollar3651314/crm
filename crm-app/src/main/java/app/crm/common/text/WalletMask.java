@@ -1,64 +1,167 @@
 package app.crm.common.text;
 
 import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 员工手写的文字（人工处理原因、调账原因、风控原因、审计原因……）里像钱包地址的串只留前 6 后 4（35 LB-11）。全站只用这一个打码函数
- * （crm-scope-fix#2，#279 审查 🟡2、🟡4；原来在 {@code funds.transfer.CustomerTransfersService.maskWallets}）。
+ * 员工手写的文字（人工处理原因、调账原因、风控原因、审计原因、审批摘要……）里正常抄写的钱包地址只留前 6 后 4（35 LB-11）。全站只用这一个打码函数
+ * （crm-scope-fix#2，#279 审查 🟡2、🟡4；crm-scope-fix#3 按 #283 审查 🟡3 收紧，不再误打对账用的数字、英文句子、交易哈希）。
  *
- * <p>认法（拿不准就打码，宁可多打）：
- * <ul>
- *   <li>先按 NFKC 把全角字母数字折成半角（{@code Ｔ}、{@code ０Ｘ}），再跳过空白、零宽这类看不见的字，在"折好的骨架"上找；
- *   <li>EVM：可有可无的 {@code 0x}（大小写都算）+ 连着 40 位以上的十六进制，前后不要求边界（夹在别的字母数字中间也算），整段一起打码；
- *   <li>TRON：{@code T} + 33 位 base58。
- * </ul>
- * 找到的段在原文里从第一个字到最后一个字整段换成"骨架的前 6 + … + 后 4"，夹在里面的空格一起换掉。
+ * <p>认法：
+ * <ol>
+ *   <li>先按 NFKC 把全角折成半角（{@code Ｔ}、{@code ０ｘ}、全角空格），去掉零宽、方向控制这类看不见的字；
+ *   <li>按"字母数字连成的一段"切词（汉字、标点都是边界），一个词整段是地址才算（贴着英文字母写的，词里前后不挨十六进制的 40～44 位十六进制段也算，见 {@link #GLUED_EVM}）——EVM：可有可无的 {@code 0x / 0X} + <b>正好</b> 40 位十六进制；
+ *       TRON：{@code T} + <b>正好</b> 33 位 base58。64 位的交易哈希不是地址，不打（公开的链上数据，对账要用）；
+ *   <li>地址被空格拆成几段时（"0x5290 8400 …"）：相邻几段只隔着空白、每段至少 4 位，并起来整体符合上面的格式才算；
+ *       而且 EVM 不带 0x 时要有 a～f 字母、TRON 要有数字和 T 以外的大写字母——空格隔开的金额、单号、英文句子不会被并成"地址"。
+ * </ol>
+ * 找到的地址在原文里从第一个字到最后一个字整段换成"前 6 + … + 后 4"（按折好的写法），夹在中间的空格一起换掉。
+ *
+ * <p>不管的（#283 审查 🟡1，主会话定档位 C，记遗留）：有意改写的地址——用 - _ . , 拆段、汉字隔开、西里尔 / 希腊形近字、小写 t 开头。
+ * 主流程只要求正常抄写的地址一定打码。
  */
 public final class WalletMask {
   private WalletMask() {}
 
-  static final Pattern WALLET = Pattern.compile("(?:0[xX])?[0-9a-fA-F]{40,}|T[1-9A-HJ-NP-Za-km-z]{33}");
+  static final Pattern EVM = Pattern.compile("(?:0[xX])?[0-9a-fA-F]{40}");
+  static final Pattern TRON = Pattern.compile("T[1-9A-HJ-NP-Za-km-z]{33}");
+  /**
+   * 词里夹着的十六进制段：前后都不是十六进制字符，40～44 位（前面贴着的英文字母可能恰好是 a～f，最多多认 4 位）。
+   * 64 位交易哈希够不上；整个词正好是哈希的也不会被这里认成地址。
+   */
+  static final Pattern GLUED_EVM = Pattern.compile("(?<![0-9a-fA-F])(?:0[xX])?[0-9a-fA-F]{40,44}(?![0-9a-fA-F])");
+  /** 并段时每段最少几位 */
+  static final int MIN_PIECE = 4;
+  /** 最长的地址（0x + 40 位） */
+  static final int MAX_LEN = 42;
 
-  /** 骨架里跳过的字：空白、各种空格、格式字符（零宽、方向控制） */
-  private static boolean invisible(int cp) {
-    return Character.isWhitespace(cp) || Character.isSpaceChar(cp) || Character.getType(cp) == Character.FORMAT;
+  /** 折好的一个字：c 是 ASCII 字母数字，' ' 是空白，'\0' 是别的（边界）；from / to 是原文里的位置 */
+  private record Ch(char c, int from, int to) {}
+
+  /** 一个词（连着的字母数字）：骨架里 [start, end) */
+  private record Word(int start, int end) {
+    int len() {
+      return end - start;
+    }
   }
 
   public static String mask(String text) {
     if (text == null || text.isEmpty()) return text;
-    StringBuilder skel = new StringBuilder();
-    // pos[i]：骨架第 i 个字在原文里的起点；end[i]：终点（不含）
-    int[] pos = new int[text.length()];
-    int[] end = new int[text.length()];
-    int n = 0;
+    List<Ch> sk = skeleton(text);
+    List<Word> words = new ArrayList<>();
+    for (int i = 0; i < sk.size();) {
+      if (!alnum(sk.get(i).c())) {
+        i++;
+        continue;
+      }
+      int j = i;
+      while (j < sk.size() && alnum(sk.get(j).c())) j++;
+      words.add(new Word(i, j));
+      i = j;
+    }
+    StringBuilder out = new StringBuilder();
+    int copied = 0;
+    for (int w = 0; w < words.size();) {
+      int hit = -1;
+      String hitText = null;
+      StringBuilder joined = new StringBuilder();
+      for (int e = w; e < words.size(); e++) {
+        if (e > w && !onlySpaces(sk, words.get(e - 1).end(), words.get(e).start())) break;
+        joined.append(word(sk, words.get(e)));
+        if (joined.length() > MAX_LEN) break;
+        boolean split = e > w;
+        // 拆开写的每一段都要够长：有一段短的，这一串就不再往后并
+        if (split && (words.get(e).len() < MIN_PIECE || words.get(w).len() < MIN_PIECE)) break;
+        if (address(joined.toString(), split)) {
+          hit = e;
+          hitText = joined.toString();
+        }
+      }
+      if (hit >= 0) {
+        int from = sk.get(words.get(w).start()).from();
+        int to = sk.get(words.get(hit).end() - 1).to();
+        out.append(text, copied, from).append(cut(hitText));
+        copied = to;
+        w = hit + 1;
+        continue;
+      }
+      // 贴着英文字母的（"addr<40 位>ok"）：词里面找十六进制段，前后不是十六进制
+      Word one = words.get(w);
+      String ws = word(sk, one);
+      Matcher m = GLUED_EVM.matcher(ws);
+      while (m.find()) {
+        // 整个词就是这一段的不归这里管（整词已按"正好 40 位"判过）；纯数字的是单号金额，不是地址
+        if (m.end() - m.start() == ws.length() || !hexLetter(m.group())) continue;
+        int from = sk.get(one.start() + m.start()).from();
+        int to = sk.get(one.start() + m.end() - 1).to();
+        out.append(text, copied, from).append(cut(m.group()));
+        copied = to;
+      }
+      w++;
+    }
+    if (copied == 0) return text;
+    return out.append(text, copied, text.length()).toString();
+  }
+
+  /** 有 a～f 字母或 0x 前缀（十六进制地址几乎不会全是数字） */
+  private static boolean hexLetter(String s) {
+    return s.chars().anyMatch(ch -> ch == 'x' || ch == 'X' || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'));
+  }
+
+  private static String cut(String s) {
+    return s.substring(0, 6) + "…" + s.substring(s.length() - 4);
+  }
+
+  /** 整段是不是地址；split = 由几段空格隔开的并起来的，要多核一道"像随机串" */
+  static boolean address(String s, boolean split) {
+    if (EVM.matcher(s).matches()) {
+      boolean prefixed = s.length() == MAX_LEN;
+      return !split || prefixed || hexLetter(s);
+    }
+    if (TRON.matcher(s).matches()) {
+      return !split || (s.chars().anyMatch(Character::isDigit) && s.substring(1).chars().anyMatch(Character::isUpperCase));
+    }
+    return false;
+  }
+
+  private static boolean alnum(char c) {
+    return c != '\0' && c != ' ';
+  }
+
+  private static boolean onlySpaces(List<Ch> sk, int from, int to) {
+    if (from >= to) return false;
+    for (int i = from; i < to; i++) if (sk.get(i).c() != ' ') return false;
+    return true;
+  }
+
+  private static String word(List<Ch> sk, Word w) {
+    StringBuilder b = new StringBuilder(w.len());
+    for (int i = w.start(); i < w.end(); i++) b.append(sk.get(i).c());
+    return b.toString();
+  }
+
+  private static List<Ch> skeleton(String text) {
+    List<Ch> out = new ArrayList<>(text.length());
     for (int i = 0; i < text.length();) {
       int cp = text.codePointAt(i);
       int next = i + Character.charCount(cp);
-      if (!invisible(cp)) {
-        String folded = Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC);
-        // 折完不是一个 ASCII 字母数字的（汉字、标点、折成多字的）原样占一格，不会被当成地址的一部分
-        char c = folded.length() == 1 && folded.charAt(0) < 128 && Character.isLetterOrDigit(folded.charAt(0)) ? folded.charAt(0) : '\u0000';
-        if (c == '\u0000' && cp < 128) c = (char) cp;
-        skel.append(c);
-        pos[n] = i;
-        end[n] = next;
-        n++;
+      int type = Character.getType(cp);
+      if (type != Character.FORMAT) {
+        char c;
+        if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+          c = ' ';
+        } else {
+          String f = Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC);
+          char a = f.length() == 1 ? f.charAt(0) : '\0';
+          c = a < 128 && Character.isLetterOrDigit(a) ? a : '\0';
+        }
+        out.add(new Ch(c, i, next));
       }
       i = next;
     }
-    Matcher m = WALLET.matcher(skel);
-    StringBuilder out = new StringBuilder();
-    int copied = 0;
-    while (m.find()) {
-      String g = m.group();
-      out.append(text, copied, pos[m.start()]);
-      out.append(g, 0, 6).append('…').append(g, g.length() - 4, g.length());
-      copied = end[m.end() - 1];
-    }
-    if (copied == 0) return text;
-    out.append(text, copied, text.length());
-    return out.toString();
+    return out;
   }
 }
