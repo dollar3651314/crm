@@ -80,7 +80,7 @@ public abstract class PortalTestSupport {
         "127.0.0.1", atUtc));
     customers.markEmailVerified(id, atUtc);
     wallets.createBoth(id);
-    sales.firstSegment(id, null, countryCode);
+    sales.firstSegment(id, null, countryCode, java.time.LocalDateTime.of(2026, 12, 1, 3, 0));
     return id;
   }
 

@@ -26,7 +26,8 @@ import org.springframework.asm.Type;
 
 /**
  * B152：段 / 版本只能经生效时刻函数写（技术方案 10.3 末尾"代码里所有段 / 版本只能经过同一个生效时刻函数写，ArchUnit 检查"；10.5"每个入口都用这一个函数"）。
- * 管返佣、IB 两个模块（{@code app.crm.rebate..}、{@code app.crm.ib..}，第 5 批 B5-1 外包写的地方）。读字节码（同 {@link EmailClaimRuleTest} 的 SQL 规则），
+ * 管返佣、IB 两个模块（{@code app.crm.rebate..}、{@code app.crm.ib..}，第 5 批 B5-1 外包写的地方），crm-effective-time-scope（主会话 12-31）起加上销售、客户两个模块
+ * （{@code app.crm.sales..}、{@code app.crm.customer..}：销售分配段 {@code SalesRepo}、改销售 / 离职交接 {@code customer.internal.SalesAssignService}）。读字节码（同 {@link EmailClaimRuleTest} 的 SQL 规则），
  * 按<b>顶层类</b>算（内部类、匿名类、lambda 都算进外层类）：
  * <ol>
  *   <li><b>写段的类</b>：有一条 INSERT / UPDATE / REPLACE 的 SQL 常量提到 {@code effective_from*} / {@code effective_to*}（3.5 的 7 种段 / 版本统一这两组列），
@@ -49,7 +50,7 @@ import org.springframework.asm.Type;
  */
 class EffectiveTimeOnlyTest {
   /** 被管的包（字节码内部名前缀） */
-  static final List<String> SCOPE = List.of("app/crm/rebate/", "app/crm/ib/");
+  static final List<String> SCOPE = List.of("app/crm/rebate/", "app/crm/ib/", "app/crm/sales/", "app/crm/customer/");
 
   /** 例外（顶层类全名 → 为什么可以自己取时间）；现在没有 */
   static final Map<String, String> ALLOWED = Map.of();
@@ -213,11 +214,15 @@ class EffectiveTimeOnlyTest {
   // ---------------------------------------------------------------- 用例
 
   @Test
-  @DisplayName("B152（10.3）：返佣 / IB 模块里写段 / 版本的类不自己取时间，只经生效时刻函数")
+  @DisplayName("B152（10.3）：返佣 / IB / 销售 / 客户模块里写段 / 版本的类不自己取时间，只经生效时刻函数")
   void 生产代码() throws Exception {
     Result r = check(classesRoot(app.crm.common.time.EffectiveTime.class), SCOPE, ALLOWED);
     assertThat(r.violations()).isEmpty();
     assertThat(r.scanned().keySet()).as("扫描范围真的扫到了这两个模块的类（不是一个都没扫到才通过）").contains("app/crm/ib/internal/PromoRepo");
+    // crm-effective-time-scope：销售、客户模块也扫到了，写销售分配段的两个类确实被认成写段的类（不是因为认不出才通过）
+    assertThat(r.scanned().keySet()).contains("app/crm/sales/internal/SalesRepo", "app/crm/customer/internal/SalesAssignService",
+        "app/crm/customer/internal/CustomerProfileService");
+    assertThat(r.segmentClasses()).contains("app/crm/sales/internal/SalesRepo", "app/crm/customer/internal/SalesAssignService");
     assertThat(ALLOWED.keySet()).as("例外名单里的类都还在（名单不过期）").allMatch(c -> r.scanned().containsKey(c.replace('.', '/')));
   }
 
