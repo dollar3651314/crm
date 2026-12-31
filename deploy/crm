@@ -35,7 +35,7 @@
 #                             IPv4 短于 /8、IPv6 短于 /16、写错的都拒（记"拒绝·服务器命令"）；删最后一行要加 --allow-empty（删完生产后台谁都登不进）
 #   crm loadtest seed --operator <姓名> --scripts <目录> [造数参数…] | run --operator <姓名> --scripts <目录> [压测参数…] | finish --operator <姓名>
 #                             生产机上线前压测（crm-prod-loadtest-flow#1，Q3；只给生产机、没有上线标记时）：生产机没有 node，scripts/loadtest/ 的脚本（--scripts 目录，运维手册第 9 节下载）
-#                             在 node 官方镜像的临时容器里跑（接进 crm 的网络直连 crm-app，自动带 --pre-launch）。run 压测前把 crm 网络的动态地址段作为备注 loadtest 开头的一行
+#                             在 node 官方镜像的临时容器里跑（接进 crm 的网络，自动带 --pre-launch；run 经 web 的 443，要先有证书）。run 压测前把 crm 网络的动态地址段作为备注 loadtest 开头的一行
 #                             临时加进后台白名单、压完删掉；压测管理员只在压测时在职（压完停用，不挡 crm admin-init）。finish：进程被杀没收尾时停用压测管理员、删 loadtest 开头的白名单行。
 #                             执行人核对同 reset-2fa；报告写在 /opt/crm/loadtest/ 下（--out 只写文件名）
 #   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
@@ -1208,7 +1208,8 @@ cmd_reset_2fa() {
 
 # 生产机上线前压测（crm-prod-loadtest-flow#1；Q3：生产机到位后、实测之前在这台机器上压，压的数据随清场删掉）。
 # 生产机上没有 node：造数、压测脚本（scripts/loadtest/，Amos 按运维手册下载到 --scripts 目录）在 node 官方镜像的临时容器里跑，
-# 容器接进 crm 的网络、直连 crm-app（清场前没有证书，web 除证书验证一律 503；经本机端口进来的 crm-app 看到的是网桥网关、生产一律 503），
+# 容器接进 crm 的网络；run 经 web 的 443（HTTPS、正式域名，和真实客户同一条路，crm-a-batch#4；以前直连 crm-app、不含 web 这一层）——所以压测前要有证书；
+# 不走本机端口（经本机端口进来的 web 看到的都是网关一个地址，crm-app 看到的是网桥网关、生产一律 503），
 # 用 docker 官方 cli 镜像里的静态 docker 程序 + 本机的 docker.sock 调 docker（造数进 mysql 容器写、压测起 k6 容器）。两个镜像都钉了 digest、0 元。
 # run：压测前把 crm 网络的动态地址段（压测容器、k6 容器都从这里拿地址）作为备注 loadtest 开头的一行临时加进后台白名单，压完（成功失败都算）删掉；
 # 压测管理员只在压测时在职（run.mjs 启用、压完停用）。进程被杀没收尾时：sudo crm loadtest finish 停用压测管理员、删掉压测加的白名单行。
@@ -1222,10 +1223,10 @@ LOADTEST_FILES=(seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json
 LOADTEST_NOTE='loadtest（crm loadtest run 临时加，压完自动删）'
 # scripts/loadtest/ 的 sha256（改了脚本不改这里，deploy/crm.test.mjs 就红，并打印新清单）
 LOADTEST_SHA256='9b6bfd490b181353014bf48525843a1de97d17d59f7837ba24dc7ee597712122  seed.mjs
-83c194bd189da8a8a7f32594311adbdd5ebd07152bedbda8cde4e6b3b1e042c0  run.mjs
+6e6b7d32f0b2c8ea7bc4442c817ca04afa3a35d5366a9ed6476d9f3ee04ed50c  run.mjs
 bc4de4a07390e49e87595da9e1091f1a277c1553e098127230312cbcf6f1075f  guard.mjs
 1eb290ab2d1073e257d083a8e3d1e8f68ee29d690335e6c0f5d57972d9a2a8b9  report.mjs
-e9bb203f2513d0d3aa5b0bf5344eea98b378c9254db50c3c4302ab4cd5a0bacd  lists.k6.js
+c49ddbccef4f83dfbd9e43cd1dbb67642ea3620272b06106ff1f299aa0a7cb2d  lists.k6.js
 e7251c35b9adfdbcef813fc39c77a91236816f673fbfbd5f594a283207e1c026  endpoints.json'
 # run.mjs 给 k6 容器打的标签（和 run.mjs 的 K6_LABEL 同一个值，scripts/loadtest.test.mjs 核对）：中断收尾时按它停掉还在跑的 k6
 LOADTEST_K6_LABEL='app.crm.loadtest=k6'
@@ -1340,14 +1341,20 @@ loadtest_docker_cli() {
   docker rm -f "$cid" >/dev/null
 }
 loadtest_node() { # $1 seed / run，其余是脚本参数
-  local action=$1 work net; shift
+  local action=$1 work net ca=""; shift
   work="$(loadtest_work)"; net=$LOADTEST_NET_NAME
+  # 压测经 web 的 443（crm-a-batch#4）：把 web 正在用的证书（只是公开的证书链，不是私钥）拷进工作目录给压测容器，run.mjs 只信这一张、按正式域名核对；
+  # 没有证书就不拷，run.mjs 拒绝并说先申请证书（不退回直连 crm-app）
+  if [ "$action" = run ]; then
+    rm -f -- "$work/web-ca.pem"
+    if [ -s "$CRM_HOME/tls/fullchain.pem" ]; then install -m 644 "$CRM_HOME/tls/fullchain.pem" "$work/web-ca.pem" && ca="$work/web-ca.pem"; fi
+  fi
   # CRM_TOTP_KEY 只经环境变量交给容器（-e 只写名字，值不进命令行）；压测管理员的 2FA 密钥要用它加密
   # --init：node 当 1 号进程收不到 Ctrl-C（1 号进程没装处理就忽略），加 init 把信号转给它（审查 🟡3）
-  CRM_TOTP_KEY="$(env_value CRM_TOTP_KEY)" docker run --rm --init --name "crm-loadtest-$action" --network "$net" \
+  CRM_TOTP_KEY="$(env_value CRM_TOTP_KEY)" CRM_LOADTEST_DOMAIN="$(env_value CRM_DOMAIN)" CRM_LOADTEST_CA="$ca" docker run --rm --init --name "crm-loadtest-$action" --network "$net" \
     -v /var/run/docker.sock:/var/run/docker.sock -v "$work/bin/docker:/usr/local/bin/docker:ro" \
     -v "$LOADTEST_STAGE:/opt/crm-loadtest:ro" -v "$work:$work" -w "$work" \
-    -e TMPDIR="$work" -e CRM_LOADTEST_PROJECT=crm -e CRM_TOTP_KEY \
+    -e TMPDIR="$work" -e CRM_LOADTEST_PROJECT=crm -e CRM_TOTP_KEY -e CRM_LOADTEST_DOMAIN -e CRM_LOADTEST_CA \
     "$LOADTEST_NODE_IMAGE" node "/opt/crm-loadtest/$action.mjs" --pre-launch "$@"
 }
 LOADTEST_SCRIPTS=""

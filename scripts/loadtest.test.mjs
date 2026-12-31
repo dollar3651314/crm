@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { createDecipheriv, createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { NON_PROD, containerRefusal, envRefusal, javaNonProd, profileRefusal } from './loadtest/guard.mjs';
 import { DISABLED_BCRYPT, FULL, LAUNCHED_FILE, LAUNCHED_SQL, MARK_DOMAIN, checkChar, installDir as installDirOf, prodReason, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
 import { ERR_LIMIT, P95_LIMIT_MS, mergeSummaries, parseSummary, render, verdict } from './loadtest/report.mjs';
-import { ADMIN_OFF_SQL, K6_IMAGE, K6_LABEL, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, adminOnSql, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
+import { ADMIN_OFF_SQL, K6_IMAGE, K6_LABEL, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, adminOnSql, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, pinnedFetch, prelaunchWeb, shardVus, totp } from './loadtest/run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
@@ -438,8 +439,9 @@ test('限制读法：cgroup v2 和 v1 都认，读不到写 -', () => {
 
 // ---- crm-prod-loadtest-flow#2 审查 🟡4：run.mjs 自己在 finally 里停用压测管理员（变异：去掉 finally 里那句 → 下面第一条红） ----
 // 真跑 run.mjs（子进程），PATH 前面放一个假 docker（记下每次调用和标准输入，按调用回生产机未上线的样子）；
-// crm-app 的"网络地址"指向本机一个假后台：登录第一步回 500（压测中途出错）或一直不回（等着发信号）。
-function fakeRun(appAddr) {
+// web 的"网络地址"指向本机一个假后台（HTTPS，证书是给 LT_DOMAIN 签的自签证书）：登录第一步回 500（压测中途出错）或一直不回（等着发信号）。
+// crm-a-batch#4 起生产机压测经 web 的 443（以前直连 crm-app 的 8080）
+function fakeRun(webAddr, { ca = LT_CERT().certPath, domain = LT_DOMAIN } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'lt-fake-docker-'));
   const log = join(dir, 'calls.jsonl');
   writeFileSync(join(dir, 'docker'), `#!/usr/bin/env node
@@ -449,9 +451,10 @@ let input = '';
 if (args[0] === 'exec') { try { input = fs.readFileSync(0, 'utf8'); } catch {} }
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input }) + '\\n');
 const svc = (args.join(' ').match(/com\\.docker\\.compose\\.service=([\\w-]+)/) || [])[1];
-if (args[0] === 'ps') { process.stdout.write({ 'crm-app': 'app1\\n', mysql: 'mysql1\\n' }[svc] || ''); process.exit(0); }
+if (args[0] === 'ps') { process.stdout.write({ 'crm-app': 'app1\\n', mysql: 'mysql1\\n', web: 'web1\\n' }[svc] || ''); process.exit(0); }
+if (args[0] === 'inspect' && args[1] === 'web1') { process.stdout.write(JSON.stringify([{ NetworkSettings: { Networks: { 'crm-net': { IPAddress: ${JSON.stringify(webAddr)} } } } }])); process.exit(0); }
 if (args[0] === 'inspect' && args[1] === 'app1') {
-  process.stdout.write(JSON.stringify([{ Config: { Env: ['SPRING_PROFILES_ACTIVE=prod'], Labels: { 'com.docker.compose.project.config_files': ${JSON.stringify(join(dir, 'compose.yml'))} } }, NetworkSettings: { Networks: { 'crm_crm-net': { IPAddress: ${JSON.stringify(appAddr)} } } } }]));
+  process.stdout.write(JSON.stringify([{ Config: { Env: ['SPRING_PROFILES_ACTIVE=prod'], Labels: { 'com.docker.compose.project.config_files': ${JSON.stringify(join(dir, 'compose.yml'))} } }, NetworkSettings: { Networks: { 'crm-net': { IPAddress: '172.31.250.200' } } } }]));
   process.exit(0);
 }
 if (args[0] === 'exec') {
@@ -465,16 +468,28 @@ process.exit(0);
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const sqls = () => calls().filter((c) => c.args[0] === 'exec').map((c) => c.input.trim());
   const start = () => spawn(process.execPath, [join(ROOT, 'scripts', 'loadtest', 'run.mjs'), '--pre-launch', '--smoke'], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CRM_LOADTEST_PROJECT: 'crm', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), DOCKER_HOST: '' },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CRM_LOADTEST_PROJECT: 'crm', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), DOCKER_HOST: '', CRM_LOADTEST_DOMAIN: domain, CRM_LOADTEST_CA: ca },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return { calls, sqls, start };
 }
-/** 本机假后台：reply(req, res)；返回 { addr（给 inspect 的 IPAddress：host:port/? ，run.mjs 拼上 :8080 和路径后落进查询串）, close } */
-async function fakeAdmin(reply) {
-  const srv = createServer(reply);
+/** 压测用的正式域名和它的自签证书（openssl 现场生成，只生成一次）：假 web 用它，run.mjs 只信它 */
+const LT_DOMAIN = 'crm.lt.example.com';
+let ltCert;
+function LT_CERT(domain = LT_DOMAIN) {
+  if (ltCert && ltCert.domain === domain) return ltCert;
+  const dir = mkdtempSync(join(tmpdir(), 'lt-cert-'));
+  const r = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', `/CN=${domain}`, '-addext', `subjectAltName=DNS:${domain}`, '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `openssl 生成自签证书失败：${r.stderr}`);
+  const c = { domain, certPath: join(dir, 'cert.pem'), cert: readFileSync(join(dir, 'cert.pem')), key: readFileSync(join(dir, 'key.pem')) };
+  if (domain === LT_DOMAIN) ltCert = c;
+  return c;
+}
+/** 本机假 web（HTTPS，证书默认给 LT_DOMAIN）：reply(req, res)；返回 { addr（给 inspect 的 IPAddress：host:port/ ，run.mjs 拼上 :443 后按网址解析，端口取这里的）, close } */
+async function fakeAdmin(reply, cert = LT_CERT()) {
+  const srv = createHttpsServer({ cert: cert.cert, key: cert.key }, reply);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { addr: `127.0.0.1:${srv.address().port}/?`, close: () => { srv.closeAllConnections?.(); srv.close(); } };
+  return { addr: `127.0.0.1:${srv.address().port}/`, close: () => { srv.closeAllConnections?.(); srv.close(); } };
 }
 const done = (p) => new Promise((res) => { let out = ''; p.stdout.on('data', (b) => { out += b; }); p.stderr.on('data', (b) => { out += b; }); p.on('close', (code, signal) => res({ code, signal, out })); });
 
@@ -485,7 +500,7 @@ test('run.mjs：启用压测管理员之后压测出错（登录 500），finall
     const f = fakeRun(admin.addr);
     const r = await done(f.start());
     assert.notEqual(r.code, 0, r.out);
-    assert.equal(hits, 1, `登录打到了假后台：${r.out}`);
+    assert.equal(hits, 1, `登录打到了假 web（HTTPS、按域名核过证书）：${r.out}`);
     const sqls = f.sqls();
     const on = sqls.findIndex((x) => x.includes("SET status = 'ACTIVE'"));
     assert.ok(on >= 0, `先启用了压测管理员：${JSON.stringify(sqls)}`);
@@ -522,3 +537,81 @@ test('k6 容器的标签：run.mjs 的 K6_LABEL 和 deploy/crm 的 LOADTEST_K6_L
   assert.ok(read('scripts/loadtest/run.mjs').includes("['run', '--rm', '--label', K6_LABEL,"), 'k6 容器带这个标签');
 });
 
+
+// ---- crm-a-batch#4：生产机压测经 web 的 443（和真实客户同一条路），不再直连 crm-app ----
+test('crm-a-batch#4 run.mjs（生产机）：登录经 web 的 443——HTTPS、SNI 和 Host 都是正式域名、路径是后台登录接口，不连 crm-app 的 8080', async () => {
+  const seen = [];
+  const admin = await fakeAdmin((req, res) => { seen.push({ host: req.headers.host, sni: req.socket.servername, path: req.url, method: req.method }); res.writeHead(500); res.end('{}'); });
+  try {
+    const f = fakeRun(admin.addr);
+    const r = await done(f.start());
+    assert.notEqual(r.code, 0, r.out);
+    assert.deepEqual(seen, [{ host: LT_DOMAIN, sni: LT_DOMAIN, path: '/api/admin/auth/login', method: 'POST' }], r.out);
+    assert.ok(!f.calls().some((c) => c.args[0] === 'inspect' && c.args[1] === 'app1' && JSON.stringify(c).includes('8080')));
+    assert.equal(f.sqls().at(-1), ADMIN_OFF_SQL, '出错后停用了压测管理员');
+  } finally {
+    admin.close();
+  }
+});
+
+test('crm-a-batch#4 run.mjs（生产机）拒绝、不退回直连 crm-app：没有域名、域名不对、没有证书、证书文件不是证书 → 退出码 2，压测管理员一次都没启用、假 web 一次都没打到', async () => {
+  let hits = 0;
+  const admin = await fakeAdmin((req, res) => { hits++; res.writeHead(500); res.end('{}'); });
+  const notCert = join(mkdtempSync(join(tmpdir(), 'lt-nc-')), 'x.pem');
+  writeFileSync(notCert, 'hello\n');
+  try {
+    for (const [opt, want] of [
+      [{ domain: '' }, /正式域名没给或不对（CRM_LOADTEST_DOMAIN = 空/],
+      [{ domain: 'CRM.Example.com' }, /正式域名没给或不对/],
+      [{ domain: 'crm' }, /正式域名没给或不对/],
+      [{ ca: '' }, /web 还没有证书（没给 CRM_LOADTEST_CA 读不到）：先按运维手册第 8 节申请证书/],
+      [{ ca: '/nonexistent/web-ca.pem' }, /web 还没有证书（\/nonexistent\/web-ca\.pem 读不到）/],
+      [{ ca: notCert }, /web 还没有证书/],
+    ]) {
+      const f = fakeRun(admin.addr, opt);
+      const r = await done(f.start());
+      assert.equal(r.code, 2, `${JSON.stringify(opt)}：${r.out}`);
+      assert.match(r.out, want, JSON.stringify(opt));
+      assert.ok(!f.sqls().some((x) => x.includes("SET status = 'ACTIVE'")), '没启用压测管理员');
+      assert.equal(hits, 0);
+    }
+  } finally {
+    admin.close();
+  }
+});
+
+test('crm-a-batch#4 pinnedFetch：证书不是给这个域名的、或不是信任的那张 → 握手失败（不跳过校验）；只许连正式域名', async () => {
+  const other = LT_CERT('other.example.com');
+  const admin = await fakeAdmin((req, res) => { res.writeHead(200); res.end('{"ok":true}'); }, other);
+  try {
+    const addr = admin.addr.replace(/\/$/, '');
+    // 信任的是 other 那张、但按 LT_DOMAIN 核：名字对不上
+    await assert.rejects(pinnedFetch({ domain: LT_DOMAIN, addr, ca: other.cert })(`https://${LT_DOMAIN}/x`), /altnames|Hostname|certificate/i);
+    // 按 other 的域名核，但只信 LT_DOMAIN 那张：链对不上
+    await assert.rejects(pinnedFetch({ domain: 'other.example.com', addr, ca: LT_CERT().cert })(`https://other.example.com/x`), /self[- ]signed|certificate|issuer/i);
+    // 都对：通
+    const ok = await pinnedFetch({ domain: 'other.example.com', addr, ca: other.cert })('https://other.example.com/x?y=1');
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { ok: true });
+    await assert.rejects(pinnedFetch({ domain: 'other.example.com', addr, ca: other.cert })('https://evil.example.com/x'), /只连 other\.example\.com/);
+  } finally {
+    admin.close();
+  }
+});
+
+test('crm-a-batch#4 prelaunchWeb：目标是 web 容器的地址:443、网址是 https://<域名>；k6 按域名连、只信 web 的证书（CRM_LT_HOSTS、SSL_CERT_FILE 经 -e 名字传）；报告写明经 web、不经过 iptables 的连接上限', () => {
+  const t = prelaunchWeb({ CRM_LOADTEST_DOMAIN: LT_DOMAIN, CRM_LOADTEST_CA: LT_CERT().certPath }, { net: 'crm-net', ip: '172.31.250.10' });
+  assert.equal(t.refusal, undefined);
+  assert.equal(t.addr, '172.31.250.10:443');
+  assert.equal(t.base, `https://${LT_DOMAIN}`);
+  assert.equal(t.net, 'crm-net');
+  assert.match(prelaunchWeb({ CRM_LOADTEST_DOMAIN: LT_DOMAIN, CRM_LOADTEST_CA: LT_CERT().certPath }, null).refusal, /找不到 web 容器/);
+  const run = read('scripts/loadtest/run.mjs');
+  assert.ok(run.includes("'-e', 'CRM_LT_HOSTS', '-e', 'SSL_CERT_FILE', K6_IMAGE"), 'k6 容器拿到域名映射和证书路径（只传名字）');
+  assert.ok(run.includes("SSL_CERT_FILE: '/lt/ca.pem'"));
+  assert.match(run, /经 web 的 443，HTTPS、正式域名，和真实客户同一条路/);
+  assert.match(run, /不经过 80 \/ 443 的按来源地址连接上限/);
+  assert.doesNotMatch(run, /:8080`/, '不再直连 crm-app 的 8080');
+  assert.match(read('scripts/loadtest/lists.k6.js'), /hosts: JSON\.parse\(__ENV\.CRM_LT_HOSTS\)/);
+  assert.doesNotMatch(read('scripts/loadtest/lists.k6.js'), /insecureSkipTLSVerify/, '不跳过证书校验');
+});

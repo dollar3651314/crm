@@ -5,7 +5,8 @@
 //   ③ 接口清单 endpoints.json 填上造出来的客户、出金单、IB 编号 → k6（Cookie 经 docker run -e 名字 传，不进命令行）
 //   ④ 报告（report.mjs）：机器、容器里看到的 CPU / 内存限制、数据量、总 P95、每个接口、慢的接口
 // 用法：CRM_LOADTEST_PROJECT=crm CRM_TOTP_KEY=… node scripts/loadtest/run.mjs [--vus 20] [--duration 5m] [--out loadtest-report.md] [--smoke] [--formal] [--pre-launch]
-//   --pre-launch：只在生产机上用，且只在"未上线"时放行（见 seed.mjs 的 target；已上线一律拒）
+//   --pre-launch：只在生产机上用，且只在"未上线"时放行（见 seed.mjs 的 target；已上线一律拒）。打 web 的 443（HTTPS、正式域名），和真实客户同一条路（crm-a-batch#4）；
+//     要 CRM_LOADTEST_DOMAIN（.env 的 CRM_DOMAIN）和 CRM_LOADTEST_CA（web 正在用的证书 fullchain.pem），crm loadtest run 会给
 //   --smoke：报告标"小规模，不代表正式结果"，不达标也退出 0（只要求跑通：请求有、错误率 < 1%）
 //   --formal：不达标退出 1
 import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
@@ -16,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { render } from './report.mjs';
 import { DISABLED_BCRYPT, MARK_DOMAIN, containerOf, docker, target } from './seed.mjs';
 import { spawn } from 'node:child_process';
+import { request as httpsRequest } from 'node:https';
 import { mergeSummaries } from './report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -137,8 +139,8 @@ export async function probe(base, cookie, endpoints, get = fetch) {
   return out;
 }
 
-export async function login(base, email, secret) {
-  const post = (p, body) => fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export async function login(base, email, secret, fx = fetch) {
+  const post = (p, body) => fx(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   // 同一个 30 秒里第二次用同一个动态码会被拒（防重放）：第一次 2FA 不是 200 就等到下一个 30 秒、从头再登一次
   let b;
   for (let tries = 0; ; tries++) {
@@ -156,18 +158,65 @@ export async function login(base, email, secret) {
 }
 
 /**
- * 生产机（未上线）上压测打哪里：直连 crm-app（它所在网络里的地址:8080），不经 web（crm-prod-loadtest-flow#1）。原因：
- *   ① 生产机清场前没有证书，web 除了证书验证一律 503（web/tls.sh）；有证书后 80 也只跳 https、443 只认正式域名；
- *   ② 经本机端口（127.0.0.1:8081）进来的，crm-app 看到的是网桥网关地址，生产一律 503（TrustedProxies#unreliable）。
- * 直连时 crm-app 看到的来源是这个网络里容器自己的地址（压测容器、k6 容器都在网络的动态地址段里，crm loadtest run 把这一段临时加进后台白名单）。
- * 报告的已知限制里写明"不含 web（Nginx）这一层"。
+ * 生产机（未上线）上压测打哪里（crm-a-batch#4，原来 crm-prod-loadtest-flow#1 直连 crm-app、不含 web 这一层）：经 web 的 443，和真实客户同一条路——
+ * HTTPS、SNI 和 Host 都是正式域名、Nginx 的按地址限流和证件上传那套都在路上。实测前已绑正式域名和证书（Amos 2026-12-24"都按默认"，#205）。
+ *   连哪：web 容器在 crm 网络里的地址:443（压测容器、k6 容器都接在这个网络里，各自一个地址，web 看到的来源就是它们，crm-app 经 web 认来源，后台白名单照旧加这一段）；
+ *     不走宿主机的 443：从本机连映射端口，web 看到的都是网关一个地址（按地址限流把压测变成压限流），crm-app 生产一律 503（TrustedProxies#unreliable）。
+ *   认证书：只信 web 正在用的那张证书（CRM_LOADTEST_CA，crm loadtest run 从 /opt/crm/tls/fullchain.pem 拷来），按正式域名核对，不跳过校验。
+ *   不经过的：宿主机网卡上 80 / 443 的按来源地址连接上限（iptables DOCKER-USER，只管从公网网卡进来的）——从本机发起到不了那条路；
+ *     它每个地址 32 个，比 Nginx 的 16 个宽，压测每个地址不超过 PER_SHARD 个，碰不到它。报告的已知限制里写明。
+ * 没有域名或证书：拒绝，不退回直连 crm-app（直连压的不是客户走的那条路）。
  */
-function appOnNet(project) {
-  const app = containerOf(project, 'crm-app');
-  if (!app) return null;
-  const nets = JSON.parse(docker(['inspect', app]))[0].NetworkSettings.Networks;
-  const [net, x] = Object.entries(nets)[0] ?? [];
-  return net && x?.IPAddress ? { net, url: `http://${x.IPAddress}:8080` } : null;
+const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+export function prelaunchWeb(env, web, read = readFileSync) {
+  const domain = env.CRM_LOADTEST_DOMAIN || '';
+  if (!DOMAIN_RE.test(domain)) return { refusal: `正式域名没给或不对（CRM_LOADTEST_DOMAIN = ${domain || '空'}，就是 .env 的 CRM_DOMAIN）：生产机压测经 web 的 443，和真实客户同一条路` };
+  let ca = null;
+  try {
+    ca = env.CRM_LOADTEST_CA ? read(env.CRM_LOADTEST_CA) : null;
+  } catch {
+    ca = null;
+  }
+  if (!ca || !String(ca).includes('BEGIN CERTIFICATE')) {
+    return { refusal: `web 还没有证书（${env.CRM_LOADTEST_CA || '没给 CRM_LOADTEST_CA'} 读不到）：先按运维手册第 8 节申请证书、sudo crm reload-web，再压测（压测经 web 的 443，和真实客户同一条路）` };
+  }
+  if (!web) return { refusal: '找不到 web 容器所在的网络地址（web 没在跑：先等 crm update 把它起来）' };
+  return { domain, ip: web.ip, net: web.net, addr: `${web.ip}:443`, ca, base: `https://${domain}` };
+}
+
+/**
+ * 只连 pin.addr、按 pin.domain 握手和核证书（SNI、Host 都是域名），只信 pin.ca 那张证书。返回值有 fetch 用到的那几样：status、json()、arrayBuffer()、headers.get / getSetCookie
+ */
+export function pinnedFetch(pin) {
+  const at = new URL(`https://${pin.addr}`);
+  return (url, opts = {}) =>
+    new Promise((resolve, reject) => {
+      const u = new URL(url);
+      if (u.hostname !== pin.domain) return reject(new Error(`只连 ${pin.domain}：${u.hostname}`));
+      const body = opts.body ?? null;
+      const req = httpsRequest(
+        { host: at.hostname, port: Number(at.port || 443), path: u.pathname + u.search, method: opts.method || 'GET', servername: pin.domain, ca: pin.ca, headers: { Host: pin.domain, ...(opts.headers || {}), ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) } },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const buf = Buffer.concat(chunks);
+            const h = res.headers;
+            resolve({
+              status: res.statusCode,
+              json: async () => JSON.parse(buf.toString('utf8')),
+              arrayBuffer: async () => buf,
+              headers: { get: (k) => { const v = h[k.toLowerCase()]; return Array.isArray(v) ? v.join(', ') : v ?? null; }, getSetCookie: () => h['set-cookie'] ?? [] },
+            });
+          });
+          res.on('error', reject);
+        },
+      );
+      req.on('error', reject);
+      req.setTimeout(30_000, () => req.destroy(new Error(`连 ${pin.domain}（${pin.addr}）30 秒没回`)));
+      if (body) req.write(body);
+      req.end();
+    });
 }
 
 /** web 容器在它所在网络里的地址（k6 接进同一个网络直连它） */
@@ -176,14 +225,14 @@ function webOnNet(project) {
   if (!web) return null;
   const nets = JSON.parse(docker(['inspect', web]))[0].NetworkSettings.Networks;
   const [net, x] = Object.entries(nets)[0] ?? [];
-  return net && x?.IPAddress ? { net, url: `http://${x.IPAddress}:80` } : null;
+  return net && x?.IPAddress ? { net, ip: x.IPAddress, url: `http://${x.IPAddress}:80` } : null;
 }
 
 /** k6 容器的标签：crm loadtest 中断收尾时按它找出还在跑的 k6 容器停掉（deploy/crm 里同一个值，用例核对） */
 export const K6_LABEL = 'app.crm.loadtest=k6';
 function k6(dir, net, env) {
   return new Promise((resolve, reject) => {
-    const p = spawn('docker', ['run', '--rm', '--label', K6_LABEL, '--network', net, '-v', `${dir}:/lt`, '-e', 'CRM_LT_BASE', '-e', 'CRM_LT_COOKIE', '-e', 'CRM_LT_VUS', '-e', 'CRM_LT_DURATION', '-e', 'CRM_LT_ENDPOINTS', '-e', 'CRM_LT_SHARD', K6_IMAGE, 'run', '--quiet', '/lt/lists.k6.js'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
+    const p = spawn('docker', ['run', '--rm', '--label', K6_LABEL, '--network', net, '-v', `${dir}:/lt`, '-e', 'CRM_LT_BASE', '-e', 'CRM_LT_COOKIE', '-e', 'CRM_LT_VUS', '-e', 'CRM_LT_DURATION', '-e', 'CRM_LT_ENDPOINTS', '-e', 'CRM_LT_SHARD', '-e', 'CRM_LT_HOSTS', '-e', 'SSL_CERT_FILE', K6_IMAGE, 'run', '--quiet', '/lt/lists.k6.js'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
     p.on('error', reject);
     // 99 = 阈值没过（照样出报告）；别的退出码是 k6 自己出错
     p.on('exit', (c) => (c === 0 || c === 99 ? resolve(c) : reject(new Error(`k6 退出码 ${c}`))));
@@ -204,19 +253,19 @@ function limits(container) {
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   const base = process.env.CRM_LOADTEST_BASE || 'http://127.0.0.1:8081';
-  // 生产机（--pre-launch）不用 CRM_LOADTEST_BASE：直连 crm-app（见 appOnNet）
+  // 生产机（--pre-launch）不用 CRM_LOADTEST_BASE：经 web 的 443（见 prelaunchWeb）
   const br = o.preLaunch ? null : baseRefusal(base);
   const tg = br ? { refusal: br } : target(process.env, docker, { preLaunch: o.preLaunch });
   if (tg.refusal) {
     console.error(`不压测：${tg.refusal}`);
     return 2;
   }
-  const direct = tg.prod ? appOnNet(process.env.CRM_LOADTEST_PROJECT) : null;
-  if (tg.prod && !direct) {
-    console.error('不压测：找不到 crm-app 所在的网络地址');
+  const pin = tg.prod ? prelaunchWeb(process.env, webOnNet(process.env.CRM_LOADTEST_PROJECT)) : null;
+  if (pin?.refusal) {
+    console.error(`不压测：${pin.refusal}`);
     return 2;
   }
-  const entry = direct ? direct.url : base;
+  const entry = pin ? pin.base : base;
   if (!process.env.CRM_TOTP_KEY) {
     console.error('不压测：没有 CRM_TOTP_KEY（和起整套时给 crm-app 的同一个；压测管理员的 2FA 密钥要用它加密）');
     return 2;
@@ -241,17 +290,18 @@ async function main() {
   };
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => off(sig));
   try {
-    return await loadtest(o, tg, entry, direct, email, secret);
+    return await loadtest(o, tg, entry, pin, email, secret);
   } finally {
     sql(tg.mysql, ADMIN_OFF_SQL);
     console.log('压测管理员已停用（压测以外的时间不在职，不挡首位超管）');
   }
 }
 
-async function loadtest(o, tg, entry, direct, email, secret) {
+async function loadtest(o, tg, entry, pin, email, secret) {
+  const fx = pin ? pinnedFetch(pin) : fetch;
   const redis = containerOf(process.env.CRM_LOADTEST_PROJECT, 'redis');
   if (redis) docker(['exec', redis, 'sh', '-c', "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"]);
-  const cookie = await login(entry, email, secret);
+  const cookie = await login(entry, email, secret, fx);
 
   const [customerId, withdrawId, ibNo] = sql(tg.mysql, `SELECT
     (SELECT MAX(id) FROM customer WHERE email_lc LIKE '%@${MARK_DOMAIN}'),
@@ -262,7 +312,7 @@ async function loadtest(o, tg, entry, direct, email, secret) {
   const { endpoints, dropped } = fillEndpoints(catalog.endpoints, { customerId: nul(customerId), withdrawId: nul(withdrawId), ibNo: nul(ibNo) });
 
   // 先逐接口打一次：有不是 200 的就停（并发压之前先把"接口本身就不通"和"压出来的错"分开）
-  const pre = await probe(entry, cookie, endpoints);
+  const pre = await probe(entry, cookie, endpoints, fx);
   const bad = pre.filter((x) => x.status !== 200);
   console.log(`逐接口预检：${pre.length - bad.length} / ${pre.length} 个 200${bad.length ? `；不是 200 的：${bad.map((x) => `${x.id} ${x.status}${x.code ? ` ${x.code}` : ''}`).join('、')}` : ''}`);
   if (bad.length) {
@@ -276,17 +326,20 @@ async function loadtest(o, tg, entry, direct, email, secret) {
     chmodSync(join(dir, 'out'), 0o777);
     copyFileSync(join(HERE, 'lists.k6.js'), join(dir, 'lists.k6.js'));
     writeFileSync(join(dir, 'endpoints.json'), JSON.stringify(endpoints));
-    const web = direct ?? webOnNet(process.env.CRM_LOADTEST_PROJECT);
+    const web = pin ? { net: pin.net, url: pin.base } : webOnNet(process.env.CRM_LOADTEST_PROJECT);
     if (!web) throw new Error('找不到 web 容器所在的网络');
+    // 生产机：k6 按域名连（SNI、Host 都对），域名指到 web 容器的地址；只信 web 正在用的那张证书（Go 的 SSL_CERT_FILE）
+    const tls = pin ? { CRM_LT_HOSTS: JSON.stringify({ [pin.domain]: pin.ip }), SSL_CERT_FILE: '/lt/ca.pem' } : {};
+    if (pin) writeFileSync(join(dir, 'ca.pem'), pin.ca);
     const split = shardVus(o.vus);
     console.log(`压测：${o.vus} 个并发（${split.length} 个 k6 容器：${split.join(' + ')}）、${o.duration}、${endpoints.length} 个接口${dropped.length ? `（没有编号、去掉了 ${dropped.join('、')}）` : ''}`);
-    await Promise.all(split.map((n, i) => k6(dir, web.net, { ...process.env, CRM_LT_BASE: web.url, CRM_LT_COOKIE: cookie, CRM_LT_VUS: String(n), CRM_LT_DURATION: o.duration, CRM_LT_ENDPOINTS: 'endpoints.json', CRM_LT_SHARD: String(i) })));
+    await Promise.all(split.map((n, i) => k6(dir, web.net, { ...process.env, ...tls, CRM_LT_BASE: web.url, CRM_LT_COOKIE: cookie, CRM_LT_VUS: String(n), CRM_LT_DURATION: o.duration, CRM_LT_ENDPOINTS: 'endpoints.json', CRM_LT_SHARD: String(i) })));
     const summary = mergeSummaries(split.map((_, i) => JSON.parse(readFileSync(join(dir, 'out', `summary-${i}.json`), 'utf8'))));
     const rows = Object.fromEntries(ROW_TABLES.map((t) => [t, sql(tg.mysql, `SELECT COUNT(*) FROM ${t};`)]));
     const info = {
       when: new Date().toISOString(), smoke: o.smoke, scale: Number(process.env.CRM_LOADTEST_SCALE || (o.smoke ? 0 : 1)), params: process.env.CRM_LOADTEST_PARAMS || '（没给，见造数输出）',
       host: { cpus: cpus().length, memGb: (totalmem() / 2 ** 30).toFixed(1), os: `${type()} ${release()}` },
-      limits: { 'crm-app': limits(tg.app), mysql: limits(tg.mysql) }, rows, vus: o.vus, duration: o.duration, base: direct ? `${web.url}（生产机未上线：直连 crm-app，不含 web（Nginx）这一层；${web.net} 网络）` : `${web.url}（web 容器，${web.net} 网络里直连）`, shards: split.length, split, perIp: PER_IP_LIMIT,
+      limits: { 'crm-app': limits(tg.app), mysql: limits(tg.mysql) }, rows, vus: o.vus, duration: o.duration, base: pin ? `${web.url}（生产机未上线：经 web 的 443，HTTPS、正式域名，和真实客户同一条路，含 Nginx 的按地址限流；k6 接在 ${web.net} 网络里连 web 容器 ${pin.ip}，不经宿主机网卡，不经过 80 / 443 的按来源地址连接上限（iptables，每个地址 32 个，比 Nginx 的 16 个宽）` : `${web.url}（web 容器，${web.net} 网络里直连）`, shards: split.length, split, perIp: PER_IP_LIMIT,
     };
     const { markdown, verdict, result } = render(summary, info);
     writeFileSync(o.out, markdown);
