@@ -749,8 +749,8 @@ public class KycService implements Kyc {
     long customerId = customerOf(applicationId);
     // 这一版填的居住国家回写客户（B2）；B2 之前的旧版本没存，保持原值。驳回、撤销不回写
     String residence = jdbc.queryForObject("SELECT residence_country FROM kyc_application WHERE id = ?", String.class, applicationId);
-    // crm-a-batch#3（#144 审查 🟡4）："被禁用的保持禁用"在 UPDATE 里按当前值判（当前读）：以前先普通读客户状态，RR 快照早于同时提交的禁用，
-    // 读到"已注册"就把刚禁用的客户改回"已认证"（禁用被冲掉）
+    // crm-a-batch#3（#144 审查 🟡4，防御性）："被禁用的保持禁用"在 UPDATE 里按当前值判（当前读），不依赖调用方先锁了客户行。
+    // 现有入口 lockForReview 已先锁客户行，原来"先普通读再写"的写法在这个顺序下也不会冲掉禁用（#293 审查 🟡1）
     jdbc.update("UPDATE customer SET status = IF(status = ?, ?, ?), kyc_verified_at = ?, country_code = COALESCE(?, country_code), updated_by_type = 'SYSTEM',"
         + " updated_at = ? WHERE id = ?", Customers.DISABLED, Customers.DISABLED, Customers.ACTIVE, now, residence, now, customerId);
     // 本事务刚改过这一行：普通读也看得到自己写进去的值（InnoDB 自己的改动对本事务可见），不用再加锁读

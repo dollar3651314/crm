@@ -38,6 +38,15 @@ test('正例：base 上还没有这个文件（第一次引入）只查当前文
   assert.match(r.notes[0], /第一次引入/);
 });
 
+test('绕过（crm-a-batch#3#5，#291 复审 🟡2 同类）：base 上有文件但 BASELINE 被改名 / 删掉 / 换了写法 → 不当第一次引入，直接报', () => {
+  for (const b of [BASE.replace('Set<String> BASELINE =', 'Set<String> BASELINE_OLD ='), BASE.replace(/static final Set<String> BASELINE = [^;]*;/, ''),
+    BASE.replace('Set<String> BASELINE = Set.of(', 'Set<String> BASELINE = new HashSet<>(List.of(')]) {
+    const r = checkBaseline(src('"A", "B", "C", "D"', '"A", "1", "B", "1", "C", "1", "D", "1"'), b);
+    assert.ok(r.problems.some((x) => /base：找不到 BASELINE/.test(x)), JSON.stringify(r.problems));
+    assert.ok(!r.notes.some((x) => /第一次引入/.test(x)));
+  }
+});
+
 test('绕过：往基线加一行', () => {
   const r = checkBaseline(src('"A", "B", "C", "D"', '"A", "1", "B", "1", "C", "1", "D", "1"'), BASE);
   assert.deepEqual(r.problems, ['BASELINE 比 base 多了一行（只许删不许加；要加须按底线 6 报 Amos）：D']);
