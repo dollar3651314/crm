@@ -41,7 +41,7 @@ class DeployOpsController {
   /** 部署告警的类别（宿主机 deploy/crm 的 alert_mail 只用这几个；backup 是 crm backup 报的，第 8 批 B8-2） */
   static final Set<String> ALERT_KINDS = Set.of("health", "config", "busy", "memory", "web", "operators-temp", "backup");
   /** 记审计的服务器命令（动作名见 {@link #serverAudit}：要写成字面量的三目，机器检查 AuditLabelsTest 才算得出） */
-  static final Set<String> AUDIT_COMMANDS = Set.of("operators add-temp", "operators remove-temp", "rollback", "update --resume", "set-doc-keys");
+  static final Set<String> AUDIT_COMMANDS = Set.of("operators add-temp", "operators remove-temp", "rollback", "update --resume", "set-doc-keys", "setup");
   /** 一次最多报几条告警（宿主机队列最多留 100 行） */
   static final int ALERTS_MAX = 100;
   static final int DETAIL_MAX = 500;
@@ -83,7 +83,7 @@ class DeployOpsController {
     ops.check(req);
     String c = r.command();
     if (c == null || !AUDIT_COMMANDS.contains(c)) throw new BizException(400, "BAD_COMMAND", "不认识的服务器命令");
-    String action = "operators add-temp".equals(c) ? "允许名单·临时加入" : "operators remove-temp".equals(c) ? "允许名单·删除临时" : "rollback".equals(c) ? "回滚版本" : "set-doc-keys".equals(c) ? "写入证件密钥" : "恢复自动更新";
+    String action = "operators add-temp".equals(c) ? "允许名单·临时加入" : "operators remove-temp".equals(c) ? "允许名单·删除临时" : "rollback".equals(c) ? "回滚版本" : "set-doc-keys".equals(c) ? "写入证件密钥" : "setup".equals(c) ? "填写外部配置" : "恢复自动更新";
     if (r.atUtc() == null || !r.atUtc().matches(AT)) throw new BizException(400, "BAD_AT", "时刻要写成 UTC 2026-12-23T10:05:00");
     String op = r.operator() == null || r.operator().isBlank() ? "（没填）" : Reset2faService.clip(Reset2faService.visible(r.operator().strip()), OPERATOR_MAX);
     String detail = text(r.detail());
