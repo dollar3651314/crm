@@ -78,6 +78,13 @@ public class FixedWindowLimiter {
     return new Result(c <= limit, c, retry);
   }
 
+  /** 离这个窗口结束还有几秒（至少 1，和 {@link #hit} 回的 retryAfterSeconds 一样算；只看不记时给"多久后再试"用） */
+  public long secondsLeft(Duration window) {
+    long w = window.toMillis();
+    long now = clock.millis();
+    return Math.max(1, ((now / w + 1) * w - now + 999) / 1000);
+  }
+
   /** 只看不记：这个窗口里已经算了几次 */
   public long peek(String prefix, Duration window) {
     long idx = clock.millis() / window.toMillis();
