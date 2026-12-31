@@ -17,6 +17,12 @@
 // 例外名单 EXEMPT（下面）：键是"文件#表#语句指纹"（语句去掉空白、转小写后的 SHA-256 前 12 位；--list 打印每条加锁读的键），值是理由（至少 10 个字）。
 //   名单只许变短：和 --base-ref 那一版的 EXEMPT（用 TypeScript 编译器 API 读）比，多出来的键、改了理由的键直接报；base 上还没有本脚本 = 第一次引入（只查格式）；
 //   每一条都要还命中一条加锁读，命中不了（语句改了、删了、补了 FORCE INDEX）就报"删掉这一行"。
+// UPDATE / DELETE（crm-a-batch#3#3，#291 审查 🟡1：孤儿导入事务里两条 UPDATE 按 (party, diff_type, ref_no) 找行，走不上索引，
+//   data_locks 1040 个行锁 = 整张 recon_diff，别的会话改无关差异行等锁超时）：UPDATE 和 DELETE 找行时扫过的行都加锁，所以也算"加锁"：
+//   ④ 改的表按上面 ②③ 判（两个以上能用的二级索引要 FORCE INDEX，UPDATE 单表可以写 UPDATE t FORCE INDEX (…) SET …）；
+//   ⑤ 另外：找行条件的列没有一个是主键或任何索引的第一列（含没有 WHERE）→ 扫全表、锁全表，报。改法：带上唯一键的列、加索引并钉死、或事务外先查出主键。
+//   例外另一张名单 EXEMPT_DML（同样只许变短；base 上还没有这张名单 = 第一次引入）。不到 3 个词的字符串（"update --resume"、权限名 "UPDATE"）不当 SQL。
+//   ⑤ 只管 UPDATE / DELETE；拦不了：INSERT … ON DUPLICATE KEY UPDATE、INSERT … SELECT 读源表的锁；条件写成函数（DATE(col) = ?）照样算"走得上"。
 // 扫哪些文件：crm-app/src/main/java 下的 .java（测试代码里的加锁读是闸门，不管）。
 // 怎么认一条 SQL：用 check-test-sql-type.mjs 的 javaStatements（字符串字面量和 + 连起来、同文件 final String 常量代进去、String.format 的 %s）。
 //   SQL 文本用同一个文件的 sqlTokens（去掉注释和引号字面量，按词，不分大小写）。
@@ -48,6 +54,15 @@ export const SELF = 'scripts/check-lock-index.mjs';
  * 例外名单：只许变短。键 = 文件#表#语句指纹（fingerprint()），值 = 理由。
  */
 export const EXEMPT = {};
+
+/**
+ * UPDATE / DELETE 的例外名单（crm-a-batch#3#3 加进来的规则，#291 审查 🟡1）：只许变短；base 上还没有这个名单 = 第一次引入（只查格式）。
+ * 键、值的写法同 EXEMPT。
+ */
+export const EXEMPT_DML = {
+  'crm-app/src/main/java/app/crm/mtsync/internal/MtSyncService.java#mt_symbol#da5f2748ba27':
+    '本来就要扫整张品种表：每轮同步把这一轮 MT5 没给的品种标删除；品种表几百行、只有同步写（同步单实例且拿着同步锁），不和别的事务抢行锁',
+};
 
 // ---------------------------------------------------------------- 表结构（从迁移推）
 
@@ -409,25 +424,100 @@ export function lockedTables(sql, schema) {
     }
     const locked = lc.of.length ? refs.filter((r) => lc.of.includes(r.alias) || lc.of.includes(r.table)) : refs;
     if (lc.of.length && locked.length !== lc.of.length) out.push({ unknown: `FOR … OF ${lc.of.join(', ')} 里有别名在 FROM 里认不出` });
-    for (const r of locked) {
-      if (r.derived) {
-        out.push({ unknown: '锁的是派生表（FROM 后面是子查询）' });
-        continue;
-      }
-      const t = schema.get(r.table);
-      const used = new Set();
-      const eq = new Set();
-      for (const c of cond) {
-        const mine = c.q !== null ? c.q === r.alias || c.q === r.table : refs.length === 1 || (t && t.columns.has(c.col));
-        if (!mine) continue;
-        if (t && !t.columns.has(c.col)) continue; // 关键字（AND / IS / NULL）、别的表的列、函数名
-        used.add(c.col);
-        if (c.eq) eq.add(c.col);
-      }
-      out.push({ table: r.table, alias: r.alias, force: r.force, hint: r.hint, used, eq });
-    }
+    out.push(...tablesOf(locked, refs, cond, schema));
   }
   return out;
+}
+
+/** 表引用 + 条件列 → 每张锁的表用到哪些列、哪些是等值 */
+function tablesOf(locked, refs, cond, schema) {
+  const out = [];
+  for (const r of locked) {
+    if (r.derived) {
+      out.push({ unknown: '锁的是派生表（FROM 后面是子查询）' });
+      continue;
+    }
+    const t = schema.get(r.table);
+    const used = new Set();
+    const eq = new Set();
+    for (const c of cond) {
+      const mine = c.q !== null ? c.q === r.alias || c.q === r.table : refs.length === 1 || (t && t.columns.has(c.col));
+      if (!mine) continue;
+      if (t && !t.columns.has(c.col)) continue; // 关键字（AND / IS / NULL）、别的表的列、函数名
+      used.add(c.col);
+      if (c.eq) eq.add(c.col);
+    }
+    out.push({ table: r.table, alias: r.alias, force: r.force, hint: r.hint, used, eq });
+  }
+  return out;
+}
+
+/** 语句是不是 UPDATE / DELETE（第一个词） */
+export function isDml(sql) {
+  const words = sqlTokens(sql).filter((t) => t.w !== undefined);
+  // 不到 3 个词的不是 SQL（命令行参数 "update --resume"、权限名 "UPDATE"）
+  return words.length >= 3 && (words[0].w === 'update' || words[0].w === 'delete');
+}
+
+/**
+ * UPDATE / DELETE → 改的各张表（crm-a-batch#3#3，#291 审查 🟡1）：UPDATE 和 DELETE 按 WHERE 找行时，扫过的行都加上锁（RR 下还有间隙锁），
+ * 找行走不上索引就把整张表锁到事务结束。改写成 SELECT 的样子再按加锁读的办法认：
+ *   UPDATE t [别名] [FORCE INDEX (…)] [JOIN …] SET …  WHERE … → SELECT FROM t … WHERE …（SET 那段去掉：里面的 "列 = ?" 不是找行条件）；
+ *   DELETE [t1] FROM t … WHERE … → SELECT FROM t … WHERE …（多表 DELETE 把 FROM 里的表都算上，宁可多报）。
+ */
+export function dmlTables(sql, schema) {
+  const toks = sqlTokens(sql);
+  const first = toks.findIndex((t) => t.w !== undefined);
+  if (first < 0) return [];
+  const depthOf = [];
+  let depth = 0;
+  for (const t of toks) {
+    if (t.op === '(') {
+      depthOf.push(depth);
+      depth++;
+    } else if (t.op === ')') {
+      depth = Math.max(0, depth - 1);
+      depthOf.push(depth);
+    } else depthOf.push(depth);
+  }
+  const top = (w, from) => {
+    for (let k = from; k < toks.length; k++) if (depthOf[k] === 0 && toks[k].w === w) return k;
+    return -1;
+  };
+  let synth;
+  if (toks[first].w === 'update') {
+    let k = first + 1;
+    while (['low_priority', 'ignore'].includes(toks[k]?.w)) k++;
+    const set = top('set', k);
+    if (set < 0) return [{ unknown: 'UPDATE 后面找不到 SET（语句在别处拼的）', fragment: true }];
+    const where = top('where', set);
+    synth = [{ w: 'select' }, { w: 'from' }, ...toks.slice(k, set), ...(where < 0 ? [] : toks.slice(where))];
+  } else {
+    const from = top('from', first + 1);
+    if (from < 0) return [{ unknown: 'DELETE 后面找不到 FROM（语句在别处拼的）', fragment: true }];
+    synth = [{ w: 'select' }, ...toks.slice(from)];
+  }
+  const d2 = [];
+  depth = 0;
+  for (const t of synth) {
+    if (t.op === '(') {
+      d2.push(depth);
+      depth++;
+    } else if (t.op === ')') {
+      depth = Math.max(0, depth - 1);
+      d2.push(depth);
+    } else d2.push(depth);
+  }
+  const { refs, cond } = selectScope(synth, d2, 0, synth.length);
+  if (!refs.length) return [{ unknown: 'UPDATE / DELETE 后面认不出表（表名是变量或别的文件的常量）' }];
+  return tablesOf(refs, refs, cond, schema);
+}
+
+/** 找行走不上任何索引（主键、二级索引的第一列都不在条件里）→ 扫全表、锁全表 */
+export function fullScan(lt, schema) {
+  const t = schema.get(lt.table);
+  if (!t || lt.force.length) return false;
+  return !t.indexes.some((x) => lt.used.has(x.cols[0]));
 }
 
 /** 一张锁的表有没有风险：null = 没有；否则 { candidates, suggest } */
@@ -458,28 +548,38 @@ export function scanFile(name, src, schema) {
   for (const st of all) {
     const sql = st.sql;
     const words = sqlTokens(sql);
-    const hasLock = words.some((t, i) => (t.w === 'for' && (words[i + 1]?.w === 'update' || words[i + 1]?.w === 'share')) || (t.w === 'lock' && words[i + 1]?.w === 'in'));
+    const dml = isDml(sql);
+    const hasLock = dml || words.some((t, i) => (t.w === 'for' && (words[i + 1]?.w === 'update' || words[i + 1]?.w === 'share')) || (t.w === 'lock' && words[i + 1]?.w === 'in'));
     if (!hasLock) continue;
     const fp = fingerprint(sql);
     if (seen.has(fp)) continue;
     seen.add(fp);
-    for (const lt of lockedTables(sql, schema)) {
+    for (const lt of dml ? dmlTables(sql, schema) : lockedTables(sql, schema)) {
       if (lt.unknown) {
         if (lt.fragment && fragmentOf(sql)) continue;
-        out.push({ line: st.line, sql, table: '?', key: `${name}#?#${fp}`, problem: lt.unknown });
+        out.push({ line: st.line, sql, table: '?', key: `${name}#?#${fp}`, problem: lt.unknown, dml });
         continue;
       }
       const r = risk(lt, schema);
       const key = `${name}#${lt.table}#${fp}`;
-      if (r === null) out.push({ line: st.line, sql, table: lt.table, key, problem: null, lt });
-      else if (r.missing) out.push({ line: st.line, sql, table: lt.table, key, problem: `表 ${lt.table} 在迁移里找不到` });
+      if (dml && r === null && fullScan(lt, schema)) {
+        const cols = lt.used.size ? `条件列（${[...lt.used].join(', ')}）` : '没有找行条件';
+        out.push({
+          line: st.line, sql, table: lt.table, key, lt, dml,
+          problem: `${sqlTokens(sql).find((t) => t.w !== undefined).w.toUpperCase()} ${lt.table} 找行走不上索引：${cols}不是主键或任何索引的第一列，`
+            + `会扫全表、把扫过的每一行都锁到事务结束（#291 审查 🟡1：别的会话改无关的行也要等锁）。加索引并 FORCE INDEX，或先在事务外按条件查出主键、事务里按主键改`,
+        });
+        continue;
+      }
+      if (r === null) out.push({ line: st.line, sql, table: lt.table, key, problem: null, lt, dml });
+      else if (r.missing) out.push({ line: st.line, sql, table: lt.table, key, problem: `表 ${lt.table} 在迁移里找不到`, dml });
       else {
         const names = r.candidates.map((x) => `${x.name} (${x.cols.join(', ')})`).join('、');
         const sug = r.suggest.map((x) => x.name).join(' 或 ');
         const hint = lt.hint ? `（${lt.hint.toUpperCase()} INDEX 不算钉死）` : '';
         out.push({
-          line: st.line, sql, table: lt.table, key, lt, candidates: r.candidates,
-          problem: `锁 ${lt.table} 按非唯一列（${[...lt.used].join(', ')}）找行，能用的二级索引有 ${r.candidates.length} 个：${names}；没写 FORCE INDEX${hint}，`
+          line: st.line, sql, table: lt.table, key, lt, candidates: r.candidates, dml,
+          problem: `${dml ? '改' : '锁'} ${lt.table} 按非唯一列（${[...lt.used].join(', ')}）找行，能用的二级索引有 ${r.candidates.length} 个：${names}；没写 FORCE INDEX${hint}，`
             + `优化器会随统计信息换索引，两个并发事务走不同的索引就死锁（#223）。在 FROM ${lt.table} ${lt.alias === lt.table ? '' : lt.alias + ' '}后面加 FORCE INDEX (${sug})`
             + `，和锁这张表的别的路径用同一个`,
         });
@@ -521,6 +621,11 @@ export function scanRepo(root = ROOT) {
 export function exemptProblems(findings, exempt, baseExempt) {
   const problems = [];
   const keys = new Set(findings.filter((f) => f.problem).map((f) => f.key));
+  return problems.concat(exemptCheck(keys, exempt, baseExempt));
+}
+
+function exemptCheck(keys, exempt, baseExempt) {
+  const problems = [];
   for (const [k, why] of Object.entries(exempt)) {
     if (typeof why !== 'string' || [...why.trim()].length < 10) problems.push(`例外名单 ${k} 的理由要写清楚（至少 10 个字）`);
     if (!keys.has(k)) problems.push(`例外名单 ${k} 已经不命中任何有风险的加锁读了（语句改了、删了或补了 FORCE INDEX），删掉这一行`);
@@ -535,21 +640,23 @@ export function exemptProblems(findings, exempt, baseExempt) {
 }
 
 /** 所有问题（不含例外里的） */
-export function problemsOf(findings, exempt) {
-  return findings.filter((f) => f.problem && !Object.hasOwn(exempt, f.key)).map((f) => `${f.file}:${f.line}：${f.problem}\n    语句：${f.sql.trim().slice(0, 160)}`);
+export function problemsOf(findings, exempt, exemptDml = EXEMPT_DML) {
+  return findings.filter((f) => f.problem && !Object.hasOwn(f.dml ? exemptDml : exempt, f.key)).map((f) => `${f.file}:${f.line}：${f.problem}\n    语句：${f.sql.trim().slice(0, 160)}`);
 }
 
 /** base 上这个脚本的 EXEMPT（base 上还没有本脚本 → null，算第一次引入）；用 TypeScript 编译器 API 读，只认字符串键、字符串值 */
-export function baseExemptFrom(src) {
+export function baseExemptFrom(src, name = 'EXEMPT') {
   if (src === null) return null;
   const sf = ts.createSourceFile('base.mjs', src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   let found = null;
   const visit = (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'EXEMPT' && n.initializer) found = n.initializer;
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === name && n.initializer) found = n.initializer;
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  if (!found || !ts.isObjectLiteralExpression(found)) throw new Error('base 上的 check-lock-index.mjs 找不到 EXEMPT 对象字面量');
+  // EXEMPT_DML 是 crm-a-batch#3#3 加的：base 上还没有 = 第一次引入（只查格式）
+  if (!found && name !== 'EXEMPT') return null;
+  if (!found || !ts.isObjectLiteralExpression(found)) throw new Error(`base 上的 check-lock-index.mjs 找不到 ${name} 对象字面量`);
   const out = {};
   for (const p of found.properties) {
     if (!ts.isPropertyAssignment(p)) throw new Error('base 上的 EXEMPT 只许写 键: 值');
@@ -578,8 +685,15 @@ export function main(args, root = ROOT) {
   const i = args.indexOf('--base-ref');
   if (i < 0 || !args[i + 1]) return { problems: ['要给 --base-ref（目标分支，例如 origin/staging）：例外名单只许变短，要和它比'], findings: [] };
   const findings = scanRepo(root);
-  const baseExempt = baseExemptFrom(baseSource(args[i + 1], root));
-  const problems = [...problemsOf(findings, EXEMPT), ...exemptProblems(findings, EXEMPT, baseExempt)];
+  const base = baseSource(args[i + 1], root);
+  // 现在的两张名单按 root 下的本脚本读（本仓库就是上面两个常量；测试用的临时仓库按它自己的那份）
+  const here = existsSync(join(root, SELF)) ? readFileSync(join(root, SELF), 'utf8') : null;
+  const exempt = root === ROOT ? EXEMPT : baseExemptFrom(here) ?? {};
+  const exemptDml = root === ROOT ? EXEMPT_DML : baseExemptFrom(here, 'EXEMPT_DML') ?? {};
+  const sel = findings.filter((f) => !f.dml);
+  const dml = findings.filter((f) => f.dml);
+  const problems = [...problemsOf(findings, exempt, exemptDml), ...exemptProblems(sel, exempt, baseExemptFrom(base)),
+    ...exemptProblems(dml, exemptDml, baseExemptFrom(base, 'EXEMPT_DML'))];
   return { problems, findings };
 }
 
@@ -600,5 +714,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(`加锁读的索引检查没有通过，${r.problems.length} 处：\n  ${r.problems.join('\n  ')}`);
     process.exit(1);
   }
-  console.log(`加锁读的索引检查通过：${r.findings.length} 处加锁读，按非唯一列找行、有两个以上能用的二级索引的都写了 FORCE INDEX（例外 ${Object.keys(EXEMPT).length} 条）`);
+  const nDml = r.findings.filter((f) => f.dml).length;
+  console.log(`加锁读的索引检查通过：${r.findings.length - nDml} 处加锁读、${nDml} 处 UPDATE / DELETE，按非唯一列找行、有两个以上能用的二级索引的都写了 FORCE INDEX，`
+    + `UPDATE / DELETE 找行都走得上索引（例外 ${Object.keys(EXEMPT).length} + ${Object.keys(EXEMPT_DML).length} 条）`);
 }

@@ -61,6 +61,14 @@ public class MtBaselineService {
     return l.isEmpty() ? null : l.get(0);
   }
 
+  /** 新基线账号数少于"少了一半"的判断门槛：确认后以后再少一半也不报 */
+  static boolean lowBase(int pulled) {
+    return pulled < MtSyncService.ANOMALY_MIN_LAST;
+  }
+
+  /** 摘要里的提示（中文摘要；同步记录页按 lowBase 出中英提示） */
+  static final String LOW_BASE_NOTE = "，少于 " + MtSyncService.ANOMALY_MIN_LAST + " 个：确认后以后再少一半也不报";
+
   /** 是"少了一半"作废的那一轮（同步时记了 half_pulled；"一个账号都没给"的不记） */
   static boolean halfAnomaly(Map<String, Object> run) {
     return run != null && "FAILED".equals(run.get("result")) && run.get("half_pulled") != null;
@@ -70,7 +78,7 @@ public class MtBaselineService {
   public Map<String, Object> view() {
     Map<String, Object> out = new LinkedHashMap<>();
     List<Map<String, Object>> rows = jdbc.queryForList("SELECT b.id, b.status, b.reason, b.failed_error, b.initiated_by, s.name initiator, b.initiated_at, b.approval_no,"
-        + " b.confirmed_by, c.name confirmer, b.confirmed_at, b.finished_at, b.used_run_id FROM mt_sync_baseline b LEFT JOIN staff s ON s.id = b.initiated_by"
+        + " b.confirmed_by, c.name confirmer, b.confirmed_at, b.finished_at, b.used_run_id, b.pulled FROM mt_sync_baseline b LEFT JOIN staff s ON s.id = b.initiated_by"
         + " LEFT JOIN staff c ON c.id = b.confirmed_by ORDER BY b.id DESC LIMIT 1");
     Map<String, Object> latest = null;
     if (!rows.isEmpty()) {
@@ -87,6 +95,9 @@ public class MtBaselineService {
       latest.put("confirmedAt", r.get("confirmed_at"));
       latest.put("finishedAt", r.get("finished_at"));
       latest.put("usedRun", r.get("used_run_id"));
+      int pulled = ((Number) r.get("pulled")).intValue();
+      latest.put("pulled", pulled);
+      latest.put("lowBase", lowBase(pulled));
     }
     boolean open = latest != null && ("PENDING".equals(latest.get("status")) || "CONFIRMED".equals(latest.get("status")));
     out.put("canInitiate", !open && halfAnomaly(lastFinished()));
@@ -119,7 +130,8 @@ public class MtBaselineService {
         jdbc.update("INSERT INTO mt_sync_baseline (status, open_flag, reason, failed_run_id, failed_error, pulled, initiated_by, initiated_at, approval_no)"
             + " VALUES ('PENDING',1,?,?,?,?,?,?,?)", reason, runId, error, pulled, ctx.staffId(), now, no);
         long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-        String summary = "以同步 #" + runId + "（" + pulled + " 个账号）为新基线 · " + reason;
+        // crm-a-batch#3（#234 审查 🟡2 / 遗留 ⑤）：新基线不到 {@link MtSyncService#ANOMALY_MIN_LAST} 个账号时，以后再少一半也不报——审批中心详情的摘要里写明，确认的人看得到
+        String summary = "以同步 #" + runId + "（" + pulled + " 个账号" + (lowBase(pulled) ? LOW_BASE_NOTE : "") + "）为新基线 · " + reason;
         if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
         approvals.createWithNo(no, TYPE, String.valueOf(id), summary, "{\"baselineId\":" + id + ",\"run\":" + runId + "}", Approval.BY_STAFF, ctx.staffId(),
             ctx.name(), actor, ctx.ip());
@@ -184,8 +196,18 @@ public class MtBaselineService {
   void closed(long id, String status, Audit.Actor by, String ip, String reason) {
     LocalDateTime now = ClockConfig.utc(clock);
     if (jdbc.update("UPDATE mt_sync_baseline SET status=?, open_flag=NULL, finished_at=? WHERE id=? AND status='PENDING'", status, now, id) == 1) {
-      audit.write(new Audit.Entry(by, "风控", "mt_sync_baseline", String.valueOf(id), "WITHDRAWN".equals(status) ? "撤回以本轮为新基线" : "驳回以本轮为新基线",
+      boolean withdrawn = "WITHDRAWN".equals(status);
+      audit.write(new Audit.Entry(by, "风控", "mt_sync_baseline", String.valueOf(id), withdrawn ? "撤回以本轮为新基线" : "驳回以本轮为新基线",
           Map.of("status", "PENDING"), Map.of("status", status), Map.of(), ip, reason, true));
+      // crm-a-batch#3（#234 审查 🟡4 / 遗留 ⑥）：驳回、撤回和发起 / 确认 / 作废 / 取消一样发高级提醒（安全提醒收件人收得到）
+      String who = by.id() == null ? by.name() : by.name() + "（员工号 " + by.id() + "）";
+      alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT, ALERT + (withdrawn ? ":WITHDRAWN:" : ":REJECTED:") + id,
+          withdrawn ? "MT5 同步新基线被撤回" : "MT5 同步新基线被驳回", withdrawn ? "MT5 sync new baseline withdrawn" : "MT5 sync new baseline rejected",
+          who + (withdrawn ? "撤回" : "驳回") + "了\"以本轮为新基线\"（第 " + id + " 条）" + (reason == null ? "" : "，原因：" + reason)
+              + "。以后同步照旧按\"少了一半\"作废；需要时请超管重新发起。",
+          "The new baseline (#" + id + ") for MT5 sync was " + (withdrawn ? "withdrawn" : "rejected") + ". Syncs are discarded again on a large drop;"
+              + " a super admin can request a new one."),
+          java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
     }
   }
 

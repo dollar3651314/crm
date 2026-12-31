@@ -29,8 +29,16 @@ public class AdminCustomerTransfersController {
   @RequiresPermission("KH-17")
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@PathVariable long id, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
-      @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
-    return service.list(AdminContext.of(req), id, size, after, span, from, to);
+      @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to,
+      @RequestParam(required = false) String type, @RequestParam(required = false) String status, @RequestParam(required = false) String q, HttpServletRequest req) {
+    return service.list(AdminContext.of(req), id, size, after, span, from, to, type, status, q);
+  }
+
+  /** 按单号看详情（R-06-26 网址带单号；互转子单号打开父单） */
+  @GetMapping("/no/{txNo}")
+  @RequiresPermission("KH-17")
+  public Map<String, Object> detailByNo(@PathVariable long id, @PathVariable String txNo, HttpServletRequest req) {
+    return service.detailByNo(AdminContext.of(req), id, txNo);
   }
 
   @GetMapping("/{txId}")
