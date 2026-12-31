@@ -1058,7 +1058,7 @@ public class ApprovalCenter {
     m.put("no", a.no());
     m.put("type", a.type());
     m.put("typeName", Map.of("zh", k.row().nameZh(), "en", k.row().nameEn()));
-    m.put("summary", a.summary());
+    m.put("summary", app.crm.common.text.WalletMask.mask(a.summary())); // 摘要里带着员工写的原因（调账等）：LB-11 打码（crm-scope-fix#2）
     m.put("initiatorType", a.initiatorType());
     m.put("initiatorName", a.initiatorName());
     m.put("createdAt", wall(a.createdAt()));
@@ -1174,9 +1174,9 @@ public class ApprovalCenter {
     LocalDateTime now = now();
     Map<String, Object> m = row(r, a, k, now);
     m.put("refId", a.refId());
-    m.put("resultReason", a.resultReason());
+    m.put("resultReason", app.crm.common.text.WalletMask.mask(a.resultReason())); // LB-11（crm-scope-fix#2）
     m.put("canWithdraw", a.initiatedByStaff(r.staffId()) && !a.finished() && k.handler().withdrawableIn(expired(a, now) ? Approval.PENDING : a.status()));
-    m.put("suspends", repo.activeSuspends(id).stream().map(s -> Map.<String, Object>of("id", s.id(), "reason", s.reason(), "at", wall(s.addedAt()), "by", s.addedBy()))
+    m.put("suspends", repo.activeSuspends(id).stream().map(s -> Map.<String, Object>of("id", s.id(), "reason", app.crm.common.text.WalletMask.mask(s.reason()), "at", wall(s.addedAt()), "by", s.addedBy()))
         .toList());
     List<Map<String, Object>> hist = new ArrayList<>();
     for (ApprovalRepo.History h : repo.history(id)) {
@@ -1185,8 +1185,9 @@ public class ApprovalCenter {
       x.put("actor", h.actorName());
       x.put("actorType", h.actorType());
       x.put("action", h.action());
-      if (h.reason() != null) x.put("reason", h.reason());
-      x.put("after", h.afterJson());
+      // 驳回原因、新建时记下的摘要（带员工写的原因）：LB-11 打码（crm-scope-fix#2）
+      if (h.reason() != null) x.put("reason", app.crm.common.text.WalletMask.mask(h.reason()));
+      x.put("after", app.crm.common.text.WalletMask.mask(h.afterJson()));
       hist.add(x);
     }
     m.put("history", hist);

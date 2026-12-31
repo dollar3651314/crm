@@ -294,7 +294,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
       "TEST_TYPE_IN_PRODUCTION", "TEMPLATE_LOCKED",
       // 客户侧被拒不算 ★（Amos 2026-12-11 裁决第 4 条）：门户账号停用、KYC 补件入口被锁、注册被应急开关关了（AC-01-06，访客被拒）
       "CUSTOMER_DISABLED", "KYC_LOCKED", "REGISTER_PAUSED",
-      // 数据范围被拒不算 ★（crm-scope-fix#1）：恢复核对页导入的文件里有客户不在导入人的数据范围，整份拒绝，和别的范围外一样不记审计
+      // 数据范围被拒不算 ★（crm-scope-fix#1）：恢复核对页导入的文件里有客户不在导入人的数据范围，整份拒绝；和别的范围外一样记"越权访问"（不是"越权·★"）
       "IMPORT_OUT_OF_SCOPE");
 
   /** 扫描结果：问题清单 + 实际抛出的 403 错误码 */
