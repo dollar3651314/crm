@@ -5,6 +5,7 @@ import app.crm.sales.api.PerfEvents;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.AuditQuery;
+import app.crm.common.dispatch.AfterCommitDispatcher;
 import app.crm.common.docno.DocNo;
 import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
@@ -48,7 +49,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
@@ -88,11 +88,27 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final Audit audit;
   private final TransactionTemplate tx;
   /**
-   * 提交后回调用（crm-regression-fix-a#2，问题索引《资金》"提交后回调用默认传播"第 2 次全仓库扫出来的同一写法）：先把刚提交完的事务挂起（NOT_SUPPORTED），
-   * 回调里 savePayoutNo / markUnknown 这些 tx 才是各自的新事务、写完马上落库。以前加入那个已提交的事务，付款编号要等发 TopUP 这一整段跑完才落库，
-   * 这期间 TopUP 回调按付款编号找不到单
+   * 审批通过后发 TopUP 交给发送线程（crm-async-dispatch#1）：审批请求提交后马上还连接，发送线程不在事务里、发 HTTP 时不占连接，
+   * savePayoutNo / markUnknown 这些 tx 各自开事务、写完就提交（#274 前是提交后回调里同一线程发，占两条连接）
    */
-  private final TransactionTemplate outside;
+  private final AfterCommitDispatcher dispatcher;
+  /** 发送抢占超过这么久没清（发到一半进程挂了）算没人在发，扫描可以再抢（V74 dispatch_at_utc） */
+  static final Duration DISPATCH_STALE = Duration.ofMinutes(2);
+
+  /**
+   * crm-async-dispatch#2（#276 审查 🔴1）：自动补发只补"转成付款中不到 23 小时"的单。补发用的 Idempotency-Key 和中断的那次相同
+   * （次数只在拿到结果后才写），TG-1 之前 TopUP 只按 Key 去重、防重记录 24 小时后清掉——超过 24 小时再用同一个 Key 发，
+   * TopUP 认不出是同一笔，会再付一笔。转成付款中时写了 {@code updated_at}，之后的每一次发送都晚于它，所以按它算留出 1 小时余量；
+   * 超过的不发，转付款状态不明（{@link #expireUndispatched}），由财务按 TopUP 后台核对。
+   */
+  static final Duration DISPATCH_MAX_AGE = Duration.ofHours(23);
+
+  /** 只给测试用：抢占之后、发前再核对之前调（模拟这段时间别的路径改了这张单）；生产为空。经方法设（这个类有代理，测试直接写字段写不到本体上） */
+  private volatile Runnable beforeRecheckForTest;
+
+  void beforeRecheckForTest(Runnable hook) {
+    this.beforeRecheckForTest = hook;
+  }
   private final PerfEvents perf;
   private final ReconDiffs reconDiffs;
   private final WithdrawAddressService addresses;
@@ -106,7 +122,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
       Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, app.crm.approval.api.LargeAmountAlerts largeAlerts,
-      WithdrawAddressService addresses, RestoreGate restore) {
+      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher) {
+    this.dispatcher = dispatcher;
     this.largeAlerts = largeAlerts;
     this.restore = restore;
     this.perf = perf;
@@ -129,8 +146,6 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     this.clock = clock;
     this.audit = audit;
     this.tx = new TransactionTemplate(txm);
-    this.outside = new TransactionTemplate(txm);
-    this.outside.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
   }
 
   @Override
@@ -552,10 +567,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "挂起解除，同一单号自动再发");
         return true;
       });
-      if (Boolean.TRUE.equals(claimed)) {
-        sendPayout(id);
-        sent++;
-      }
+      // crm-async-dispatch#2（#276 审查 🟡3）：真发了才算（别人抢占着、发前核对没过的不算）
+      if (Boolean.TRUE.equals(claimed) && sendPayout(id)) sent++;
     }
     return sent;
   }
@@ -794,7 +807,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return true;
   }
 
-  /** 审批通过：原子认领成付款中；事务提交后同一线程发 TopUP（不能在事务里发 HTTP）。
+  /** 审批通过：原子认领成付款中；事务提交后交给发送线程发 TopUP（不能在事务里发 HTTP）。
    * 审批中心已经按「钱包行 → 出金单 → 审批单」锁好，这里不再加锁（同一事务里重锁更高层会被 LockOrder 报）。 */
   /**
    * 审批通过（审批中心通过事务里，处理器 lockSubject 已锁钱包行、出金单）：客户、状态是锁住时读的，不再普通读出金单
@@ -815,7 +828,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       return;
     }
     funds.transition(id, FundTxStatus.PAYING, Audit.Actor.staff(reviewerId, reviewerName), "出金审批通过，发 TopUP");
-    afterCommit(() -> sendPayout(id));
+    dispatcher.afterCommit("出金 " + id + " 发 TopUP", () -> sendPayout(id));
   }
 
   /** 审批驳回（审批中心驳回事务里，处理器已锁钱包行、出金单）：状态、客户、金额是锁住时读的，不再普通读出金单（规则 15，同上） */
@@ -834,30 +847,94 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     funds.transition(id, FundTxStatus.WITHDRAWN, Audit.Actor.system(), "客户撤回出金");
   }
 
-  /** 事务提交后在同一线程发：先挂起刚提交完的事务（见 {@link #outside}），里面的每个 tx 都是新事务 */
-  private void afterCommit(Runnable r) {
-    if (TransactionSynchronizationManager.isSynchronizationActive()) {
-      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-        @Override
-        public void afterCommit() {
-          outside.executeWithoutResult(st -> r.run());
-        }
-      });
-    } else {
-      // 只在审批通过的事务里调；不在事务里直接跑会把发送这一段算进调用方事务（锁顺序检查按调用链走），#177 方向 B
-      throw new IllegalStateException("afterCommit 要在事务里调");
+  /**
+   * 补发（crm-async-dispatch#1，{@link WithdrawalPayoutJob} 每分钟调）：付款中、还没有付款编号、2 分钟没人在发的单再发一次。
+   * 补的是"提交后交给发送线程、还没发进程就重启了 / 队列满没交进去 / 发到一半进程挂了"的单——以前（同一线程发的时候）进程在提交后、发 HTTP 前挂掉，
+   * 这张单就一直停在付款中：{@link #queryRound} 没付款编号时只有 TG-1 上线才按单号查，{@link #resendRound} 只捡待付款（问题索引《资金》）。
+   * 恢复数据待确认时整轮不发（同 resendRound）；标了"恢复核对"的、挂起中的不捡。发之前同样抢占（{@link #sendPayout}），和发送线程同时到也只发一次。
+   */
+  public int redispatchRound() {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("redispatchRound 不能在事务里调（要发 HTTP）");
     }
+    if (restore.pending()) return 0;
+    LocalDateTime now = ClockConfig.utc(clock);
+    LocalDateTime before = now.minus(DISPATCH_STALE);
+    expireUndispatched(now);
+    int sent = 0;
+    for (Long id : repo.undispatchedIds(before, now.minus(DISPATCH_MAX_AGE), 200)) {
+      if (sendPayout(id)) sent++;
+    }
+    return sent;
   }
+
+  /**
+   * crm-async-dispatch#2（#276 审查 🔴1）：付款中、没有付款编号、转成付款中已超过 {@link #DISPATCH_MAX_AGE}、没人在发的出金，不再自动补发，
+   * 转付款状态不明（原因"发送中断超过 24 小时，转人工核对"）。不动次数、不写发送时刻：可能发出去过一次（结果没落库），也可能一次都没发，
+   * 由财务按 TopUP 后台核对（状态不明满 24 小时、TG-1 前退回要附核对结果，同已有规则）。条件更新：别人这时抢占着（2 分钟内）的不转。
+   * 返回转了几张。
+   */
+  int expireUndispatched(LocalDateTime now) {
+    int n = 0;
+    for (Long id : repo.expiredUndispatchedIds(now.minus(DISPATCH_STALE), now.minus(DISPATCH_MAX_AGE), 200)) {
+      Integer got = tx.execute(s -> jdbc.update("UPDATE fund_tx SET status='PAYOUT_UNKNOWN', payout_state='UNKNOWN', payout_mismatch=0,"
+          + " unknown_at_utc=COALESCE(unknown_at_utc, ?), reason=?, updated_at=?"
+          + " WHERE id=? AND type='WITHDRAW' AND status='PAYING' AND payout_no IS NULL AND restore_check<>'PENDING_CHECK'"
+          + " AND updated_at <= ? AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
+          now, EXPIRED_REASON, now, id, now.minus(DISPATCH_MAX_AGE), now.minus(DISPATCH_STALE)));
+      if (got != null && got > 0) {
+        log.warn("出金 {} 付款中超过 23 小时还没拿到付款编号，不再自动补发（同一个 Key 会超出 TopUP 24 小时防重期），转付款状态不明等人工核对", id);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  static final String EXPIRED_REASON = "发送中断超过 24 小时，转人工核对";
 
   /**
    * 发 TopUP：merchant_ref 永远是出金单号（Q5 A），Idempotency-Key 是单号-第 n 次；已经拿到付款编号就不再发。
    * 白名单（余额不足 / 每天上限 / 连不上）→ 待付款；超时 / 5xx / 409 查回对不上 → 付款状态不明。
+   * 包内可见只为测试直接调（别人抢占着时不发）；生产只从本类调。
    */
-  private void sendPayout(long id) {
+  boolean sendPayout(long id) {
+    // crm-async-dispatch#1：先抢占（条件更新，V74）。发送线程、补发扫描、重发任务谁先抢到谁发，其余直接返回；发完不管结果都清回 NULL，
+    // 发到一半进程挂了的 2 分钟后可以再抢。状态、付款编号的认领还在 resendRound / approved 的加锁事务里，这里只防"同一单两边同时发 HTTP"
+    // 抢占时刻要和库里 DATETIME(3) 存的一模一样，清的时候才对得上：ClockConfig.utc 已截到毫秒（时钟本身也按毫秒走，机器检查 arch/ClockMillisTest）
+    LocalDateTime claim = ClockConfig.utc(clock);
+    // crm-async-dispatch#2（🔴1）：转成付款中超过 23 小时的不抢（同一个 Key 可能已出 TopUP 防重期），由 expireUndispatched 转人工
+    Integer got = tx.execute(s -> jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=? AND type='WITHDRAW' AND status='PAYING'"
+        + " AND payout_no IS NULL AND updated_at > ? AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
+        claim, id, claim.minus(DISPATCH_MAX_AGE), claim.minus(DISPATCH_STALE)));
+    if (got == null || got == 0) return false;
+    boolean sent;
+    try {
+      sent = sendClaimed(id, claim);
+    } finally {
+      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET dispatch_at_utc=NULL WHERE id=? AND dispatch_at_utc=?", id, claim));
+    }
+    return sent;
+  }
+
+  /** 发了 HTTP 返回 true；发前核对没过（单子已不是自己抢着的付款中）返回 false */
+  private boolean sendClaimed(long id, LocalDateTime claim) {
     WithdrawalRepo.Row row = repo.byId(id);
-    if (row == null || row.payoutNo() != null) return;
-    // 认领已经挪到 resendRound / approved 的加锁事务里；这里只发 HTTP。
-    if (!PAYING.equals(row.status())) return;
+    if (row == null || row.payoutNo() != null) return false;
+    if (!PAYING.equals(row.status())) return false;
+    Runnable hook = beforeRecheckForTest;
+    if (hook != null) hook.run();
+    // crm-async-dispatch#2（#276 审查 🟡4）：发 HTTP 之前在一个事务里加锁再核对一次——条件更新锁住这一行，同时核对仍是付款中、没有付款编号、
+    // 没超 23 小时、抢占仍是自己这一次。抢占之后到这里，别的路径改了状态（退回、恢复转换……）或者自己的抢占过期被别人接手，就不发。
+    // 退回那边也认抢占（refund 的条件更新要求没人在发），所以"退回"和"发送"只会成一个
+    Integer still = tx.execute(s -> jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=? AND type='WITHDRAW' AND status='PAYING'"
+        + " AND payout_no IS NULL AND updated_at > ? AND dispatch_at_utc=?",
+        claim, id, ClockConfig.utc(clock).minus(DISPATCH_MAX_AGE), claim));
+    if (still == null || still == 0) {
+      log.warn("出金 {} 发 TopUP 前再核对：已不是本次抢占的付款中，不发", row.txNo());
+      return false;
+    }
+    // Idempotency-Key 的"第几次" = 库里已记的次数 + 1；次数只在拿到结果后（savePayoutNo / markUnknown / markWaitingPayment / markMismatch）才写，
+    // 所以发到一半进程挂了、补发时用的还是同一个 Key（TG-1 前 TopUP 只按 Key 去重，24 小时内同 Key 同请求回第一次的结果）
     int attempt = attempts(row) + 1;
     TopUpPayout.PayoutResponse r;
     try {
@@ -866,32 +943,33 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     } catch (RuntimeException e) {
       log.warn("出金 {} 发 TopUP 抛异常，记付款状态不明", row.txNo(), e);
       markUnknown(id, attempt, "发送异常：" + e.getMessage());
-      return;
+      return true;
     }
     if (r.ok() && r.withdrawalNo() != null) {
       savePayoutNo(id, r.withdrawalNo(), attempt, r.status());
-      return;
+      return true;
     }
     if (isWaiting(r)) {
       markWaitingPayment(id, attempt, waitingReason(r));
-      return;
+      return true;
     }
     // 409 duplicate_merchant_ref：按出金单号查回 TopUP 原单，金额/地址/链都对上才认；对不上标「查回对不上」。
     if (r.withdrawalNo() != null || r.httpStatus() == 409) {
       TopUpPayout.PayoutResponse q = topUp.queryByMerchantRef(row.txNo());
       if (q.ok() && samePayment(q, row) && q.withdrawalNo() != null) {
         savePayoutNo(id, q.withdrawalNo(), attempt, q.status());
-        return;
+        return true;
       }
       if (q.ok() && !samePayment(q, row)) {
         markMismatch(id, attempt, "409 查回金额/地址/链对不上");
-        return;
+        return true;
       }
       // 查不到 / 查不了：仍按状态不明，等下一轮查询或人工核对
       markUnknown(id, attempt, "409 查回失败：" + (q.errorCode() == null ? "HTTP " + q.httpStatus() : q.errorCode()));
-      return;
+      return true;
     }
     markUnknown(id, attempt, "TopUP HTTP " + r.httpStatus() + (r.errorCode() == null ? "" : " " + r.errorCode()));
+    return true;
   }
 
   private static boolean isWaiting(TopUpPayout.PayoutResponse r) {
@@ -1434,9 +1512,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       if (!again.ok()) throw new BizException(409, "WITHDRAW_REFUND_BLOCKED", again.reason());
       wallet.unfreeze(locked.customerId(), Wallets.MAIN, locked.amount(), locked.id());
       LocalDateTime at = ClockConfig.utc(clock);
-      jdbc.update("UPDATE fund_tx SET status='REFUNDED', refunded_at_utc=?, refunded_by=?, manual_check_result=?,"
-              + " reason=?, updated_at=? WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')",
-          at, ctx.staffId(), manual.isEmpty() ? null : manual, trim(why, 500), at, id);
+      // crm-async-dispatch#2（#276 审查 🟡4）：发送线程 / 补发扫描正抢占着（2 分钟内）的不退：它在发 HTTP 前加锁核对时会看到我们，
+      // 我们这里也认它——两边都在这一行上条件更新，退回和发送只成一个。改到 0 行整个退回回滚（解冻一起撤）
+      int changed = jdbc.update("UPDATE fund_tx SET status='REFUNDED', refunded_at_utc=?, refunded_by=?, manual_check_result=?,"
+              + " reason=?, updated_at=? WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')"
+              + " AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
+          at, ctx.staffId(), manual.isEmpty() ? null : manual, trim(why, 500), at, id, at.minus(DISPATCH_STALE));
+      if (changed == 0) throw new BizException(409, "WITHDRAW_SENDING", "这笔出金正在发给 TopUP，稍后刷新再看");
       Map<String, Object> before = new LinkedHashMap<>();
       before.put("status", locked.status());
       before.put("payoutState", locked.payoutState());

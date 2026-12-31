@@ -56,6 +56,13 @@ class MtTradeGapsDbTest {
   JdbcTemplate jdbc;
   @Autowired
   PlatformTransactionManager txm;
+  @Autowired
+  app.crm.common.dispatch.AfterCommitDispatcher dispatcher;
+
+  /** crm-async-dispatch#1：档位内 / 审批通过后发 MT5 交给了发送线程，等它做完再看结果（只等、不改断言） */
+  private void idle() {
+    app.crm.testsupport.DispatchIdle.await(dispatcher);
+  }
 
   long customerId;
   long ibCustomerId;
@@ -300,6 +307,7 @@ class MtTradeGapsDbTest {
       Approval a = approvalOf((String) r.get("orderNo"));
       h.onApproved(a, null, h.lockSubject(a));
     });
+    idle();
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("DONE");
     assertThat(GW.params("user/update")).hasSize(1);
     assertThat(notices(customerId)).extracting(m -> m.get("body_zh")).containsExactly("MT5 " + login + " 的杠杆已改成 1:300。");
@@ -316,6 +324,7 @@ class MtTradeGapsDbTest {
       h.onRejected(a, null, "风险评估不通过", h.lockSubject(a));
       jdbc.update("UPDATE approval SET status='REJECTED', result_reason=? WHERE id=?", "风险评估不通过", a.id());
     });
+    idle();
     assertThat(portalOrder(login).get("status")).isEqualTo("REJECTED");
     assertThat(portalOrder(login).get("rejectReason")).isEqualTo("风险评估不通过");
     assertThat((String) notices(customerId).get(0).get("body_zh")).contains("风险评估不通过", "1:100");
@@ -329,6 +338,7 @@ class MtTradeGapsDbTest {
     long login = account(100);
     GW.updateMode.set("REFUSED");
     Map<String, Object> r = lev.apply(customerId, login, 200, null, null);
+    idle();
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("REFUSED");
     assertThat(portalOrder(login).get("error")).isEqualTo("MT5_REFUSED/3");
     String body = (String) notices(customerId).get(0).get("body_zh");
@@ -337,6 +347,7 @@ class MtTradeGapsDbTest {
 
     GW.updateMode.set("UNKNOWN");
     Map<String, Object> r2 = lev.apply(customerId, login, 500, null, null);
+    idle();
     lev.manual((Long) r2.get("orderId"), "REFUSED");
     assertThat((String) notices(customerId).get(1).get("body_zh")).contains("客服核对后确认没有改成");
   }
@@ -368,6 +379,7 @@ class MtTradeGapsDbTest {
   void withdrawOnlyOwnPending() {
     long login = account(100);
     lev.apply(customerId, login, 200, null, null);
+    idle();
     assertThatThrownBy(() -> lev.withdraw(customerId, login, null))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("ORDER_NOT_FOUND"));
     long other = account(100);

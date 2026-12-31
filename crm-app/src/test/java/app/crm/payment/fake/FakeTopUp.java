@@ -98,6 +98,12 @@ public final class FakeTopUp implements AutoCloseable {
   public volatile boolean down;
   /** 每个请求先等这么久再处理（模拟超时） */
   public volatile long delayMs;
+  /**
+   * crm-async-dispatch#1：非空时，发提现（POST withdrawals）进来先在这里等（最多 30 秒），用来模拟"TopUP 慢、发送还在路上"；
+   * 每进来一个先放一个 {@link #withdrawEntered} 许可，用例按它知道发送线程已经发到这里
+   */
+  public volatile java.util.concurrent.CountDownLatch withdrawHold;
+  public final java.util.concurrent.Semaphore withdrawEntered = new java.util.concurrent.Semaphore(0);
   /** 打开时提币请求处理完（已经建单、冻结）但回一个 503：模拟"TopUP 收下了、crm 没收到回应" */
   public volatile boolean loseWithdrawReply;
   /** crm 这个商户在 TopUP 的可用余额 */
@@ -134,6 +140,11 @@ public final class FakeTopUp implements AutoCloseable {
   /** 实际新建的提现笔数（防重键命中的不算） */
   public final AtomicInteger created = new AtomicInteger();
   private final Map<String, Idem> idem = new ConcurrentHashMap<>();
+
+  /** crm-async-dispatch#2：把已有的防重记录（Idempotency-Key）都往前拨 {@code by}，模拟"过了这么久"（TopUP 24 小时后清掉，同上面 POST 的处理） */
+  public void ageIdempotency(Duration by) {
+    idem.replaceAll((k, v) -> new Idem(v.hash(), v.status(), v.response(), v.at().minus(by)));
+  }
   /** 编号（提现单号、到账编号、事件 ID）在所有假 TopUP 之间都不重复：真的 TopUP 不会重号，测试库里会留着以前跑出来的数据 */
   private static final AtomicLong SEQ = new AtomicLong(System.currentTimeMillis() * 1000);
   private final AtomicLong seq = SEQ;
@@ -173,6 +184,10 @@ public final class FakeTopUp implements AutoCloseable {
   public void reset() {
     down = false;
     delayMs = 0;
+    java.util.concurrent.CountDownLatch h = withdrawHold;
+    withdrawHold = null;
+    if (h != null) h.countDown();
+    withdrawEntered.drainPermits();
     loseWithdrawReply = false;
     available = new BigDecimal("100000");
     customers.clear();
@@ -465,6 +480,11 @@ public final class FakeTopUp implements AutoCloseable {
           if (!prev.hash().equals(hash)) send(ex, 409, error("idempotency_conflict"));
           else send(ex, prev.status(), prev.response());
           return;
+        }
+        java.util.concurrent.CountDownLatch hold = withdrawHold;
+        if (route.equals("POST withdrawals") && hold != null) {
+          withdrawEntered.release();
+          hold.await(30, java.util.concurrent.TimeUnit.SECONDS);
         }
         Reply r = post(route, JSON.readTree(raw.isEmpty() ? "{}" : raw));
         // 失败的请求不占用这个 Key（和 TopUP 一样），商户修正后可以用同一个 Key 重试
