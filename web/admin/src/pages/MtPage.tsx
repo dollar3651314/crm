@@ -637,7 +637,8 @@ function RunsTab({ version, superAdmin, sync }: { version: number; superAdmin: b
           { title: t('mt.runs.finished'), dataIndex: 'finishedAt', className: 'dl-nowrap', render: (v: string | null) => at(v) },
           { title: t('mt.runs.trigger'), dataIndex: 'trigger', className: 'dl-nowrap', render: (v: string) => t(`mt.trigger.${v}`, { defaultValue: v }) },
           { title: t('mt.runs.result'), key: 'r', render: (_: unknown, r: SyncRun) => result(r) },
-          { title: t('mt.runs.what'), key: 'n', render: (_: unknown, r: SyncRun) => t('mt.runs.counts', { accounts: r.accounts, groups: r.groups ?? 0, symbols: r.symbols ?? 0, changes: r.changes }) },
+          { title: t('mt.runs.what'), key: 'n', className: 'dl-nowrap', render: (_: unknown, r: SyncRun) => t('mt.runs.counts', { accounts: r.accounts, groups: r.groups ?? 0, symbols: r.symbols ?? 0, changes: r.changes }) },
+          // 作废原因可能很长（列出缺的账号），由它折行；上面几列不折，免得被挤成竖条（crm-a-batch#3，e2e 排版检查）
           { title: t('mt.runs.error'), dataIndex: 'error', render: (v: string | null) => v || '—' },
         ]}
       />
