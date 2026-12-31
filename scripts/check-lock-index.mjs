@@ -21,7 +21,7 @@
 //   data_locks 1040 个行锁 = 整张 recon_diff，别的会话改无关差异行等锁超时）：UPDATE 和 DELETE 找行时扫过的行都加锁，所以也算"加锁"：
 //   ④ 改的表按上面 ②③ 判（两个以上能用的二级索引要 FORCE INDEX，UPDATE 单表可以写 UPDATE t FORCE INDEX (…) SET …）；
 //   ⑤ 另外：找行条件的列没有一个是主键或任何索引的第一列（含没有 WHERE）→ 扫全表、锁全表，报。改法：带上唯一键的列、加索引并钉死、或事务外先查出主键。
-//   例外另一张名单 EXEMPT_DML（同样只许变短；base 上还没有这张名单 = 第一次引入）。不到 3 个词的字符串（"update --resume"、权限名 "UPDATE"）不当 SQL。
+//   例外另一张名单 EXEMPT_DML（同样只许变短；base 上的脚本还不查 UPDATE / DELETE 时没有这张名单 = 第一次引入，已经查了却找不到 = 改名或删掉，直接报）。不到 3 个词的字符串（"update --resume"、权限名 "UPDATE"）不当 SQL。
 //   ⑤ 只管 UPDATE / DELETE；拦不了：INSERT … ON DUPLICATE KEY UPDATE、INSERT … SELECT 读源表的锁；条件写成函数（DATE(col) = ?）照样算"走得上"。
 // 扫哪些文件：crm-app/src/main/java 下的 .java（测试代码里的加锁读是闸门，不管）。
 // 怎么认一条 SQL：用 check-test-sql-type.mjs 的 javaStatements（字符串字面量和 + 连起来、同文件 final String 常量代进去、String.format 的 %s）。
@@ -56,7 +56,7 @@ export const SELF = 'scripts/check-lock-index.mjs';
 export const EXEMPT = {};
 
 /**
- * UPDATE / DELETE 的例外名单（crm-a-batch#3#3 加进来的规则，#291 审查 🟡1）：只许变短；base 上还没有这个名单 = 第一次引入（只查格式）。
+ * UPDATE / DELETE 的例外名单（crm-a-batch#3#3 加进来的规则，#291 审查 🟡1）：只许变短；base 上的脚本还不查 UPDATE / DELETE（没有 isDml）时没有这个名单 = 第一次引入（只查格式）；已经查了却找不到 = 被改名或删掉，直接报（#291 复审 🟡2）。
  * 键、值的写法同 EXEMPT。
  */
 export const EXEMPT_DML = {
@@ -644,6 +644,19 @@ export function problemsOf(findings, exempt, exemptDml = EXEMPT_DML) {
   return findings.filter((f) => f.problem && !Object.hasOwn(f.dml ? exemptDml : exempt, f.key)).map((f) => `${f.file}:${f.line}：${f.problem}\n    语句：${f.sql.trim().slice(0, 160)}`);
 }
 
+/** 源码里有没有声明名叫 name 的函数（function 声明，或 const name = 箭头函数 / 函数表达式） */
+function hasFunction(sf, name) {
+  let hit = false;
+  const visit = (n) => {
+    if (ts.isFunctionDeclaration(n) && n.name?.text === name) hit = true;
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === name && n.initializer
+      && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) hit = true;
+    if (!hit) ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return hit;
+}
+
 /** base 上这个脚本的 EXEMPT（base 上还没有本脚本 → null，算第一次引入）；用 TypeScript 编译器 API 读，只认字符串键、字符串值 */
 export function baseExemptFrom(src, name = 'EXEMPT') {
   if (src === null) return null;
@@ -654,8 +667,9 @@ export function baseExemptFrom(src, name = 'EXEMPT') {
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  // EXEMPT_DML 是 crm-a-batch#3#3 加的：base 上还没有 = 第一次引入（只查格式）
-  if (!found && name !== 'EXEMPT') return null;
+  // EXEMPT_DML 是 crm-a-batch#3#3 加的：base 上的脚本还不查 UPDATE / DELETE（没有 isDml）= 第一次引入（只查格式）；
+  // base 上已经查 UPDATE / DELETE 却找不到这张名单 = 被改名或删掉了，直接报（#291 复审 🟡2：否则先一个 PR 改名、下一个 PR 就能随便加）
+  if (!found && name !== 'EXEMPT' && !hasFunction(sf, 'isDml')) return null;
   if (!found || !ts.isObjectLiteralExpression(found)) throw new Error(`base 上的 check-lock-index.mjs 找不到 ${name} 对象字面量`);
   const out = {};
   for (const p of found.properties) {
