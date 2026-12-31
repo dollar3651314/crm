@@ -1,0 +1,407 @@
+#!/usr/bin/env node
+// 遗留总表（crm-leftover-board#1，Amos 2026-12-31 同意；第 5 点主会话选"乙 + 每日刷新"）。
+// 遗留照旧一个派工一个文件（项目索引/遗留/<模块>/<任务号>.md），这个脚本把所有文件里的条目汇总成一张总表 项目索引/遗留总表.md。
+//
+// 每条怎么写：正文那一格（表格行）或那一项（顶格的 "- " / "* " / "1. " 列表项）开头加一个标记 【档位 状态】：
+//   档位 A 上线前必须做 / B 近期修 / C 排期 / D 测试设施；状态 未修 / 已修 / 不改（接受现状）。档位和状态之间一个半角空格。
+//   例：| 3 | 【B 未修】再提醒按满 24 小时算，不是固定时刻 | 一小时一轮扫…… |
+//       - 【C 不改】消息列表不分页，一次最多 200 条（已定：不改，#225）
+//   标题 = 标记后面到第一个"。"或"："为止，最多 40 个字。改成已修 / 不改时在同一格末尾写一句依据，例如"（已修：#271）"。
+//
+// 用法（在仓库根目录，不依赖 CI，本机直接跑）：
+//   node scripts/check-leftover-board.mjs --check          每条都有标记、标记写对了；有问题逐条列出（文件:行），退出码 1。CI basic 跑这个。
+//   node scripts/check-leftover-board.mjs --check --base-ref origin/staging
+//                                                          迁移期间 CI 用这个：只查和目标分支比新加或改过的条目（整行在目标分支同一个文件里没有一模一样的），
+//                                                          旧条目等迁移 PR 一次补齐标记后，CI 改成不带 --base-ref 的全量检查。
+//                                                          发版 PR（目标 main、环境变量 HEAD_REF 正好是 staging）跳过并打印理由：条目在合进 staging 时已经查过。
+//   node scripts/check-leftover-board.mjs --list [--out 文件]   导出所有条目的 CSV（迁移时给人工分档用；--out 写文件，带 BOM 方便 Excel 打开）。
+//   node scripts/check-leftover-board.mjs --write [--ref origin/staging] [--now 时间]
+//                                                          生成总表写进 项目索引/遗留总表.md；有条目缺标记就不写、退出码 1。
+//   node scripts/check-leftover-board.mjs --print [--ref …]   同 --write，但打印到屏幕、不写文件（主会话现场取数）。
+//   总表开头写"生成于 staging <ref 的版本号>，<UTC 时间>"；工作区里的遗留文件和 ref 不一样时加一句"工作区和它有差别"。
+//   功能 PR 不改总表（主会话每天开一个只刷新总表的 PR，发版 PR 里再刷一次），所以 CI 只跑 --check，不比总表。
+//
+// 什么算一条：遗留文件里的表格行（表头行、分隔行除外）、顶格的列表项。HTML 注释、``` 代码块里的不算。
+//
+// **这个检查能被怎么骗**：
+//   拦了（反例在 .test.mjs）：没写标记；标记写错（小写档位、E 档、全角空格、"未修复"、少了括号）；标记不在格子开头（写在句子中间）；
+//     一行两个标记；条目写成列表项而不是表格行；新加的文件；表格行缺了行首竖线以外的写法（行首有空格也算表格行）。
+//   拦不了（只能靠审查）：条目写成普通段落、缩进的列表项、写进 HTML 注释或代码块；档位定错（脚本不知道该是几档）；
+//     状态改成已修但其实没修；标题写得看不懂。
+import { readFileSync, readdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { isRelease, MAIN_SKIP } from './split-index.mjs';
+
+export const LEFT_DIR = '项目索引/遗留';
+export const BOARD = '项目索引/遗留总表.md';
+export const GRADES = [
+  ['A', '上线前必须做'],
+  ['B', '近期修'],
+  ['C', '排期'],
+  ['D', '测试设施'],
+];
+export const STATES = ['未修', '已修', '不改'];
+const TITLE_MAX = 40;
+
+/** 去掉首尾空白（含全角空格） */
+function clean(s) {
+  return s.trim();
+}
+
+/** 读标记：s 以合法标记开头返回 { grade, state, rest }；以"【"开头但不合法返回 { bad: true }；不以"【"开头返回 null */
+export function readMarker(s) {
+  const t = clean(s);
+  if (!t.startsWith('【')) return null;
+  const close = t.indexOf('】');
+  if (close < 0) return { bad: true };
+  const inner = t.slice(1, close);
+  const grade = inner.slice(0, 1);
+  const okGrade = GRADES.some(([g]) => g === grade);
+  const okSpace = inner.slice(1, 2) === ' ';
+  const state = inner.slice(2);
+  if (!okGrade || !okSpace || !STATES.includes(state)) return { bad: true };
+  return { grade, state, rest: clean(t.slice(close + 1)) };
+}
+
+/** 合法标记有没有出现在 s 的中间（不在开头） */
+function markerInside(s) {
+  const t = clean(s);
+  let from = 1;
+  for (;;) {
+    const k = t.indexOf('【', from);
+    if (k < 0) return false;
+    const m = readMarker(t.slice(k));
+    if (m && !m.bad) return true;
+    from = k + 1;
+  }
+}
+
+/** 表格行按没转义的竖线拆格（去掉行首、行尾那一格） */
+export function cells(line) {
+  const out = [];
+  let cur = '';
+  const t = clean(line);
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === '\\' && t[i + 1] === '|') { cur += '\\|'; i++; continue; }
+    if (c === '|') { out.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  out.push(cur);
+  if (t.startsWith('|')) out.shift();
+  if (t.endsWith('|') && !t.endsWith('\\|')) out.pop();
+  return out;
+}
+
+function isTableRow(line) {
+  return clean(line).startsWith('|');
+}
+
+function isSeparator(line) {
+  if (!isTableRow(line)) return false;
+  const cs = cells(line);
+  return cs.length > 0 && cs.every((c) => {
+    const t = clean(c);
+    return t.length > 0 && [...t].every((ch) => ch === '-' || ch === ':' || ch === ' ');
+  });
+}
+
+/** 顶格列表项：返回 { key, text }（key 是编号，没有就是空），不是返回 null */
+export function listItem(line) {
+  if (line.startsWith('- ') || line.startsWith('* ')) return { key: '', text: line.slice(2) };
+  let k = 0;
+  while (k < line.length && line[k] >= '0' && line[k] <= '9') k++;
+  if (k > 0 && line.slice(k, k + 2) === '. ') return { key: line.slice(0, k), text: line.slice(k + 2) };
+  return null;
+}
+
+/** 标题：标记后面到第一个"。"或"："为止，去掉加粗、删除线，最多 TITLE_MAX 个字 */
+export function titleOf(rest) {
+  let t = rest.split('**').join('').split('~~').join('');
+  let cut = t.length;
+  for (const p of ['。', '：']) {
+    const k = t.indexOf(p);
+    if (k >= 0 && k < cut) cut = k;
+  }
+  t = clean(t.slice(0, cut));
+  const chars = [...t];
+  if (chars.length > TITLE_MAX) t = chars.slice(0, TITLE_MAX).join('') + '…';
+  return t || '（没写标题）';
+}
+
+/**
+ * 读一个遗留文件：返回 { items, problems }。
+ * item：{ line, key（表格第一格或列表编号）, text（整行）, body（去掉第一格的正文）, grade, state, title }（没标记的 grade / state 为空）；problem：{ line, why }
+ */
+export function parseFile(text) {
+  const items = [];
+  const problems = [];
+  const lines = text.split('\n');
+  let inComment = false;
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+    const no = i + 1;
+    if (inFence) { if (clean(raw).startsWith('```')) inFence = false; continue; }
+    if (clean(raw).startsWith('```')) { inFence = true; continue; }
+    if (inComment) { if (raw.includes('-->')) inComment = false; continue; }
+    if (clean(raw).startsWith('<!--')) { if (!raw.includes('-->')) inComment = true; continue; }
+    let parts;
+    let key = '';
+    if (isTableRow(raw)) {
+      if (isSeparator(raw)) continue;
+      if (i + 1 < lines.length && isSeparator(lines[i + 1])) continue; // 表头
+      parts = cells(raw);
+    } else {
+      const li = listItem(raw);
+      if (!li) continue;
+      parts = [li.text];
+      key = li.key;
+    }
+    const good = [];
+    let bad = false;
+    let inside = false;
+    parts.forEach((c, k) => {
+      const m = readMarker(c);
+      if (m && m.bad) bad = true;
+      else if (m) good.push({ k, m });
+      else if (markerInside(c)) inside = true;
+    });
+    const text = clean(raw);
+    const keyCell = parts.length > 1 && !(good.length && good[0].k === 0);
+    if (keyCell) key = clean(parts[0]);
+    const body = clean((keyCell ? parts.slice(1) : parts).map(clean).join(' | '));
+    if (good.length !== 1) {
+      if (good.length > 1) problems.push({ line: no, why: '一条只能有一个标记' });
+      else if (bad) problems.push({ line: no, why: '标记写错了（要写成【A 未修】这样：档位 A/B/C/D、一个半角空格、状态 未修/已修/不改）' });
+      else if (inside) problems.push({ line: no, why: '标记要写在正文那一格（或列表项）的开头，不能写在中间' });
+      else problems.push({ line: no, why: '没有档位和状态标记（正文那一格开头写【A 未修】这样的标记）' });
+      items.push({ line: no, key, text, body, grade: '', state: '', title: '' });
+      continue;
+    }
+    const { m } = good[0];
+    items.push({ line: no, key, text, body, grade: m.grade, state: m.state, title: titleOf(m.rest) });
+  }
+  return { items, problems };
+}
+
+/** 遗留目录下所有 .md（相对仓库根，/ 分隔，按路径排序） */
+export function leftoverFiles(root) {
+  const base = join(root, LEFT_DIR);
+  if (!existsSync(base)) return [];
+  const out = [];
+  const walk = (d) => {
+    for (const n of readdirSync(d)) {
+      const p = join(d, n);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (n.endsWith('.md')) out.push(relative(root, p).split(sep).join('/'));
+    }
+  };
+  walk(base);
+  return out.sort();
+}
+
+/** 模块名 = 遗留目录下第一层文件夹；直接放在遗留目录下的算"其他" */
+export function moduleOf(file) {
+  const rest = file.slice(LEFT_DIR.length + 1).split('/');
+  return rest.length > 1 ? rest[0] : '其他';
+}
+
+/** 只留新加或改过的条目的问题：整行在 base 同一个文件里没有一模一样的（多重集合，一行旧的只抵一行；加了标记、哪怕写错了，也算改过） */
+export function newOnly(problems, items, baseText) {
+  const left = new Map();
+  const byFile = new Map();
+  for (const p of problems) {
+    if (!byFile.has(p.file)) {
+      const pool = new Map();
+      for (const l of (baseText(p.file) || '').split('\n')) {
+        const k = clean(l.endsWith('\r') ? l.slice(0, -1) : l);
+        pool.set(k, (pool.get(k) || 0) + 1);
+      }
+      byFile.set(p.file, pool);
+    }
+  }
+  for (const it of items) {
+    const pool = byFile.get(it.file);
+    if (!pool) continue;
+    const k = it.text;
+    const n = pool.get(k) || 0;
+    if (n > 0) { pool.set(k, n - 1); left.set(`${it.file}:${it.line}`, true); }
+  }
+  return problems.filter((p) => !left.has(`${p.file}:${p.line}`));
+}
+
+/** 读整个遗留目录：返回 { items（带 file、module、fp）, problems（带 file） } */
+export function collect(root) {
+  const items = [];
+  const problems = [];
+  for (const file of leftoverFiles(root)) {
+    const r = parseFile(readFileSync(join(root, file), 'utf8'));
+    const seen = new Map();
+    for (const it of r.items) {
+      const body = it.text;
+      const h = createHash('sha1').update(file + '\n' + stripMarker(body)).digest('hex').slice(0, 12);
+      const n = seen.get(h) || 0;
+      seen.set(h, n + 1);
+      items.push({ ...it, file, module: moduleOf(file), fp: n ? `${h}-${n}` : h });
+    }
+    for (const p of r.problems) problems.push({ ...p, file });
+  }
+  return { items, problems };
+}
+
+/** 去掉一行里所有合法标记（指纹按去掉标记后的原文算，迁移前后对得上） */
+export function stripMarker(line) {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '【') {
+      const m = readMarker(line.slice(i));
+      if (m && !m.bad) {
+        const close = line.indexOf('】', i);
+        i = close + 1;
+        while (line[i] === ' ') i++;
+        continue;
+      }
+    }
+    out += line[i];
+    i++;
+  }
+  return out;
+}
+
+function csvField(s) {
+  return '"' + String(s).split('"').join('""') + '"';
+}
+
+/** CSV：指纹、模块、文件、行号、序号或来源、正文前 60 字、档位、状态（已有标记的填上） */
+export function toCsv(items) {
+  const head = ['指纹', '模块', '文件', '行号', '序号或来源', '正文前60字', '档位', '状态'];
+  const rows = items.map((it) => [it.fp, it.module, it.file, it.line, it.key, [...stripMarker(it.body)].slice(0, 60).join(''), it.grade, it.state]);
+  return [head, ...rows].map((r) => r.map(csvField).join(',')).join('\n') + '\n';
+}
+
+function esc(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && s[i + 1] === '|') { out += '\\|'; i++; continue; }
+    out += s[i] === '|' ? '\\|' : s[i];
+  }
+  return out;
+}
+
+function source(it) {
+  const name = it.file.slice(LEFT_DIR.length + 1);
+  const link = it.file.slice('项目索引/'.length);
+  return `[${esc(name)}](${encodeURI(link)}) 第 ${it.line} 行${it.key ? `（${esc(it.key)}）` : ''}`;
+}
+
+/** 总表 Markdown；items 必须都有标记 */
+export function board(items, { ref, sha, now, dirty }) {
+  const out = [];
+  const count = (g, s) => items.filter((it) => (!g || it.grade === g) && (!s || it.state === s)).length;
+  out.push('# 遗留总表');
+  out.push('<!-- 脚本生成，不要手改：node scripts/check-leftover-board.mjs --write。条目改 项目索引/遗留/ 下的文件。 -->');
+  out.push('');
+  out.push(`生成于 ${ref} \`${sha}\`，${now} UTC${dirty ? '（工作区里的遗留文件和它有差别）' : ''}。共 ${items.length} 条：未修 ${count('', '未修')}、已修 ${count('', '已修')}、不改 ${count('', '不改')}。`);
+  out.push('');
+  out.push('| 档位 | 未修 | 已修 | 不改 |');
+  out.push('|---|---|---|---|');
+  for (const [g, name] of GRADES) out.push(`| ${g} ${name} | ${count(g, '未修')} | ${count(g, '已修')} | ${count(g, '不改')} |`);
+  out.push(`| 合计 | ${count('', '未修')} | ${count('', '已修')} | ${count('', '不改')} |`);
+  for (const [g, name] of GRADES) {
+    const open = items.filter((it) => it.grade === g && it.state === '未修');
+    out.push('');
+    out.push(`## ${g} ${name}（未修 ${open.length}）`);
+    const mods = [...new Set(open.map((it) => it.module))].sort();
+    if (!mods.length) { out.push(''); out.push('没有。'); }
+    for (const m of mods) {
+      const rows = open.filter((it) => it.module === m);
+      out.push('');
+      out.push(`### ${m}（${rows.length}）`);
+      out.push('| # | 标题 | 出处 |');
+      out.push('|---|---|---|');
+      rows.forEach((it, k) => out.push(`| ${k + 1} | ${esc(it.title)} | ${source(it)} |`));
+    }
+  }
+  for (const s of ['已修', '不改']) {
+    const rows = items.filter((it) => it.state === s);
+    out.push('');
+    out.push(`## ${s}（${rows.length}）`);
+    out.push('<details><summary>展开</summary>');
+    out.push('');
+    out.push('| 档位 | 模块 | 标题 | 出处 |');
+    out.push('|---|---|---|---|');
+    for (const it of rows) out.push(`| ${it.grade} | ${esc(it.module)} | ${esc(it.title)} | ${source(it)} |`);
+    out.push('');
+    out.push('</details>');
+  }
+  return out.join('\n') + '\n';
+}
+
+function report(problems) {
+  for (const p of problems) console.error(`${p.file}:${p.line}：${p.why}`);
+}
+
+function arg(argv, name) {
+  const k = argv.indexOf(name);
+  return k >= 0 ? argv[k + 1] : undefined;
+}
+
+/** 命令行入口；返回退出码（测试直接调） */
+export function main(argv, root = process.cwd(), log = console.log) {
+  const { items, problems } = collect(root);
+  if (argv.includes('--list')) {
+    const csv = toCsv(items);
+    const out = arg(argv, '--out');
+    if (out) { writeFileSync(out, '\uFEFF' + csv); log(`导出 ${items.length} 条到 ${out}`); }
+    else process.stdout.write(csv);
+    return 0;
+  }
+  if (argv.includes('--check')) {
+    const baseRef = arg(argv, '--base-ref');
+    let found = problems;
+    if (baseRef) {
+      if (isRelease(baseRef, process.env.HEAD_REF)) { log(`遗留标记检查：${MAIN_SKIP}（--base-ref ${baseRef}，HEAD_REF=staging）`); return 0; }
+      const show = (f) => {
+        try { return execFileSync('git', ['show', `${baseRef}:${f}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+      };
+      execFileSync('git', ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], { cwd: root, stdio: 'ignore' });
+      found = newOnly(problems, items, show);
+      if (found.length < problems.length) log(`和 ${baseRef} 比没变的旧条目 ${problems.length - found.length} 处还没标，等迁移 PR 一次补齐`);
+    }
+    if (found.length) {
+      report(found);
+      console.error(`遗留标记检查没通过：${found.length} 处（共 ${items.length} 条）。写法见 scripts/check-leftover-board.mjs 文件头。`);
+      return 1;
+    }
+    log(baseRef ? `遗留标记检查通过：和 ${baseRef} 比新加、改过的条目都有档位和状态（共 ${items.length} 条）` : `遗留标记检查通过：${items.length} 条，都有档位和状态`);
+    return 0;
+  }
+  if (argv.includes('--write') || argv.includes('--print')) {
+    if (problems.length) {
+      report(problems);
+      console.error(`有 ${problems.length} 处缺标记或写错，先改好再生成总表`);
+      return 1;
+    }
+    const ref = arg(argv, '--ref') || 'origin/staging';
+    const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
+    const sha = git('rev-parse', '--short=8', ref);
+    let dirty = false;
+    try { git('diff', '--quiet', ref, '--', LEFT_DIR); } catch { dirty = true; }
+    if (!dirty && git('ls-files', '--others', '--exclude-standard', '--', LEFT_DIR)) dirty = true;
+    const now = arg(argv, '--now') || new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const name = ref.startsWith('origin/') ? ref.slice('origin/'.length) : ref;
+    const md = board(items, { ref: name, sha, now, dirty });
+    if (argv.includes('--print')) process.stdout.write(md);
+    else { writeFileSync(join(root, BOARD), md); log(`写好了 ${BOARD}：${items.length} 条`); }
+    return 0;
+  }
+  console.error('用法：--check | --list [--out 文件] | --write [--ref origin/staging] [--now 时间] | --print');
+  return 2;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
