@@ -192,9 +192,9 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("AC-15-04 b 驳回：单 REJECTED，终态；不能再人工改")
+  @DisplayName("AC-15-04 b 驳回：单 REJECTED，终态；不能再人工改；原因、驳回原因里的钱包地址在后台列表和门户都只留前 6 后 4（LB-11）")
   void rejected() {
-    Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, "钱包 0X52908400098527886E0F7030069857D2E4169EE7 有风险", null);
     idle();
     long id = (Long) r.get("orderId");
     new TransactionTemplate(txm).executeWithoutResult(st -> {
@@ -204,6 +204,12 @@ class MtLeverageDbTest {
       h.onRejected(a, null, "风险", subject);
     });
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, id)).isEqualTo("REJECTED");
+    // LB-11（crm-scope-fix#3 遗留 ④）：驳回原因由审批中心写在审批单上（这里直接调处理器，按审批中心的写法补上）
+    jdbc.update("UPDATE approval SET result_reason = ? WHERE id = ?", "地址 Ｔvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv 不对", approvalIdOf((String) r.get("orderNo")));
+    var want = org.assertj.core.groups.Tuple.tuple("钱包 0X5290…9EE7 有风险", "地址 Tvd9ER…eSZv 不对");
+    assertThat(service.adminOrders(null, app.crm.common.web.Paging.of(20, null), 21)).filteredOn(m -> r.get("orderNo").equals(m.get("orderNo")))
+        .extracting(m -> m.get("reason"), m -> m.get("rejectReason")).containsExactly(want);
+    assertThat(service.orders(customerId, false, null, 20)).extracting(m -> m.get("reason"), m -> m.get("rejectReason")).containsExactly(want);
   }
 
   @Test

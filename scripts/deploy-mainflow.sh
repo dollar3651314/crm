@@ -254,6 +254,10 @@ sleep 75
 app_healthy || fail "回滚后 crm-app 不健康"
 queue_empty
 echo "✓ 回滚的审计已报进 crm-app"
+# crm-a-batch#1 PR-2：② 的 crm setup 改了值，记的审计（只有变量名）在第一次健康的 update 末尾报进去了
+setup_audits=$(docker exec crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql -ucrm crm -N -B -e "SELECT COUNT(*) FROM audit_log WHERE object_type = '"'server'"' AND object_id = '"'setup'"'"')
+[ "${setup_audits:-0}" -ge 1 ] || fail "crm setup 的审计没报进 crm-app（audit_log 里 setup 的行数：${setup_audits:-读不到}）"
+echo "✓ crm setup 的审计已报进 crm-app（$setup_audits 条）"
 
 step "⑦ sudo crm update --resume --operator CI：恢复自动更新，回到 production 标签（第二版）"
 # 重试只在 lock_retry 里一层（#199 审查 🟡C）；--resume 已删掉暂停记号、之后那次更新没成功的，下面 wait_for 等定时器换上第二版

@@ -5317,3 +5317,169 @@ test('crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册，由审�
   // 生产编排照旧防"忘了填"：留空 compose 就起不来
   assert.match(readFileSync(join(dirname(CRM), 'compose.prod.yml'), 'utf8'), /CRM_EXCLUDED_COUNTRIES: \$\{CRM_EXCLUDED_COUNTRIES:\?/);
 });
+
+// ---- crm-a-batch#1 PR-2：crm-app 起不来时告警直发、setup 记审计、web 被杀的告警进队列 ----
+/** 假的 curl（bash 函数，盖过 PATH 里的）：参数一行一个写进 dir/args，标准输入（-K - 的配置）写进 dir/cfg，-T 的信件复制成 dir/mail；退出码取 dir/rc（没有 = 0） */
+function fakeCurl() {
+  const dir = tmp('crm-curl-');
+  const sh = `curl() { local a prev=""; : > '${dir}/args'; for a in "$@"; do printf '%s\\n' "$a" >> '${dir}/args'; [ "$prev" = -T ] && cp "$a" '${dir}/mail'; prev=$a; done; cat > '${dir}/cfg'; echo x >> '${dir}/n'; return "$(cat '${dir}/rc' 2>/dev/null || echo 0)"; }\n`;
+  const rd = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8') : '');
+  return { sh, args: () => rd('args').split('\n').filter(Boolean), cfg: () => rd('cfg'), mail: () => rd('mail'), n: () => rd('n').split('\n').filter(Boolean).length, fail: () => writeFileSync(join(dir, 'rc'), '7') };
+}
+const isoAgo = (min) => new Date(Date.now() - min * 60000).toISOString().slice(0, 19);
+const qAlert = (kind, detail, min) => JSON.stringify({ path: '/internal/ops/deploy-alerts', body: { alerts: [{ kind, detail, atUtc: isoAgo(min) }] } });
+const qAudit = (min) => JSON.stringify({ path: '/internal/ops/server-audit', body: { command: 'rollback', operator: 'Amos', detail: 'x', atUtc: isoAgo(min), identity: {} } });
+
+test('crm-a-batch#1 PR-2 告警直发：生产机队列里有告警超过 10 分钟没报进 crm-app → 用 .env 的发信配置直接发一封汇总（密码只走标准输入）；1 小时内不再发；队列不动', () => {
+  const home = prodHome();
+  writeFileSync(join(home, '.paused'), 'rollback\n'); // 暂停中也要看（crm-app 多半没在跑）
+  const queue = [qAlert('health', '换镜像后（mt-gateway crm-app web）健康检查没通过：等满上限 240 秒', 25), qAudit(20), qAlert('memory', '不启动：可用内存 500 MB', 11)].join('\n') + '\n';
+  writeFileSync(join(home, '.ops-queue'), queue);
+  const c = fakeCurl();
+  const d = fakeDocker();
+  const r = b8(['update'], { d, home, extra: c.sh });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(c.n(), 1, r.stdout);
+  const args = c.args();
+  for (const a of ['--ssl-reqd', '--url', 'smtps://smtp.resend.com:465', '--mail-from', 'noreply@brand.example.com', '--mail-rcpt', 'amos@brand.example.com', '-T', '-K', '-']) assert.ok(args.includes(a), `少了参数 ${a}：${args.join(' ')}`);
+  assert.ok(!args.join(' ').includes('re_FAKEresendKEYonlytest90'), '密码不许进命令行');
+  assert.equal(c.cfg(), 'user = "resend:re_FAKEresendKEYonlytest90"\n');
+  const mail = c.mail();
+  assert.match(mail, /^Subject: .*=\?utf-8\?b\?/m, '标题按 RFC 2047 编码');
+  assert.match(mail, /^Content-Transfer-Encoding: base64$/m);
+  assert.match(mail, /^To: amos@brand\.example\.com$/m);
+  const body = Buffer.from(mail.split(/\r?\n\r?\n/).slice(1).join('\n').replace(/\s/g, ''), 'base64').toString('utf8');
+  assert.match(body, /\[health\]  换镜像后（mt-gateway crm-app web）健康检查没通过/);
+  assert.match(body, /\[memory\]  不启动：可用内存 500 MB/);
+  assert.ok(body.indexOf('[health]') < body.indexOf('[memory]'), '按时间先后');
+  assert.match(body, /另有 1 条服务器命令审计也在排队/);
+  assert.ok(!mail.includes('re_FAKEresendKEYonlytest90'), '信里没有密码');
+  assert.match(r.stdout, /已绕过 crm-app 直接发邮件给 SECURITY_ALERT_EMAILS/);
+  assert.doesNotMatch(r.stdout + r.stderr, /re_FAKEresendKEYonlytest90/);
+  assert.equal(readFileSync(join(home, '.ops-queue'), 'utf8'), queue, '队列不动，crm-app 起来后照常报');
+  assert.match(readFileSync(join(home, '.direct-mail'), 'utf8'), /^\d+ ok\n$/);
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.direct-mail.')), [], '临时信件删掉了');
+  assert.equal(d.calls(), '', '不碰容器');
+  // 1 小时内再跑：不再发
+  b8(['update'], { d, home, extra: c.sh });
+  assert.equal(c.n(), 1, '1 小时内只发一封');
+  // 过了 1 小时：再发
+  writeFileSync(join(home, '.direct-mail'), `${Math.floor(Date.now() / 1000) - 3601} ok\n`);
+  b8(['update'], { d, home, extra: c.sh });
+  assert.equal(c.n(), 2);
+});
+
+test('crm-a-batch#1 PR-2 告警直发不发的情况：最旧的告警不到 10 分钟、队列里只有审计、测试环境；配置不全 → 只记系统日志、不调 curl、10 分钟后再试；发失败 → 10 分钟后再试；密码里的引号和反斜杠转义对', () => {
+  const run = (home, c) => b8(['update'], { d: fakeDocker(), home, extra: c.sh });
+  const paused = (values) => { const h = prodHome(values); writeFileSync(join(h, '.paused'), 'x\n'); return h; };
+  // 不到 10 分钟
+  let home = paused();
+  writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 9) + '\n');
+  let c = fakeCurl();
+  run(home, c);
+  assert.equal(c.n(), 0);
+  assert.equal(existsSync(join(home, '.direct-mail')), false);
+  // 只有审计（不是告警）
+  home = paused();
+  writeFileSync(join(home, '.ops-queue'), qAudit(60) + '\n');
+  run(home, c);
+  assert.equal(c.n(), 0);
+  // 测试环境：不发（同 alert_mail）
+  home = homeWithEnv({ SECURITY_ALERT_EMAILS: 'amos@brand.example.com', CRM_MAIL_FROM: 'noreply@brand.example.com', CRM_SMTP_PASSWORD: 'k' });
+  writeFileSync(join(home, '.paused'), 'x\n');
+  writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 60) + '\n');
+  run(home, c);
+  assert.equal(c.n(), 0);
+  // 配置不全：发不了，记系统日志；马上再跑不重复告警
+  for (const [values, want] of [
+    [{ CRM_SMTP_PASSWORD: '' }, /发不了：CRM_SMTP_PASSWORD 没填/],
+    [{ CRM_MAIL_FROM: '' }, /发不了：CRM_MAIL_FROM 没填或不是邮箱/],
+    [{ SECURITY_ALERT_EMAILS: 'x@crm.example.test' }, /发不了：SECURITY_ALERT_EMAILS 没填或是假地址/],
+    [{ CRM_SMTP_HOST: 'smtp.x;rm -rf /' }, /发不了：CRM_SMTP_HOST \/ CRM_SMTP_PORT 不对/],
+  ]) {
+    home = paused(values);
+    writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 60) + '\n');
+    c = fakeCurl();
+    const r = run(home, c);
+    assert.match(r.stdout, want, JSON.stringify(values));
+    assert.equal(c.n(), 0);
+    assert.match(readFileSync(join(home, '.direct-mail'), 'utf8'), /^\d+ fail\n$/);
+    assert.doesNotMatch(run(home, c).stdout, /发不了/, '10 分钟内不重复');
+  }
+  // 发失败（curl 退出码不为 0）：告警、记 fail；过 10 分钟再试
+  home = paused({ CRM_SMTP_PASSWORD: 'a"b\\c', CRM_SMTP_PORT: '587' });
+  writeFileSync(join(home, '.ops-queue'), qAlert('health', 'x', 60) + '\n');
+  c = fakeCurl();
+  c.fail();
+  const r = run(home, c);
+  assert.equal(c.n(), 1);
+  assert.ok(c.args().includes('smtp://smtp.resend.com:587'), '不是 465 就用 smtp:// + --ssl-reqd（STARTTLS）');
+  assert.ok(c.args().includes('--ssl-reqd'));
+  assert.equal(c.cfg(), 'user = "resend:a\\"b\\\\c"\n', 'curl 配置文件里的双引号、反斜杠转义');
+  assert.match(r.stdout, /直接发邮件也失败了（smtp:\/\/smtp\.resend\.com:587，10 分钟后再试）/);
+  run(home, c);
+  assert.equal(c.n(), 1, '10 分钟内不重试');
+  writeFileSync(join(home, '.direct-mail'), `${Math.floor(Date.now() / 1000) - 601} fail\n`);
+  run(home, c);
+  assert.equal(c.n(), 2, '过了 10 分钟再试');
+});
+
+test('crm-a-batch#1 PR-2 crm setup 改了值就记一条服务器命令审计（只写变量名、不写值），只进 .ops-queue、不碰容器；一项都没改不记', () => {
+  const home = homeWithEnv({});
+  const d = fakeDocker();
+  const r = b8(['setup'], { d, home, input: 'ops@company.example.com\n' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(d.calls(), '', 'setup 不碰容器');
+  const lines = readFileSync(join(home, '.ops-queue'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].path, '/internal/ops/server-audit');
+  assert.equal(lines[0].body.command, 'setup');
+  assert.equal(lines[0].body.detail, '改了 1 项：SECURITY_ALERT_EMAILS（值不记录）');
+  assert.ok(!JSON.stringify(lines[0]).includes('ops@company.example.com'), '不记值');
+  assert.ok(lines[0].body.identity && lines[0].body.identity.path, '带身份');
+  // 全部回车（没改）：不再记
+  const r2 = b8(['setup'], { d, home, input: '\n' });
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.equal(readFileSync(join(home, '.ops-queue'), 'utf8').split('\n').filter(Boolean).length, 1);
+  assert.equal(d.calls(), '');
+});
+
+test('crm-a-batch#1 PR-2（遗留"通知 4"的验证）：生产机上 web 被 OOM 杀 / 重启 → 告警进 .ops-queue（kind web，crm-app 在跑时发邮件）；测试环境只打印', () => {
+  const home = prodHome();
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { inspect: 'aaa111 0 false\n' });
+  update(home, d);
+  d.setInspect('aaa111 1 true\n');
+  const r = update(home, d);
+  assert.match(r.stdout, /告警：web 被 OOM 杀过（容器 aaa111，共重启 1 次）/);
+  // 进了 .ops-queue，update 末尾 crm-app 在跑就报进去（/internal/ops/deploy-alerts，crm-app 发邮件给提醒邮箱）
+  const sent = d.execIn().filter((o) => o.alerts);
+  assert.ok(sent.some((o) => o.alerts[0].kind === 'web' && /web 被 OOM 杀过/.test(o.alerts[0].detail)), JSON.stringify(sent));
+  assert.match(d.calls(), /_ \/internal\/ops\/deploy-alerts$/m);
+  const sh = homeWithEnv({});
+  const ds = fakeDocker('crm-crm-app-1\n', resolved(), { inspect: 'bbb222 0 false\n' });
+  update(sh, ds);
+  ds.setInspect('bbb222 1 true\n');
+  assert.match(update(sh, ds).stdout, /告警：web 被 OOM 杀过/);
+  assert.equal(existsSync(join(sh, '.ops-queue')), false, '测试环境不进队列');
+});
+
+test('crm-a-batch#1#3 sim_call 有上限：docker exec 进 mt5-sim 卡住（模拟器刚重启、回话不来）时按 SIM_CALL_TIMEOUT 断开、当"问不了模拟器"返回非 0，不会把调用方（e2e 的同步调用）挂死', () => {
+  const bin = tmp('crm-bin-');
+  // 假 docker：ps 回一个容器号；exec 一直不回（模拟卡住）
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\ncase "$1" in ps) echo cid123 ;; exec) cat >/dev/null; exec sleep 600 ;; esac\n');
+  chmodSync(join(bin, 'docker'), 0o755);
+  const t0 = Date.now();
+  const r = spawnSync('bash', ['-c', 'source "$1"; set +e; SIM_CALL_TIMEOUT=2; out="$(sim_call POST /sim/demo/missing "{}")"; echo "rc=$? out=[$out]"', '_', CRM], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 30_000,
+  });
+  const took = Date.now() - t0;
+  assert.equal(r.error, undefined, '整个调用 30 秒内要返回');
+  assert.match(r.stdout, /rc=(124|137) out=\[\]/, r.stdout + r.stderr);
+  assert.ok(took < 15_000, `按 2 秒上限断开（实际 ${took} 毫秒）`);
+  // 默认上限 30 秒，docker ps 也有上限；sim-restore / sim-mails / topup-sim 都只经 sim_call 进模拟器
+  const src = readFileSync(CRM, 'utf8');
+  assert.match(src, /^SIM_CALL_TIMEOUT=30$/m);
+  assert.match(src, /timeout -k 5 "\$SIM_CALL_TIMEOUT" docker exec -i "\$cid"/);
+  assert.match(src, /cid="\$\(timeout 20 docker ps -q /);
+  assert.equal((src.match(/\/dev\/tcp\/127\.0\.0\.1\/8095/g) || []).length, 1, '进 mt5-sim 只有 sim_call 这一处');
+});

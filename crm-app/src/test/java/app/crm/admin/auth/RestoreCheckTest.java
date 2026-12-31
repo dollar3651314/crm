@@ -305,22 +305,28 @@ class RestoreCheckTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("AC-43-01：恢复后 TopUP 回调\"审核拒绝\" → 单子、冻结都不变，核对页列出这条回调；之后财务按终态失败退回钱包")
+  @DisplayName("AC-43-01：恢复后 TopUP 回调\"审核拒绝\" → 单子、冻结都不变，核对页列出这条回调；之后财务按终态失败退回钱包；回调原因、凭据、备注里的钱包地址打码（LB-11）")
   void AC_43_01_rejectedHeld() throws Exception {
     Who f = who("fn", "财务F1");
     long c = customer("1000.00");
     WithdrawalPayoutOps.View w = approved(c, "100.00", f);
     restore(c);
-    deliver(TOPUP.moveWithdrawal(w.payoutNo(), "rejected", null, "risk review"));
+    // 回调原因、核对凭据、备注里带钱包地址：核对页上只留前 6 后 4（LB-11，crm-scope-fix#3 遗留 ④）
+    deliver(TOPUP.moveWithdrawal(w.payoutNo(), "rejected", null, "risk review 0x52908400098527886E0F7030069857D2E4169EE7"));
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
     assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
     JsonNode r = row(getOk(BASE, f), "withdrawals", w.id());
     assertThat(r.get("callbacks").get(0).get("status").asString()).isEqualTo("rejected");
-    assertThat(r.get("callbacks").get(0).get("reason").asString()).isEqualTo("risk review");
-    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 审核拒绝截图", clock.instant())).andExpect(status().isOk());
+    assertThat(r.get("callbacks").get(0).get("reason").asString()).isEqualTo("risk review 0x5290…9EE7");
+    Map<String, Object> v = verdict("FAILED", "TopUP 审核拒绝截图 Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv.png", clock.instant());
+    v.put("note", "客户钱包 5290 8400 0985 2788 6E0F 7030 0698 57D2 E416 9EE7 已拉黑");
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, v).andExpect(status().isOk());
     assertThat(statusOf(w.id())).isEqualTo("REFUNDED");
     assertThat(state(c).frozen()).isEqualByComparingTo("0.00");
     assertThat(state(c).balance()).isEqualByComparingTo("1000.00");
+    JsonNode check = row(getOk(BASE, f), "withdrawals", w.id()).get("check");
+    assertThat(check.get("topupRef").asString()).isEqualTo("TopUP 审核拒绝截图 Tvd9ER…eSZv.png");
+    assertThat(check.get("note").asString()).isEqualTo("客户钱包 529084…9EE7 已拉黑");
   }
 
   @Test

@@ -152,6 +152,16 @@ class CustomerProfileDbTest {
   }
 
   @Test
+  @DisplayName("LB-11（crm-scope-fix#3，#283 审查 🟡2）：跟进记录、客户列表的最近一次跟进里的钱包地址只留前 6 后 4")
+  void followUpMasked() {
+    service.addFollowUp(ctx(ownStaff, "XS-02"), c1, "客户发来新地址 0x52908400098527886E0F7030069857D2E4169EE7 要求改");
+    String want = "客户发来新地址 0x5290…9EE7 要求改";
+    assertThat(service.followUps(c1).get(0).get("content")).isEqualTo(want);
+    assertThat(service.list(ctx(ownStaff, "KH-01"), null, null, null, true, 20, null).items()).extracting(m -> m.get("lastFollowUp"))
+        .containsExactly(want);
+  }
+
+  @Test
   @DisplayName("分配销售写归属流水；离职交接整批转并记交接单")
   void assignAndHandover() {
     service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), otherStaff, "补分配");
