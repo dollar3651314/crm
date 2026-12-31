@@ -45,7 +45,7 @@ import tools.jackson.databind.JsonNode;
 class RestoreOrphanTest extends ApprovalTestSupport {
   static final String BASE = "/api/admin/funds/restore-check/orphans";
   static final String DIFFS = "/api/admin/recon/diffs";
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static volatile Clock now = Clock.systemUTC();
   static final FakeTopUp TOPUP = new FakeTopUp("ro-key", "ro-secret", new Clock() {
     @Override

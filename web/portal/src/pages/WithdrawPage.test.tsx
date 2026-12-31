@@ -139,6 +139,25 @@ test('AC-05-06 被限制出金：提交提示“暂不能出金，请联系客�
   expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toBe(true);
 });
 
+test('crm-a-batch#3（B6-11b ⑥）地址已停用：门户按自己的文案提示（不照搬后端原文），中英都有', async () => {
+  backend({
+    'GET /api/portal/withdrawals': { body: { items: [] } },
+    'POST /api/portal/withdrawals': { status: 409, body: { code: 'WITHDRAW_ADDRESS_BLOCKED', message: '后端原文' } },
+  });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '100');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('这个收款地址已停用，不能再出金到它。请换一个地址');
+  expect(screen.getByTestId('wd-notice')).not.toHaveTextContent('后端原文');
+  await i18n.changeLanguage('en');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent('This payout address has been disabled'));
+  await i18n.changeLanguage('zh-CN');
+});
+
 test('X11 前端先校验金额和地址：0、负数、文字、3 位小数、低于下限、超过单笔上限、超过可用、地址格式错都不发请求（不用掉验证码），各有提示', async () => {
   const calls = backend({ 'GET /api/portal/withdrawals': { body: { items: [] } }, 'POST /api/portal/withdrawals': { body: ROW } });
   renderAt();

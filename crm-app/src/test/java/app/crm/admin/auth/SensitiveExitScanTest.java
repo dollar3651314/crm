@@ -65,7 +65,7 @@ import tools.jackson.databind.JsonNode;
  */
 @org.springframework.test.context.TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-sensitive-exit-scan")
 class SensitiveExitScanTest extends ApprovalTestSupport {
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static final Path REGISTRY = Path.of("src/test/resources/sensitive-exit-scan.json");
   static final List<String> PERMS = List.of("KH-15", "KH-06", "KH-05");
   static volatile Clock now = Clock.systemUTC();
