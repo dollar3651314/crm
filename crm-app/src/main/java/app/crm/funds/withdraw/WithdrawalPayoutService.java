@@ -771,8 +771,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       settled = "rejected";
     }
     if ("completed".equals(settled)) {
-      // B5-9 业绩"出金"（技术方案 7.7、R-12-09）：已完成那一刻、同一事务；记给那一刻的销售和团队（PerfEvents 按时刻找段）
-      perf.record(PerfEvents.WITHDRAW, row.txNo(), row.customerId(), clock.instant(), row.amount().negate());
+      // B5-9 业绩"出金"（技术方案 7.7、R-12-09）：已完成那一刻、同一事务；记给那一刻的销售和团队（PerfEvents 按 MT5 时钟取"现在"再找段，crm-a-batch#2#4）
+      perf.recordNow(PerfEvents.WITHDRAW, row.txNo(), row.customerId(), row.amount().negate());
       notifyDone(row, txid);
       return true;
     }

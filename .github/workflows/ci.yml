@@ -185,6 +185,8 @@ jobs:
         run: node scripts/check-page-head.mjs
       - name: 提交中的按钮要置灰（antd Button 写了 loading={X}，disabled 里要有同一个 X；门户划转慢网不置灰，#247 同类第 2 次，C165 ③）
         run: node scripts/check-button-busy.mjs
+      - name: e2e 点了发送验证码先断言码已发出再取码（《e2e 动作没生效就去等下游结果》第 2 次，C165 ③）
+        run: node scripts/check-e2e-sendcode.mjs
       - name: 资金单系统说明都有英文（crm-app 写进 fund_tx.reason 的中文说明要在 web/sysText.json 有规则；英文模式残留中文同类第 2 次，C165 ③）
         run: node scripts/check-sys-text.mjs
       - name: 界面不露内部编号（i18n 文案、资金单说明英文里不许有 FL-Q21、O2、N13、Amos 这类评审编号和人名；权限点 ZJ-01 照常写；crm-regression-fix-b 🟡15）

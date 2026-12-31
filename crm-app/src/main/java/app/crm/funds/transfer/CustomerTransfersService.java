@@ -127,7 +127,7 @@ public class CustomerTransfersService {
       items = new ArrayList<>(items.subList(0, p.size()));
       next = new Paging.Cursor(at.get(p.size() - 1), ((Number) items.get(p.size() - 1).get("id")).longValue()).encode();
     }
-    items.forEach(m -> debtRepaid(m, customerId));
+    debtRepaid(items, customerId);
     Map<String, Object> stats = new LinkedHashMap<>();
     stats.put("count", ((Number) agg.get("n")).longValue());
     stats.put("amount", agg.get("amount"));
@@ -150,9 +150,7 @@ public class CustomerTransfersService {
       sql.append(" AND f.status = ?");
       args.add(status.strip());
     }
-    String k = q == null ? "" : q.strip();
-    if (k.regionMatches(true, 0, "CRM#", 0, 4)) k = k.substring(4).strip();
-    if (k.startsWith("#")) k = k.substring(1).strip();
+    String k = withoutPrefix(q);
     if (!k.isEmpty()) {
       if (k.length() > Q_MAX) throw new BizException(400, "Q_TOO_LONG", "关键字最长 " + Q_MAX + " 个字符");
       String no = k.toUpperCase(java.util.Locale.ROOT);
@@ -170,15 +168,43 @@ public class CustomerTransfersService {
   }
 
   /**
+   * 单号的写法统一（#294 审查 🟡5，crm-a-batch#2#5）：去首尾空白、去掉 MT5 备注里的 {@code CRM#} 前缀（不分大小写）或单独的 {@code #}，再去空白。
+   * 列表关键字 {@code q} 和按单号看详情 {@code /no/{txNo}}（{@code CRM%23单号}）都经这里，两处口径一致
+   */
+  static String withoutPrefix(String raw) {
+    String k = raw == null ? "" : raw.strip();
+    if (k.regionMatches(true, 0, "CRM#", 0, 4)) k = k.substring(4).strip();
+    if (k.startsWith("#")) k = k.substring(1).strip();
+    return k;
+  }
+
+  /**
    * 互转"部分完成·已归还欠款"：第 1 段到钱包时先还掉的欠款（遗留资金 B6-11c ⑥，06-3 的 6.11 "先还了欠款 {y}"）。fund_tx 上没有这个数，
    * 从钱包流水取：第 1 段子单的流水欠款减少的合计（{@code before_debt − after_debt}）。别的状态不放这个字段
    */
-  private void debtRepaid(Map<String, Object> m, long customerId) {
-    if (!"PARTIAL_DEBT_REPAID".equals(m.get("status")) || !"TRANSFER_PARENT".equals(m.get("type"))) return;
-    m.put("debtRepaid", jdbc.queryForObject("SELECT COALESCE(SUM(l.before_debt - l.after_debt), 0) FROM wallet_ledger l"
-        + " WHERE l.wallet_id IN (SELECT w.id FROM wallet w WHERE w.customer_id = ?)"
-        + " AND l.fund_tx_id IN (SELECT s.id FROM fund_tx s WHERE s.parent_tx_id = ? AND s.customer_id = ? AND s.leg = 1)",
-        java.math.BigDecimal.class, customerId, ((Number) m.get("id")).longValue(), customerId));
+  private void debtRepaid(List<Map<String, Object>> rows, long customerId) {
+    // 一页一次查（#294 审查 🟡6，crm-a-batch#2#5：以前每行一句，N+1）：按父单分组合计；没有流水的父单记 0（同以前 COALESCE）
+    List<Long> ids = new ArrayList<>();
+    for (Map<String, Object> m : rows) {
+      if ("PARTIAL_DEBT_REPAID".equals(m.get("status")) && "TRANSFER_PARENT".equals(m.get("type"))) ids.add(((Number) m.get("id")).longValue());
+    }
+    if (ids.isEmpty()) return;
+    Map<Long, java.math.BigDecimal> sums = new java.util.HashMap<>();
+    List<Object> args = new ArrayList<>();
+    args.add(customerId);
+    args.add(customerId);
+    args.addAll(ids);
+    jdbc.query("SELECT s.parent_tx_id, SUM(l.before_debt - l.after_debt) FROM wallet_ledger l JOIN fund_tx s ON s.id = l.fund_tx_id"
+            + " WHERE l.wallet_id IN (SELECT w.id FROM wallet w WHERE w.customer_id = ?) AND s.customer_id = ? AND s.leg = 1"
+            + " AND s.parent_tx_id IN (" + String.join(",", java.util.Collections.nCopies(ids.size(), "?")) + ") GROUP BY s.parent_tx_id",
+        rs -> {
+          sums.put(rs.getLong(1), rs.getBigDecimal(2));
+        }, args.toArray());
+    for (Map<String, Object> m : rows) {
+      if (!ids.contains(((Number) m.get("id")).longValue())) continue;
+      java.math.BigDecimal v = sums.get(((Number) m.get("id")).longValue());
+      m.put("debtRepaid", v == null ? java.math.BigDecimal.ZERO : v);
+    }
   }
 
   /** 财务人工标完成 / 标失败的最近一次：时间、经办人、原因（R-06-26"人工处理人和原因"；遗留资金 B6-11c ②）；没有回空 */
@@ -201,7 +227,8 @@ public class CustomerTransfersService {
    */
   public Map<String, Object> detailByNo(AdminContext ctx, long customerId, String txNo) {
     checkVisible(ctx, customerId, "GET /api/admin/customers/{id}/transfers/no/{txNo}");
-    String no = txNo == null ? "" : txNo.strip().toUpperCase(java.util.Locale.ROOT);
+    // 和列表关键字同一口径：认 CRM#单号 / #单号（#294 审查 🟡5，crm-a-batch#2#5）
+    String no = withoutPrefix(txNo).toUpperCase(java.util.Locale.ROOT);
     List<Long> id = no.isEmpty() || no.length() > Q_MAX ? List.of()
         : jdbc.queryForList("SELECT COALESCE(CASE WHEN f.type = 'TRANSFER_CHILD' THEN f.parent_tx_id END, f.id) FROM fund_tx f WHERE f.tx_no = ?"
             + " AND f.type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT','TRANSFER_CHILD')", Long.class, no);
@@ -225,7 +252,7 @@ public class CustomerTransfersService {
     }
     Map<String, Object> m = rows.get(0);
     m.put("manual", manual(txId));
-    debtRepaid(m, customerId);
+    debtRepaid(List.of(m), customerId);
     if ("TRANSFER_PARENT".equals(m.get("type"))) {
       List<Map<String, Object>> children = jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.parent_tx_id = ? AND f.customer_id = ? ORDER BY f.leg, f.id",
           (rs, i) -> row(rs, ctx.has("KH-15")), txId, customerId);
