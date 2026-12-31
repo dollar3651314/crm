@@ -25,7 +25,7 @@ import org.springframework.beans.factory.annotation.Autowired;
  */
 @ExtendWith(TestRows.CleanupAfterClass.class)
 class PortalWithdrawCodeKeepTest extends PortalTestSupport {
-  private static final String ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  private static final String ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
 
   @Autowired WithdrawalPayoutService payouts;
   @Autowired PortalAuth auth;
@@ -90,6 +90,15 @@ class PortalWithdrawCodeKeepTest extends PortalTestSupport {
     assertThat(wallets(c)).as("地址错：没冻结").isEqualTo(walletBefore);
     assertThat(audits()).as("地址错：审计不变").isEqualTo(auditBefore);
     assertThat(codeState(u.email())).as("地址错：码没用掉").isEqualTo("unused/0");
+    // crm-a-batch#3（#144 审查 🟡6）：字符集、长度都对，但抄错一位（校验和对不上）也 400，什么都不留
+    resetSubmitRate(c); // 每分钟最多提交 3 次，这是第 4 次
+    String typo = ADDRESS.substring(0, 10) + (ADDRESS.charAt(10) == 'a' ? 'b' : 'a') + ADDRESS.substring(11);
+    postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", typo, "amount", "20.00", "code", code, "requestId", "x11-sum-" + c), u.session())
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("ADDRESS_INVALID"));
+    assertThat(fundTx(c)).as("校验和错：没建单").isEqualTo(fundBefore);
+    assertThat(wallets(c)).as("校验和错：没冻结").isEqualTo(walletBefore);
+    assertThat(audits()).as("校验和错：审计不变").isEqualTo(auditBefore);
+    assertThat(codeState(u.email())).as("校验和错：码没用掉").isEqualTo("unused/0");
 
     postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", ADDRESS, "amount", "0", "code", code, "requestId", "x11-zero-" + c), u.session())
         .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AMOUNT_INVALID"));

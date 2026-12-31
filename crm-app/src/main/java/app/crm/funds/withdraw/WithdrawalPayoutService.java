@@ -1274,11 +1274,35 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   private static void validateAddress(String chain, String address) {
     boolean ok = switch (chain) {
-      case "TRC20" -> address.matches("T[1-9A-HJ-NP-Za-km-z]{33}");
+      case "TRC20" -> address.matches("T[1-9A-HJ-NP-Za-km-z]{33}") && tronChecksumOk(address);
       case "ERC20", "BSC" -> address.matches("0x[0-9a-fA-F]{40}");
       default -> false;
     };
     if (!ok) throw new BizException(400, "ADDRESS_INVALID", "收款地址格式不对");
+  }
+
+  private static final String BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+  /**
+   * TRC20 地址的校验和（crm-a-batch#3，#144 审查 🟡6）：base58 解出 25 字节 = 0x41 + 20 字节 + 4 字节校验和（前 21 字节两次 SHA-256 的前 4 字节）。
+   * 以前只核字符集和长度，抄错一位也能提交，到付款时才被 TopUP 拒。调用前已核过 T 开头、34 位 base58（34 位 base58 最大不到 58^34 < 2^200，解出来不会超过 25 字节）
+   */
+  static boolean tronChecksumOk(String address) {
+    java.math.BigInteger n = java.math.BigInteger.ZERO;
+    java.math.BigInteger b58 = java.math.BigInteger.valueOf(58);
+    for (int i = 0; i < address.length(); i++) n = n.multiply(b58).add(java.math.BigInteger.valueOf(BASE58.indexOf(address.charAt(i))));
+    byte[] raw = n.toByteArray();
+    byte[] b = new byte[25];
+    int len = Math.min(raw.length, 25);
+    System.arraycopy(raw, raw.length - len, b, 25 - len, len);
+    if (b[0] != 0x41) return false;
+    try {
+      java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+      byte[] h = sha.digest(sha.digest(java.util.Arrays.copyOf(b, 21)));
+      return java.util.Arrays.equals(java.util.Arrays.copyOf(h, 4), java.util.Arrays.copyOfRange(b, 21, 25));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private View replay(WithdrawalRepo.Row row, String chain, String address, BigDecimal amount) {

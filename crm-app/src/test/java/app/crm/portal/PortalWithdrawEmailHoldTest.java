@@ -19,7 +19,7 @@ import tools.jackson.databind.JsonNode;
  * 边界（23:59:59 拦、24:00:00 放）、顺序、设置在 {@code WithdrawalSubmitChecksDbTest}。改邮箱功能本身本批不做（Q6 A），这里直接写 {@code email_changed_at}。
  */
 class PortalWithdrawEmailHoldTest extends PortalTestSupport {
-  private static final String ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  private static final String ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
 
   @Test
   @DisplayName("AC-05-53 Budi 2 小时前改了邮箱：门户提交出金 409 WITHDRAW_EMAIL_CHANGED「改邮箱后 24 小时内不能出金」、hours=24；不建单、不冻结、不写审计")

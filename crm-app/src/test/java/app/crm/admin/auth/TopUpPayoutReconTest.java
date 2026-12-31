@@ -48,7 +48,7 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
   static final String BASE = "/api/admin/recon/diffs";
   static final String GATE_WITHDRAWAL = "SELECT id FROM fund_tx WHERE id = ? FOR UPDATE";
   static final String GATE_CUSTOMER = "SELECT id FROM customer WHERE id = ? FOR UPDATE";
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static volatile Clock now = Clock.systemUTC();
   static final FakeTopUp TOPUP = new FakeTopUp("pr-key", "pr-secret", new Clock() {
     @Override
