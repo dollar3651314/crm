@@ -5307,3 +5307,13 @@ test('crm-a-batch#1#2（#288 审查）crm connlimit status 打印挂在哪块网
   for (const k of used) assert.ok(allowed.has(k), `deploy/crm 用了告警类别 ${k}，crm-app 的 ALERT_KINDS 不认`);
   assert.ok(used.has('connlimit'));
 });
+
+test('crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤）crm setup 的不接受国家：明确写 NONE 可以；留空、小写、和国家混写不行', () => {
+  const ok = (v) => spawnSync('bash', ['-c', 'source "$1"; setup_valid countries "$2"', '_', CRM, v]).status === 0;
+  for (const v of ['NONE', 'US', 'US,KP,IR']) assert.ok(ok(v), v);
+  for (const v of ['', 'none', 'NONE,US', 'US,NONE', ' NONE', 'us']) assert.ok(!ok(v), `[${v}]`);
+  const src = readFileSync(CRM, 'utf8');
+  assert.match(src, /"CRM_EXCLUDED_COUNTRIES\|[^"]*所有国家都接受就写 NONE[^"]*不能留空[^"]*\|countries"/);
+  // 生产编排照旧防"忘了填"：留空 compose 就起不来
+  assert.match(readFileSync(join(dirname(CRM), 'compose.prod.yml'), 'utf8'), /CRM_EXCLUDED_COUNTRIES: \$\{CRM_EXCLUDED_COUNTRIES:\?/);
+});

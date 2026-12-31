@@ -101,7 +101,11 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
     // 门户会话 Cookie（PR-③ 返工 🟡2）：客户登录 Cookie 也必须带 Secure
     if (!"true".equalsIgnoreCase(env.getProperty("crm.portal.cookie-secure", "true").strip())) out.add("生产的门户会话 Cookie 必须带 Secure（crm.portal.cookie-secure=true）");
     // 不接受的国家 / 地区（Amos 裁决 3）：默认留空，生产必须填
-    if (env.getProperty("crm.registration.excluded-countries", "").isBlank()) out.add("缺变量 CRM_EXCLUDED_COUNTRIES（不接受的国家 / 地区清单，生产必须填）");
+    // crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册）：明确写 NONE = 不排除任何国家；留空仍按"忘了填"拒绝；NONE 不能和国家混写
+    String countries = env.getProperty("crm.registration.excluded-countries", "");
+    if (countries.isBlank()) out.add("缺变量 CRM_EXCLUDED_COUNTRIES（不接受的国家 / 地区清单，生产必须填；所有国家都接受就明确写 NONE）");
+    else if (!countries.strip().equalsIgnoreCase("NONE") && Arrays.stream(countries.split("[,;\\s]+")).anyMatch(c -> c.strip().equalsIgnoreCase("NONE")))
+      out.add("CRM_EXCLUDED_COUNTRIES 里 NONE 只能单独写（表示不排除任何国家），不能和国家代码混写");
     return out;
   }
 

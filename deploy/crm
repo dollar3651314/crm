@@ -288,7 +288,7 @@ GATEWAY_SERVICE_TOKEN=
 CRM_PORTAL_COOKIE_SECURE=false
 # 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：默认空（Amos 2026-12-11 裁决③），空 = 不拦任何国家。
 # 测试服填 K-8 名单（方案第 4 版 D15，见项目地图"部署"一节）：US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,MM
-# 生产必须按合规清单填（没填 crm-app 拒绝启动）
+# 生产必须填（没填 crm-app 拒绝启动）；所有国家都接受就明确写 NONE（crm-a-batch#1#2，Amos 2026-12-31 定）
 CRM_EXCLUDED_COUNTRIES=
 # 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
 CRM_PROFILE=staging
@@ -2418,7 +2418,7 @@ SETUP_ITEMS=(
   "CRM_MAIL_FROM|发信地址（Resend 里验证过的域名下，例如 noreply@<域名>）|email"
   "CRM_HEARTBEAT_URL|Healthchecks 检查的网址（https:// 开头；网址本身就是凭据）|https"
   "SECURITY_ALERT_EMAILS|安全类提醒收件人（一个或几个邮箱，逗号分隔）|emails"
-  "CRM_EXCLUDED_COUNTRIES|不接受注册的国家 / 地区（ISO 两位大写字母，逗号分隔，按 S-Q2 定的名单）|countries"
+  "CRM_EXCLUDED_COUNTRIES|不接受注册的国家 / 地区（ISO 两位大写字母，逗号分隔；所有国家都接受就写 NONE（Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤），不能留空）|countries"
   "CRM_DOMAIN|对外域名（小写，例如 crm.<品牌>.com；后台地址按它生成）|domain"
 )
 setup_names() { local it; for it in "${SETUP_ITEMS[@]}"; do printf '%s\n' "${it%%|*}"; done; }
@@ -2438,7 +2438,7 @@ setup_valid() {
     len16) [ "${#v}" -ge 16 ] && [ "${#v}" -le 512 ] && [[ "$v" =~ ^[^[:space:]]+$ ]] ;;
     email) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] && [[ "$v" != *example.test* ]] ;;
     emails) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}(,[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,})*$ ]] && [[ "$v" != *example.test* ]] ;;
-    countries) [[ "$v" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]] ;;
+    countries) [ "$v" = NONE ] || [[ "$v" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]] ;;
     domain) valid_domain "$v" ;;
     agepub) [[ "$v" =~ $AGE_RECIPIENT_RE ]] ;;
     destdir) backup_dest_valid "$v" ;;
