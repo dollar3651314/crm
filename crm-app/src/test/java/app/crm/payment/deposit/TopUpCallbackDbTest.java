@@ -78,6 +78,8 @@ class TopUpCallbackDbTest {
   @Autowired
   TopUpCallbackService callback;
   @Autowired
+  app.crm.customer.api.Customers customers;
+  @Autowired
   DepositAddressService addresses;
   @Autowired
   JdbcTemplate jdbc;
@@ -167,7 +169,51 @@ class TopUpCallbackDbTest {
         .contains("Your deposit of 10.123456 USDT paid, 10.12 USD has been credited")
         .contains("这不是你本人的操作？请马上联系客服。").doesNotContain(address(c, "TRC20"))
         .doesNotContain(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c));
+    // crm-a-batch#2#6：迟到回调的业绩归属接着用这位客户验（入金写只增的业绩事件，客户删不掉；残留名单只减不增，不再多造客户）
+    lateCallbackAttribution(c);
   }
+
+  /**
+   * crm-a-batch#2#6（#302 审查 🟡1）：换销售的时刻 T = 现在 − 2 秒。
+   * 延迟 5 秒的回调（TopUP 到账 = 现在 − 5 秒，在 T 之前）没超过 60 秒门槛 → 按"现在"的 MT5 时钟记 → 新销售；
+   * 延迟 10 分钟的回调（中间换了销售）超过门槛 → 按 TopUP 到账时刻记 → 原销售。
+   * 入账走 {@code book}（回调入口的入账那一段），业绩时刻用回调入口同一个 {@code perfAt}；整段在事务里做完看结果、回滚——
+   * 入金会写只增的钱包流水、业绩事件，资金单和客户都删不掉，残留名单（fund_tx 11 行）只减不增。按住时钟，清掉时钟样本（偏差按 0）。
+   */
+  private void lateCallbackAttribution(long c) {
+    jdbc.update("DELETE FROM clock_sample");
+    long a = newStaff();
+    long b = newStaff();
+    try {
+      Instant now = clock.pinNow();
+      Map<String, Long> who = new LinkedHashMap<>();
+      new org.springframework.transaction.support.TransactionTemplate(txm).executeWithoutResult(st -> {
+        LocalDateTime t = LocalDateTime.ofInstant(now.minusSeconds(2), java.time.ZoneOffset.UTC).withNano(0);
+        customers.lockForUpdate(c);
+        jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at) VALUES (?,?,'POOL',NULL,?,?)",
+            c, a, t, t);
+        jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at) VALUES (?,?,'HANDOVER',?,NULL,?)",
+            c, b, t, t);
+        TopUpCallbackService.CustomerRow row = new TopUpCallbackService.CustomerRow(c, "KH", "late@example.test", "回调客户", "ACTIVE", null, null, 1L);
+        for (var e : List.of(Map.entry("late5s", now.minusSeconds(5)), Map.entry("late10m", now.minusSeconds(600)))) {
+          String eventId = "evt-late-" + e.getKey() + "-" + System.nanoTime();
+          long cbId = callback.insertPending(eventId, "deposit", c, "KH", "TRC20", address(c, "TRC20"), "tx-" + eventId, "{}", null);
+          app.crm.funds.api.NewFundTx cmd = app.crm.funds.api.NewFundTx.of(app.crm.funds.api.FundTxType.DEPOSIT).customer(c).amount(new BigDecimal("3.00"))
+              .provider("TOPUP", eventId).paid("3.00", new BigDecimal("3.00"), BigDecimal.ZERO).source("CALLBACK").to("TRC20", address(c, "TRC20"))
+              .actor(app.crm.common.audit.Audit.Actor.system()).txNo("DEPLATE" + System.nanoTime());
+          app.crm.funds.api.FundTx f = callback.book(row, cmd, new BigDecimal("3.00"), e.getValue(), callback.perfAt(e.getValue()), cbId, null, false);
+          who.put(e.getKey(), jdbc.queryForObject("SELECT sales_id FROM perf_event WHERE event_type='DEPOSIT' AND source_id=?", Long.class, f.txNo()));
+        }
+        st.setRollbackOnly();
+      });
+      assertThat(who.get("late5s")).as("延迟 5 秒：按现在（T 之后）→ 新销售").isEqualTo(b);
+      assertThat(who.get("late10m")).as("延迟 10 分钟、中间换了销售：按 TopUP 到账时刻（T 之前）→ 原销售").isEqualTo(a);
+    } finally {
+      clock.release();
+      jdbc.update("DELETE FROM staff WHERE id IN (?, ?)", a, b);
+    }
+  }
+
 
   @Test
   @DisplayName("同一事件号同额重复投递：只入账一次，第二行记 DUPLICATE_SAME；B8-5（13.8 第 5 条）签名对、时间戳差 290 秒的照收，同一笔重签名再投、原样重放都只入一次")

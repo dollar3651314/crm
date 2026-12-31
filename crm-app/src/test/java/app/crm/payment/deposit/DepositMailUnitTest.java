@@ -80,7 +80,7 @@ class DepositMailUnitTest {
     booked("5.12", " 5.123456 ");
     when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(false);
     when(customers.addNotice(eq(7L), eq("E-11"), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
-    service.book(row("ACTIVE"), deposit(false), new BigDecimal("5.12"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    service.book(row("ACTIVE"), deposit(false), new BigDecimal("5.12"), Instant.parse("2027-01-05T08:00:00Z"), null, 1L, null, false);
     verify(customers).addNotice(7L, "E-11", "入金到账", "Deposit received", "你的入金 实付 5.123456 USDT，入账 5.12 USDT 已到账。", "Your deposit of 5.123456 USDT paid, 5.12 USDT has been credited.");
     ArgumentCaptor<MailVars> vars = ArgumentCaptor.forClass(MailVars.class);
     verify(mailer).send(eq(TemplateKey.CUST_DEPOSIT_RECEIVED), eq("c7@example.test"), vars.capture());
@@ -116,7 +116,7 @@ class DepositMailUnitTest {
     booked("7.00");
     when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(true);
     when(customers.addNotice(anyLong(), anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(false);
-    service.book(row("DISABLED"), deposit(false), new BigDecimal("7.00"), Instant.parse("2027-01-05T08:00:00Z"), 1L, null, false);
+    service.book(row("DISABLED"), deposit(false), new BigDecimal("7.00"), Instant.parse("2027-01-05T08:00:00Z"), null, 1L, null, false);
     verify(funds).createInTx(any());
     verify(mailer, never()).send(any(), any(), any());
   }
@@ -127,13 +127,51 @@ class DepositMailUnitTest {
     booked("5.00");
     when(customers.markFirstDepositLocked(anyLong(), anyLong(), any())).thenReturn(true);
     Instant topUpAt = Instant.parse("2027-01-05T07:00:00Z");
-    service.book(row("ACTIVE"), deposit(false), new BigDecimal("5.00"), topUpAt, 1L, null, false);
+    service.book(row("ACTIVE"), deposit(false), new BigDecimal("5.00"), topUpAt, null, 1L, null, false);
     verify(perf).recordNow(PerfEvents.DEPOSIT, "DEP-1", 7L, new BigDecimal("5.00"));
     verify(perf).recordNow(PerfEvents.FIRST_DEPOSIT, "DEP-1", 7L, new BigDecimal("5.00"));
     verify(perf, never()).record(anyString(), anyString(), anyLong(), any(), any());
 
-    service.book(row("ACTIVE"), deposit(true), new BigDecimal("5.00"), topUpAt, 2L, null, false);
+    service.book(row("ACTIVE"), deposit(true), new BigDecimal("5.00"), topUpAt, topUpAt, 2L, null, false);
     verify(perf).record(PerfEvents.DEPOSIT, "DEP-1", 7L, topUpAt, new BigDecimal("5.00"));
     verify(perf).record(PerfEvents.FIRST_DEPOSIT, "DEP-1", 7L, topUpAt, new BigDecimal("5.00"));
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#2#6（#302 审查 🟡1）：TopUP 到账时刻和现在相差超过门槛（默认 60 秒）才按 TopUP 时刻记；延迟 5 秒、刚好 60 秒、没给按现在；TopUP 时刻在将来 10 分钟也算超过")
+  void 迟到门槛() {
+    Instant now = Instant.parse("2027-01-05T08:00:00Z");
+    assertThat(TopUpCallbackService.lateAt(now.minusSeconds(5), now, 60)).as("延迟 5 秒").isNull();
+    assertThat(TopUpCallbackService.lateAt(now.minusSeconds(60), now, 60)).as("刚好 60 秒不算迟到").isNull();
+    assertThat(TopUpCallbackService.lateAt(now.minusSeconds(61), now, 60)).isEqualTo(now.minusSeconds(61));
+    assertThat(TopUpCallbackService.lateAt(now.minusSeconds(600), now, 60)).as("延迟 10 分钟").isEqualTo(now.minusSeconds(600));
+    assertThat(TopUpCallbackService.lateAt(now.plusSeconds(600), now, 60)).as("TopUP 时刻在将来").isEqualTo(now.plusSeconds(600));
+    assertThat(TopUpCallbackService.lateAt(null, now, 60)).as("没给").isNull();
+    assertThat(service.lateSeconds).as("单元测试里没有 Spring，也是默认 60").isEqualTo(60);
+    // 回调入口用的那一个（服务的时钟固定在 08:00:00）
+    assertThat(service.perfAt(now.minusSeconds(5))).isNull();
+    assertThat(service.perfAt(now.minusSeconds(600))).isEqualTo(now.minusSeconds(600));
+    assertThat(service.perfAt(null)).isNull();
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#2#6：TopUP 时刻没给、空白、解析不出 → null（按现在记，回调照常入账，不再整个抛错）")
+  void 时刻解析() throws Exception {
+    tools.jackson.databind.json.JsonMapper m = tools.jackson.databind.json.JsonMapper.builder().build();
+    assertThat(TopUpCallbackService.topUpTime(m.readTree("{\"time\":\"2027-01-05T07:00:00Z\"}"))).isEqualTo(Instant.parse("2027-01-05T07:00:00Z"));
+    assertThat(TopUpCallbackService.topUpTime(m.readTree("{}"))).isNull();
+    assertThat(TopUpCallbackService.topUpTime(m.readTree("{\"time\":\" \"}"))).isNull();
+    assertThat(TopUpCallbackService.topUpTime(m.readTree("{\"time\":\"昨天\"}"))).isNull();
+  }
+
+  @Test
+  @DisplayName("#302 审查 🟢2：补单必须带 TopUP 到账时刻当业绩时刻（不能落到 crm 时钟兜底的 recordNow），没带直接抛错、不写业绩")
+  void 补单必须带时刻() {
+    booked("5.00");
+    org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+        service.book(row("ACTIVE"), deposit(true), new BigDecimal("5.00"), Instant.parse("2027-01-05T07:00:00Z"), null, 3L, null, false))
+        .isInstanceOf(IllegalArgumentException.class);
+    verify(perf, never()).recordNow(anyString(), anyString(), anyLong(), any());
+    verify(perf, never()).record(anyString(), anyString(), anyLong(), any(), any());
   }
 }
