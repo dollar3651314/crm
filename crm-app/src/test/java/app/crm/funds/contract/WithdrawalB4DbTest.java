@@ -156,7 +156,7 @@ class WithdrawalB4DbTest extends WithdrawalPayoutContractSupport {
     assertThat(v.txHash()).isEqualTo("0xabc123");
     assertWallet(c, "900.00", "0.00");
     String body = jdbc.queryForObject("SELECT body_zh FROM customer_notice WHERE customer_id=? ORDER BY id DESC LIMIT 1", String.class, c);
-    assertThat(body).contains("付款完成").contains("Tvd9ER…eSZv").doesNotContain(TRON_ADDRESS);
+    assertThat(body).contains("付款完成").contains("TPL3gG…Wcxu").doesNotContain(TRON_ADDRESS);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger WHERE wallet_id=? AND kind='SETTLE'", Integer.class, walletId(c))).isEqualTo(1);
     String email = jdbc.queryForObject("SELECT email FROM customer WHERE id=?", String.class, c);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr=? AND kind='CUST_WITHDRAW_SUBMITTED'", Integer.class, email))
@@ -164,6 +164,6 @@ class WithdrawalB4DbTest extends WithdrawalPayoutContractSupport {
     Map<String, Object> mail = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE to_addr=? AND kind='CUST_WITHDRAW_COMPLETED'"
         + " ORDER BY id DESC LIMIT 1", email);
     assertThat((String) mail.get("subject")).contains("出金完成");
-    assertThat((String) mail.get("body")).contains("100.00", "TRC20", "Tvd9ER…eSZv").doesNotContain(TRON_ADDRESS);
+    assertThat((String) mail.get("body")).contains("100.00", "TRC20", "TPL3gG…Wcxu").doesNotContain(TRON_ADDRESS);
   }
 }

@@ -36,6 +36,8 @@ class CustomerTransfersTest extends ApprovalTestSupport {
   static final List<String> PRESETS = List.of("sa", "cs", "op", "fn", "rk", "sl", "slm");
 
   @Autowired Customers customers;
+  @Autowired app.crm.funds.transfer.CustomerTransfersService customerTransfers;
+  @Autowired org.springframework.transaction.PlatformTransactionManager txm;
 
   final List<Long> fundTx = new ArrayList<>();
 
@@ -139,6 +141,90 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     assertThat(raw("/api/admin/customers/" + c + "/transfers/" + theirs, cs).getStatus()).as("别的客户的单号按不存在").isEqualTo(404);
     assertThat(raw("/api/admin/customers/" + c + "/transfers/" + leg1, cs).getStatus()).as("子单不单独看（在父单详情里）").isEqualTo(404);
     assertThat(denials(cs)).as("客户在范围内：单号不存在不算越权").isEqualTo(d0);
+
+    // crm-a-batch#2（遗留资金 B6-11c ①）：类型、状态筛选，关键字按单号、子单号、MT5 登录号；统计跟着筛
+    String base = "/api/admin/customers/" + c + "/transfers?size=50&span=all";
+    JsonNode byType = getOk(base + "&type=TRANSFER_PARENT", cs);
+    assertThat(byType.get("total").asLong()).as("只看互转").isEqualTo(1);
+    assertThat(byType.get("stats").get("running").asLong()).as("处理中也按类型筛：互转里没有").isZero();
+    JsonNode byStatus = getOk(base + "&status=MANUAL", cs);
+    assertThat(byStatus.get("total").asLong()).isEqualTo(1);
+    assertThat(byStatus.get("items").get(0).get("id").asLong()).isEqualTo(recent.get(0));
+    String leg1No = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, leg1);
+    String parentNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, parent);
+    for (String k : List.of(parentNo, parentNo.toLowerCase(java.util.Locale.ROOT), leg1No, "5100288")) {
+      JsonNode hit = getOk(base + "&q=" + k, cs);
+      assertThat(hit.get("total").asLong()).as("关键字 %s 找到互转父单", k).isEqualTo(1);
+      assertThat(hit.get("items").get(0).get("id").asLong()).isEqualTo(parent);
+      assertThat(hit.get("stats").get("count").asLong()).isEqualTo(1);
+    }
+    AdminContext kh0 = new AdminContext(cs.id(), "客服C", "cs@example.test", "cs", java.util.Set.of("KH-17", "KH-15"), OFFICE_IP, "h", false, "ALL");
+    assertThat(customerTransfers.list(kh0, c, 10, null, "all", null, null, null, null, " CRM#" + leg1No + " ").total()).as("MT5 备注的写法 CRM#单号 也认").isEqualTo(1);
+    AdminContext noKh15 = new AdminContext(cs.id(), "客服C", "cs@example.test", "cs", java.util.Set.of("KH-17"), OFFICE_IP, "h", false, "ALL");
+    assertThat(customerTransfers.list(noKh15, c, 10, null, "all", null, null, null, null, "5100288").total()).as("没有 KH-15 不按登录号搜").isZero();
+    assertThat(getOk(base + "&q=5100231", cs).get("total").asLong()).as("登录号整号：9 笔划转 + 31 天前那笔 + 互转（转入）").isEqualTo(11);
+    assertThat(getOk(base + "&q=510023", cs).get("total").asLong()).as("登录号不做部分匹配").isZero();
+    long d1 = denials(cs);
+    assertThat(raw(base + "&type=TRANSFER_CHILD", cs).getStatus()).as("子单不单独列，类型不认").isEqualTo(400);
+    assertThat(raw(base + "&status=NOPE", cs).getStatus()).isEqualTo(400);
+    assertThat(denials(cs)).as("参数不对不记越权").isEqualTo(d1);
+    assertThat(raw("/api/admin/customers/" + c + "/transfers?size=10", cs).getStatus()).as("每页 10").isEqualTo(200);
+    assertThat(raw("/api/admin/customers/" + c + "/transfers?size=50", cs).getStatus()).as("每页 50").isEqualTo(200);
+
+    // ② 按单号看详情（网址带单号）：子单号打开父单；别的客户的单号 404
+    assertThat(getOk("/api/admin/customers/" + c + "/transfers/no/" + leg1No, cs).get("id").asLong()).isEqualTo(parent);
+    assertThat(getOk("/api/admin/customers/" + c + "/transfers/no/" + parentNo.toLowerCase(java.util.Locale.ROOT), cs).get("id").asLong()).isEqualTo(parent);
+    String theirNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, theirs);
+    long d2 = denials(cs);
+    assertThat(raw("/api/admin/customers/" + c + "/transfers/no/" + theirNo, cs).getStatus()).isEqualTo(404);
+    assertThat(raw("/api/admin/customers/" + c + "/transfers/no/NOPE", cs).getStatus()).isEqualTo(404);
+    assertThat(denials(cs)).as("范围内别的客户的单号、不存在的单号：只 404 不记越权").isEqualTo(d2);
+    // ② 人工处理人和原因：读审计里最近一次标完成 / 标失败（后一次为准），原因里的地址打码
+    jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, reason, high_risk)"
+        + " VALUES ('STAFF', ?, '财务甲', ?, '资金', 'fund_tx', ?, '资金单标完成', '先标完成', 1)", cs.id(), Timestamp.valueOf(now.minusMinutes(9)), String.valueOf(recent.get(0)));
+    jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, reason, high_risk)"
+        + " VALUES ('STAFF', ?, '财务乙', ?, '资金', 'fund_tx', ?, '资金单标失败', 'MT5 查无此单 0x52908400098527886E0F7030069857D2E4169EE7', 1)", cs.id(),
+        Timestamp.valueOf(now.minusMinutes(2)), String.valueOf(recent.get(0)));
+    JsonNode man = getOk("/api/admin/customers/" + c + "/transfers/" + recent.get(0), cs).get("manual");
+    assertThat(man.get("actorName").asString()).isEqualTo("财务乙");
+    assertThat(man.get("action").asString()).isEqualTo("FAILED");
+    assertThat(man.get("reason").asString()).isEqualTo("MT5 查无此单 0x5290…9EE7");
+    assertThat(getOk("/api/admin/customers/" + c + "/transfers/" + recent.get(1), cs).get("manual").isNull()).as("没人工处理过：null").isTrue();
+    jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, reason, high_risk)"
+        + " VALUES ('STAFF', ?, '财务丙', ?, '资金', 'fund_tx', ?, '资金单标失败', '第二段标失败', 1)", cs.id(), Timestamp.valueOf(now.minusMinutes(1)), String.valueOf(leg2));
+    assertThat(getOk("/api/admin/customers/" + c + "/transfers/" + parent, cs).get("children").get(1).get("manual").get("actorName").asString())
+        .as("互转的人工处理在子单上").isEqualTo("财务丙");
+    // ⑦ 悬停看本地时间：给 UTC 时刻
+    assertThat(p.get("items").get(0).get("atUtc").asString()).matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z");
+
+    // ③ 资金管理按单号找（跳过来按单号搜好）：父单号、子单号都列出父单和两张子单；不按时间段筛；没有这个单号一条都不列
+    AdminContext zj = new AdminContext(cs.id(), "客服C", "cs@example.test", "fn", java.util.Set.of("ZJ-01"), OFFICE_IP, "h", false, "ALL");
+    for (String k : List.of(parentNo, "crm#" + leg1No.toLowerCase(java.util.Locale.ROOT))) {
+      List<Long> got = new ArrayList<>();
+      for (Map<String, Object> m : fundTransfers.list(zj, 20, null, "30d", null, null, k).items()) got.add(((Number) m.get("id")).longValue());
+      assertThat(got).as("按 %s 找", k).containsExactlyInAnyOrder(parent, leg1, leg2);
+    }
+    String oldNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, old);
+    assertThat(fundTransfers.list(zj, 20, null, "30d", null, null, oldNo).items()).as("31 天前的单也找得到").hasSize(1);
+    assertThat(fundTransfers.list(zj, 20, null, null, null, null, "NOPE").total()).isZero();
+
+    // ⑥ 互转"部分完成·已归还欠款"的欠款金额从钱包流水取（流水只增删不掉：在事务里造、看完回滚）
+    new org.springframework.transaction.support.TransactionTemplate(txm).executeWithoutResult(st -> {
+      jdbc.update("UPDATE fund_tx SET status = 'PARTIAL_DEBT_REPAID' WHERE id = ?", parent);
+      // 钱包没建过就在这个事务里建（一起回滚）
+      jdbc.update("INSERT IGNORE INTO wallet (customer_id, kind, balance, frozen, debt, version, created_at, updated_at) VALUES (?, 'MAIN', 0, 0, 0, 0, ?, ?)",
+          c, Timestamp.valueOf(now), Timestamp.valueOf(now));
+      Long wallet = jdbc.queryForObject("SELECT id FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", Long.class, c);
+      jdbc.update("INSERT INTO wallet_ledger (wallet_id, fund_tx_id, kind, before_balance, delta, after_balance, before_frozen, after_frozen, before_debt, after_debt, at_utc)"
+          + " VALUES (?, ?, 'CREDIT', 0, 150, 150, 0, 0, 40, 40, ?), (?, ?, 'REPAY', 150, -40, 110, 0, 0, 40, 0, ?), (?, ?, 'REPAY', 0, 0, 0, 0, 0, 9, 0, ?)",
+          wallet, leg1, Timestamp.valueOf(now), wallet, leg1, Timestamp.valueOf(now), wallet, leg2, Timestamp.valueOf(now));
+      AdminContext kh = new AdminContext(cs.id(), "客服C", "cs@example.test", "cs", java.util.Set.of("KH-17", "KH-15"), OFFICE_IP, "h", false, "ALL");
+      assertThat((BigDecimal) customerTransfers.detail(kh, c, parent).get("debtRepaid")).as("只算第 1 段子单的流水").isEqualByComparingTo("40.00");
+      Map<String, Object> row = customerTransfers.list(kh, c, 10, null, "all", null, null, "TRANSFER_PARENT", null, null).items().get(0);
+      assertThat((BigDecimal) row.get("debtRepaid")).isEqualByComparingTo("40.00");
+      assertThat(customerTransfers.detail(kh, c, recent.get(1))).as("别的状态不放").doesNotContainKey("debtRepaid");
+      st.setRollbackOnly();
+    });
   }
 
   @Test
@@ -259,12 +345,12 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     Who cs = who("cs", "客服打码");
     long c = customer(null);
     long id = tx(c, "WALLET_TO_MT5", "FAILED_VOID", 5100231L, null, null, null, "10.00", now().minusHours(1));
-    jdbc.update("UPDATE fund_tx SET reason = ? WHERE id = ?", "客户说钱到了 0x52908400098527886E0F7030069857D2E4169EE7，另一个 Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv 也查过", id);
+    jdbc.update("UPDATE fund_tx SET reason = ? WHERE id = ?", "客户说钱到了 0x52908400098527886E0F7030069857D2E4169EE7，另一个 TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu 也查过", id);
     String reason = getOk("/api/admin/customers/" + c + "/transfers/" + id, cs).get("reason").asString();
-    assertThat(reason).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
+    assertThat(reason).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 TPL3gG…Wcxu 也查过");
     // crm-scope-fix#1：资金管理的划转详情、全部流水详情里同一条原因也打码（ZJ-01、全部范围；直接调服务，不再建员工：本类留下的员工行数已登记在 LeftoverRowsBaseline，不能再多）
     AdminContext zj = new AdminContext(cs.id(), "客服打码", "cs@example.test", "fn", java.util.Set.of("ZJ-01"), OFFICE_IP, "h", false, "ALL");
-    assertThat(fundTransfers.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
-    assertThat(fundLedger.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
+    assertThat(fundTransfers.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 TPL3gG…Wcxu 也查过");
+    assertThat(fundLedger.detail(zj, id).get("reason")).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 TPL3gG…Wcxu 也查过");
   }
 }

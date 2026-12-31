@@ -82,6 +82,60 @@ if sudo grep -qE '^  mt5-sim:' "$HOME_DIR/compose.yml"; then fail "生产编排�
 systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
 systemctl is-active --quiet crm-backup.timer || fail "crm-backup.timer 没开"
 command -v age >/dev/null || fail "install --production 没装 age"
+# crm-a-batch#1 PR-1：80 / 443 按来源地址的连接上限（iptables DOCKER-USER）真装上了，单元在跑
+systemctl is-active --quiet crm-connlimit.service || { sudo systemctl status crm-connlimit.service --no-pager || true; fail "crm-connlimit.service 没在跑"; }
+cl_st=$(sudo "$HOME_DIR/crm" connlimit status) || fail "连接上限规则不在：$cl_st"
+echo "$cl_st"
+# #288 审查 🟡1 / 🟢1：status 写明挂在哪块网卡、每条规则挡过几次（真 iptables -v 的输出格式在这里核）
+grep -qE '挂在网卡 [^ ]+ 上（自动认的）' <<<"$cl_st" && grep -qE '被挡过：443 端口 [0-9]+ 次、80 端口 [0-9]+ 次' <<<"$cl_st" || fail "connlimit status 没打印网卡和挡过几次：$cl_st"
+sudo iptables -L DOCKER-USER -n --line-numbers | grep -F '/* crm-connlimit */'
+[ "$(sudo iptables -L DOCKER-USER -n | grep -cF '/* crm-connlimit */')" = 2 ] || fail "DOCKER-USER 里 crm-connlimit 规则不是 2 条（80、443 各一条）"
+# 同一份规则文本在真内核上真的按来源地址限住：用 crm 脚本生成的规则（只换网卡、端口、上限）挡一个临时服务。
+# 客户端放在宿主机上两个单独的网络命名空间里，经 veth 接到同一个网桥，从"外面"进来（同公网客户：PREROUTING 做 DNAT → FORWARD → DOCKER-USER）。
+# 不用容器当客户端（CI 第 2 次）：从 docker0 / 别的 Docker 网络连宿主机映射端口，nat 表 DOCKER 链里有"-i <网桥> -j RETURN"，
+# 不做 DNAT、走 docker-proxy（INPUT），根本不经过 DOCKER-USER，有没有规则都连上 20 个。
+# 每次连 20 个、都不关：有规则时一个地址只连上 8 个、后面的被 RST；第一个地址占着 8 个的同时，第二个地址照样连上 8 个（按地址分开算，
+# #288 审查 🟢3：只用一个地址的话，把 --connlimit-mask 32 改成 0 也测不出来）；删掉规则后又都连得上
+step "  连接上限真生效（临时服务 + 同一份规则：一个来源地址最多 8 个，两个地址分开算）"
+CL_PORT=18447 CL_BR=crm-cl-br CL_HOST=10.199.0.1
+cl_cleanup() { for n in 1 2; do sudo ip netns del "crm-cl-ns$n" 2>/dev/null || true; done; sudo ip link del "$CL_BR" 2>/dev/null || true; docker rm -f crm-cl-srv >/dev/null 2>&1 || true; docker network rm crm-cl-test >/dev/null 2>&1 || true; }
+docker network create crm-cl-test >/dev/null
+docker run -d --name crm-cl-srv --network crm-cl-test -p "0.0.0.0:$CL_PORT:5000" "$REGISTRY_IMAGE" >/dev/null
+for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:$CL_PORT/v2/" >/dev/null 2>&1 && break; sleep 1; done
+sudo ip link add "$CL_BR" type bridge
+sudo ip addr add "$CL_HOST/24" dev "$CL_BR"
+sudo ip link set "$CL_BR" up
+for n in 1 2; do
+  sudo ip netns add "crm-cl-ns$n"
+  sudo ip link add "crm-cl-h$n" type veth peer name "crm-cl-c$n"
+  sudo ip link set "crm-cl-h$n" master "$CL_BR"
+  sudo ip link set "crm-cl-h$n" up
+  sudo ip link set "crm-cl-c$n" netns "crm-cl-ns$n"
+  sudo ip netns exec "crm-cl-ns$n" ip addr add "10.199.0.$((n + 1))/24" dev "crm-cl-c$n"
+  sudo ip netns exec "crm-cl-ns$n" ip link set "crm-cl-c$n" up
+  sudo ip netns exec "crm-cl-ns$n" ip link set lo up
+  sudo ip netns exec "crm-cl-ns$n" ip route add default via "$CL_HOST"
+done
+mapfile -t CL_RULE < <(bash -c 'source "$1"; connlimit_rule "$2" "$3" 8' _ "$HOME_DIR/crm" "$CL_BR" "$CL_PORT" | sed 's/^crm-connlimit$/crm-connlimit-test/')
+cl_count() { # $1 第几个命名空间，$2 数完以后连接再占着几秒：开 20 个连接都不关，数连上了几个（被挡的是 RST，当场失败、不等；整体最多 60 秒）
+  sudo ip netns exec "crm-cl-ns$1" timeout 60 bash -c 'n=0; for i in $(seq 1 20); do if exec {fd}<>"/dev/tcp/$1/$2"; then n=$((n + 1)); fi 2>/dev/null; done; echo "$n"; sleep "$3"' _ "$CL_HOST" "$CL_PORT" "$2"
+}
+before="$(cl_count 1 0)" || { cl_cleanup; fail "命名空间里的客户端没跑起来（没规则那次）"; }
+sudo iptables -I DOCKER-USER "${CL_RULE[@]}"
+cl_count 1 15 > /tmp/crm-cl-first.txt & cl_bg=$!
+sleep 4
+second="$(cl_count 2 0)" || second="出错"
+wait "$cl_bg" || true
+limited="$(cat /tmp/crm-cl-first.txt)"
+sudo iptables -D DOCKER-USER "${CL_RULE[@]}"
+after="$(cl_count 1 0)" || after="出错"
+cl_cleanup
+echo "没规则 $before 个；有规则：第一个地址 $limited 个、它占着时第二个地址 $second 个；删掉规则 $after 个（每次 20 个连接）"
+[ "$before" = 20 ] || fail "没规则时应连上 20 个，实际 $before"
+[ "$limited" = 8 ] || fail "规则（每个来源地址最多 8 个）下第一个地址应连上 8 个，实际 $limited"
+[ "$second" = 8 ] || fail "第一个地址占满 8 个时，第二个地址应照样连上 8 个（按地址分开算），实际 $second"
+[ "$after" = 20 ] || fail "删掉规则后应又连上 20 个，实际 $after"
+echo "✓ 连接上限按来源地址生效、按地址分开算（同一份规则文本，DOCKER-USER + --ctorigdstport + connlimit --connlimit-mask 32）"
 # CI 专用（见开头）：镜像改指本机仓库，发信服务器改成不存在的地址
 sudo sed -i -E "s#^(CRM_[A-Z_]+_IMAGE)=ghcr\.io/dollar3651314/(crm-[a-z-]+):production\$#\1=$REG/\2:production#" "$HOME_DIR/.env"
 echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/null
@@ -359,4 +413,4 @@ step "加固检查（只读）"
 $CRM harden-check || true
 
 echo
-echo "主流程通过：install --production → setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume → admin-ip → 上线前压测 → 首位超管"
+echo "主流程通过：install --production（含连接上限）→ setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume → admin-ip → 上线前压测 → 首位超管"
