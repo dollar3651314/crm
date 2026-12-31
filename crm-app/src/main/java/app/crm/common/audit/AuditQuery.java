@@ -208,7 +208,7 @@ public class AuditQuery {
           m.put("after", v.superAdmin() ? rs.getString("after_json") : fundsView(rs.getString("after_json")));
           m.put("extra", v.superAdmin() ? rs.getString("extra_json") : fundsView(rs.getString("extra_json")));
           m.put("ip", rs.getString("ip"));
-          m.put("reason", rs.getString("reason"));
+          m.put("reason", app.crm.common.text.WalletMask.mask(rs.getString("reason"))); // LB-11：审计页原因统一在出口打码（crm-scope-fix#2）
           m.put("highRisk", rs.getBoolean("high_risk"));
           return m;
         }, args.toArray());
@@ -371,7 +371,7 @@ public class AuditQuery {
           m.put("at", app.crm.common.time.ServerTime.toWall(rs.getTimestamp(1).toLocalDateTime().toInstant(java.time.ZoneOffset.UTC))
               .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
           m.put("actorName", rs.getString(2));
-          m.put("reason", rs.getString(3));
+          m.put("reason", app.crm.common.text.WalletMask.mask(rs.getString(3))); // LB-11（crm-scope-fix#2）
           return m;
         }, objectType, objectId, action);
     return l.stream().findFirst();

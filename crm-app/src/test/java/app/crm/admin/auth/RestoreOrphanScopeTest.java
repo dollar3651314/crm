@@ -77,15 +77,20 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
     now = clock;
     TOPUP.reset();
     jdbc.update("DELETE FROM restore_state");
-    // 别的用例留下的孤儿差异不算这个用例的（汇总按范围数，全局的也要从 0 数起）：先标已处理
-    jdbc.update("UPDATE recon_diff SET status='DONE' WHERE diff_type IN ('RESTORE_ORPHAN_PAYOUT','RESTORE_ORPHAN_DEPOSIT','RESTORE_ORPHAN_DEAL')");
+    made.clear();
+    unknownNos.clear();
   }
+
+  /** 本类造的客户、认不出客户的差异单号：收尾只把这些差异标已处理，不动别的用例的行（crm-scope-fix#2，#279 审查 🟡6） */
+  final List<Long> made = new java.util.ArrayList<>();
+  final List<String> unknownNos = new java.util.ArrayList<>();
 
   @AfterEach
   void tearDown() {
     now = Clock.systemUTC();
     jdbc.update("DELETE FROM restore_state");
-    jdbc.update("UPDATE recon_diff SET status='DONE' WHERE diff_type IN ('RESTORE_ORPHAN_PAYOUT','RESTORE_ORPHAN_DEPOSIT','RESTORE_ORPHAN_DEAL')");
+    for (long c : made) jdbc.update("UPDATE recon_diff SET status='DONE' WHERE diff_type LIKE 'RESTORE_ORPHAN_%' AND customer_id = ?", c);
+    for (String no : unknownNos) jdbc.update("UPDATE recon_diff SET status='DONE' WHERE diff_type LIKE 'RESTORE_ORPHAN_%' AND ref_no = ?", no);
   }
 
   long customer() {
@@ -94,6 +99,7 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
         "127.0.0.1", LocalDateTime.of(2026, 12, 1, 3, 0)));
     jdbc.update("UPDATE customer SET status = 'ACTIVE' WHERE id = ?", id);
     wallets.createBoth(id);
+    made.add(id);
     return id;
   }
 
@@ -112,6 +118,10 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
     return jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type LIKE 'RESTORE_ORPHAN_%' AND ref_no = ?", Long.class, refNo);
   }
 
+  long denials(Who w) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", Long.class, w.id());
+  }
+
   boolean restricted(long c) {
     return restrictions.active(c, Restrictions.RESTORE_DIFF);
   }
@@ -126,7 +136,7 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
 
   @Test
   @DisplayName("crm-scope-fix#1（#161 审查 🟡4 / 🟡6）：名下范围的员工导入的文件里有一行客户不在他的范围（或库里没有）→ 403 IMPORT_OUT_OF_SCOPE 列出行号，"
-      + "整份不导入：不记导入、不记差异、不加限制、不记审计、TopUP 状态不更新；只有名下客户和认不出客户的行照常导入；核对页汇总按范围数，全部范围的财务数全局")
+      + "整份不导入：不记导入、不记差异、不加限制、除一条\"越权访问\"外不记审计、TopUP 状态不更新；只有名下客户和认不出客户的行照常导入；核对页汇总按范围数，全部范围的财务数全局")
   void importScoped() throws Exception {
     Who own = who(zj06Role("OWN"), "名下核对员");
     Who other = who(zj06Role("OWN"), "别的销售");
@@ -144,6 +154,11 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
     long imports0 = count("SELECT COUNT(*) FROM restore_orphan_import");
     long diffs0 = count("SELECT COUNT(*) FROM recon_diff");
     long audit0 = count("SELECT COUNT(*) FROM audit_log");
+    long denied0 = denials(own);
+    // 汇总按"导入前 + 本用例新增"比，不把别的用例留下的差异改成已处理
+    int own0 = getOk(BASE, own).get("summary").get("unsettled").asInt();
+    int other0 = getOk(BASE, other).get("summary").get("unsettled").asInt();
+    int fn0 = getOk(BASE, fn).get("summary").get("unsettled").asInt();
     for (String csv : List.of(both, missing)) {
       post(BASE + "/import", own, Map.of("fileName", "scoped.csv", "content", csv)).andExpect(status().isForbidden())
           .andExpect(jsonPath("$.code").value("IMPORT_OUT_OF_SCOPE")).andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("第 3 行")))
@@ -151,7 +166,13 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
     }
     assertThat(count("SELECT COUNT(*) FROM restore_orphan_import")).isEqualTo(imports0);
     assertThat(count("SELECT COUNT(*) FROM recon_diff")).isEqualTo(diffs0);
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audit0);
+    // crm-scope-fix#2（#279 审查 🟡1）：每次被拒记一条"越权访问"（接口、原因、被拒行数，不带客户号），此外审计不变
+    assertThat(denials(own)).isEqualTo(denied0 + 2);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audit0 + 2);
+    Map<String, Object> d = jdbc.queryForMap("SELECT object_type, object_id, extra_json FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问' ORDER BY id DESC LIMIT 1", own.id());
+    assertThat(d.get("object_type")).isEqualTo("restore_orphan_import");
+    assertThat(d.get("object_id")).isNull();
+    assertThat(String.valueOf(d.get("extra_json"))).contains("orphans/import").contains("\"rows\": 1").doesNotContain(String.valueOf(theirs)).doesNotContain(String.valueOf(mine));
     assertThat(restricted(mine)).isFalse();
     assertThat(restricted(theirs)).isFalse();
 
@@ -160,6 +181,7 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
     TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("30.00"), String.valueOf(mine), "WDR-SCOPE-1", "completed", point.plus(Duration.ofMinutes(5)));
     FakeTopUp.Withdrawal unknown = TOPUP.addOrphanWithdrawal("tron", "TUnknownAddr0000000000000000000002", new BigDecimal("5.00"), "", "", "completed",
         point.plus(Duration.ofMinutes(7)));
+    unknownNos.add(unknown.no);
     assertThat(importCsv(own, "mine.csv", TOPUP.exportWithdrawalsCsv()).get("orphansNew").asInt()).isEqualTo(2);
     assertThat(restricted(mine)).isTrue();
     assertThat(jdbc.queryForObject("SELECT customer_id FROM recon_diff WHERE id = ?", Long.class, diffId(unknown.no))).isNull();
@@ -169,18 +191,17 @@ class RestoreOrphanScopeTest extends ApprovalTestSupport {
     assertThat(importCsv(fn, "all.csv", TOPUP.exportWithdrawalsCsv()).get("orphansNew").asInt()).isEqualTo(1);
     assertThat(restricted(theirs)).isTrue();
 
-    // 核对页汇总（没处理完的条数）：名下范围只数自己客户的 + 认不出客户的（2 条），和列表同口径；财务数全局（3 条）。
-    // total / done 含以前用例留下、已标处理的差异（认不出客户的谁都算），不拿来比
+    // 核对页汇总（没处理完的条数）：名下范围只多出自己客户的 + 认不出客户的（2 条），和列表同口径；财务全局多出 3 条。
     String mineRef = jdbc.queryForObject("SELECT ref_no FROM recon_diff WHERE customer_id = ? AND diff_type = 'RESTORE_ORPHAN_PAYOUT'", String.class, mine);
     String theirsRef = jdbc.queryForObject("SELECT ref_no FROM recon_diff WHERE customer_id = ? AND diff_type = 'RESTORE_ORPHAN_PAYOUT'", String.class, theirs);
     JsonNode mineView = getOk(BASE, own);
-    assertThat(mineView.get("summary").get("unsettled").asInt()).isEqualTo(2);
+    assertThat(mineView.get("summary").get("unsettled").asInt()).isEqualTo(own0 + 2);
     assertThat(mineView.get("diffs").toString()).contains(mineRef).contains(unknown.no).doesNotContain(theirsRef);
     JsonNode otherView = getOk(BASE, other);
-    assertThat(otherView.get("summary").get("unsettled").asInt()).as("别的销售：自己客户的 1 条 + 认不出客户的 1 条").isEqualTo(2);
+    assertThat(otherView.get("summary").get("unsettled").asInt()).as("别的销售：自己客户的 1 条 + 认不出客户的 1 条").isEqualTo(other0 + 2);
     assertThat(otherView.get("diffs").toString()).contains(theirsRef).doesNotContain(mineRef);
     JsonNode all = getOk(BASE, fn);
-    assertThat(all.get("summary").get("unsettled").asInt()).isEqualTo(3);
+    assertThat(all.get("summary").get("unsettled").asInt()).isEqualTo(fn0 + 3);
     assertThat(all.get("summary").get("total").asInt()).as("全部范围的总数比名下范围的多出范围外那些").isGreaterThan(mineView.get("summary").get("total").asInt());
 
     // 全部范围不核：库里没有的客户号照原来的口径导入（记差异、不加限制），不会被当成范围外整份拒绝
