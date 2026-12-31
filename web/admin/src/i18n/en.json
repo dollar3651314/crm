@@ -315,7 +315,20 @@
     "MANUAL_CHECK_REQUIRED": "Enter the result of your check in the TopUP back office first.",
     "REFUND_REASON_REQUIRED": "Enter a reason for the return.",
     "WITHDRAWAL_NOT_FOUND": "Withdrawal not found.",
-    "IMPORT_OUT_OF_SCOPE": "Some rows are for customers outside your data scope, so nothing was imported. Ask a colleague who can see all customers to import the file."
+    "IMPORT_OUT_OF_SCOPE": "Some rows are for customers outside your data scope, so nothing was imported. Ask a colleague who can see all customers to import the file.",
+    "BAD_CIDR": "Not a valid IP address or range. Enter one at a time, for example 203.0.113.7 or 203.0.113.0/24.",
+    "TOO_BROAD": "This range is too broad (IPv4 at least /8, IPv6 at least /16). Enter only your office or your own exit address.",
+    "NOTE_INVALID": "The note contains a character that is not allowed: a line break, control character, direction control or invisible character ({{char}}).",
+    "NAME_BAD_CHAR": "The name contains a character that is not allowed: a line break, control character, direction control or invisible character ({{char}}).",
+    "OPERATOR_INVALID": "The operator contains a character that is not allowed: a line break, control character, direction control or invisible character ({{char}}).",
+    "NOTE_BAD_CHAR": "The note contains a character that is not allowed: a line break, control character, direction control or invisible character ({{char}}).",
+    "REASON_BAD_CHAR": "The reason contains a character that is not allowed: a line break, control character, direction control or invisible character ({{char}}).",
+    "SUMMARY_BAD_CHAR": "The summary contains a character that is not allowed: a line break, control character, direction control or invisible character ({{char}}).",
+    "SUMMARY_REQUIRED": "A summary is required",
+    "SUMMARY_TOO_LONG": "The summary can be at most {{max}} characters",
+    "SESSION_EXPIRED": "Please sign in again.",
+    "SESSION_IDLE": "Please sign in again.",
+    "SESSION_REVOKED": "Please sign in again."
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",

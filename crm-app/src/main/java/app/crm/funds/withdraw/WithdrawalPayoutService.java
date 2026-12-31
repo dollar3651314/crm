@@ -512,7 +512,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (topUp.tg1Online()) {
       TopUpPayout.PayoutResponse found = topUp.queryByMerchantRef(peek.txNo());
       if (found.ok() && found.withdrawalNo() != null) {
-        markUnknown(withdrawalId, attempts(peek), "按单号在 TopUP 查到已有付款，客户撤回被拒，转财务待办");
+        markUnknown(peek, attempts(peek), "按单号在 TopUP 查到已有付款，客户撤回被拒，转财务待办");
         throw new BizException(409, STATE_CHANGED, "状态已变化，请刷新");
       }
     }
@@ -688,7 +688,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // 没有付款编号时无法按编号复核拒绝，不能直接退款。
     if ("rejected".equals(s) && before.payoutNo() == null) {
       // 没有付款编号无法再查：按付款状态不明处理（B4-4 的既有行为），仍不自动退款。
-      markUnknown(id, attempts(before), "回调拒绝但没有付款编号，无法复核");
+      markUnknown(before, attempts(before), "回调拒绝但没有付款编号，无法复核");
       markRejectedUnconfirmed(id, "回调拒绝但没有付款编号，无法复核");
       return true;
     }
@@ -804,7 +804,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       return false;
     }
     // B115：TopUP 回不认识的状态，不能继续当作付款中；转付款状态不明等人工处理。
-    markUnknown(id, attempts(row), "TopUP 未知状态：" + s);
+    markUnknown(row, attempts(row), "TopUP 未知状态：" + s);
     return true;
   }
 
@@ -880,11 +880,18 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   int expireUndispatched(LocalDateTime now) {
     int n = 0;
     for (Long id : repo.expiredUndispatchedIds(now.minus(DISPATCH_STALE), now.minus(DISPATCH_MAX_AGE), 200)) {
-      Integer got = tx.execute(s -> jdbc.update("UPDATE fund_tx SET status='PAYOUT_UNKNOWN', payout_state='UNKNOWN', payout_mismatch=0,"
+      // crm-async-dispatch#4（#284 审查 🟡1）：转人工也写状态变更审计（单号、金额建单后不变，事务外读）
+      WithdrawalRepo.Row row = repo.byId(id);
+      if (row == null) continue;
+      Integer got = tx.execute(s -> {
+        int c = jdbc.update("UPDATE fund_tx SET status='PAYOUT_UNKNOWN', payout_state='UNKNOWN', payout_mismatch=0,"
           + " unknown_at_utc=COALESCE(unknown_at_utc, ?), reason=?, updated_at=?"
           + " WHERE id=? AND type='WITHDRAW' AND status='PAYING' AND payout_no IS NULL AND restore_check<>'PENDING_CHECK'"
           + " AND (paying_since_utc IS NULL OR paying_since_utc <= ?) AND (dispatch_at_utc IS NULL OR dispatch_at_utc < ?)",
-          now, EXPIRED_REASON, now, id, now.minus(DISPATCH_MAX_AGE), now.minus(DISPATCH_STALE)));
+            now, EXPIRED_REASON, now, id, now.minus(DISPATCH_MAX_AGE), now.minus(DISPATCH_STALE));
+        if (c > 0) auditStatus(row, PAYING, PAYOUT_UNKNOWN, EXPIRED_REASON);
+        return c;
+      });
       if (got != null && got > 0) {
         log.warn("出金 {} 付款中超过 23 小时还没拿到付款编号，不再自动补发（同一个 Key 会超出 TopUP 24 小时防重期），转付款状态不明等人工核对", id);
         n++;
@@ -945,7 +952,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           row.txNo() + "-" + attempt);
     } catch (RuntimeException e) {
       log.warn("出金 {} 发 TopUP 抛异常，记付款状态不明", row.txNo(), e);
-      markUnknown(id, attempt, "发送异常：" + e.getMessage());
+      markUnknown(row, attempt, "发送异常：" + e.getMessage());
       return true;
     }
     if (r.ok() && r.withdrawalNo() != null) {
@@ -964,14 +971,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         return true;
       }
       if (q.ok() && !samePayment(q, row)) {
-        markMismatch(id, attempt, "409 查回金额/地址/链对不上");
+        markMismatch(row, attempt, "409 查回金额/地址/链对不上");
         return true;
       }
       // 查不到 / 查不了：仍按状态不明，等下一轮查询或人工核对
-      markUnknown(id, attempt, "409 查回失败：" + (q.errorCode() == null ? "HTTP " + q.httpStatus() : q.errorCode()));
+      markUnknown(row, attempt, "409 查回失败：" + (q.errorCode() == null ? "HTTP " + q.httpStatus() : q.errorCode()));
       return true;
     }
-    markUnknown(id, attempt, "TopUP HTTP " + r.httpStatus() + (r.errorCode() == null ? "" : " " + r.errorCode()));
+    markUnknown(row, attempt, "TopUP HTTP " + r.httpStatus() + (r.errorCode() == null ? "" : " " + r.errorCode()));
     return true;
   }
 
@@ -1042,28 +1049,51 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
   }
 
-  private void markUnknown(long id, int attempt, String reason) {
+  private void markUnknown(WithdrawalRepo.Row row, int attempt, String reason) {
+    markPayoutUnknown(row, attempt, "UNKNOWN", 0, reason, "记付款状态不明失败");
+  }
+
+  private void markMismatch(WithdrawalRepo.Row row, int attempt, String reason) {
+    markPayoutUnknown(row, attempt, "MISMATCH", 1, reason, "记查回对不上失败");
+  }
+
+  /**
+   * 转付款状态不明（含查回对不上）。crm-async-dispatch#4（#284 审查 🟡1）：这里不经过 {@code transitionLocked}，以前没写状态变更审计；
+   * 现在按原状态逐个条件更新（付款中 / 待付款 / 已经是状态不明），改到了就知道原状态，真变了状态的写一条"资金单状态变更"（系统经办，同 transitionLocked 的格式）。
+   * 本来就是状态不明的只改付款状态 / 次数，状态没变不写。
+   */
+  private void markPayoutUnknown(WithdrawalRepo.Row row, int attempt, String payoutState, int mismatch, String reason, String failLog) {
     try {
-      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?,"
-          + " unknown_at_utc=COALESCE(unknown_at_utc, ?),"
-          + " status='PAYOUT_UNKNOWN', payout_state='UNKNOWN', payout_mismatch=0, reason=?, updated_at=?"
-          + " WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN','WAIT_PAYMENT')",
-          attempt, ClockConfig.utc(clock), ClockConfig.utc(clock), trim(reason, 500), ClockConfig.utc(clock), id));
+      tx.executeWithoutResult(s -> {
+        LocalDateTime now = ClockConfig.utc(clock);
+        String why = trim(reason, 500);
+        for (String from : List.of(PAYING, WAIT_PAYMENT, PAYOUT_UNKNOWN)) {
+          int n = jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, unknown_at_utc=COALESCE(unknown_at_utc, ?),"
+              + " status='PAYOUT_UNKNOWN', payout_state=?, payout_mismatch=?, reason=?, updated_at=?"
+              + " WHERE id=? AND type='WITHDRAW' AND status=?",
+              attempt, now, now, payoutState, mismatch, why, now, row.id(), from);
+          if (n > 0) {
+            if (!PAYOUT_UNKNOWN.equals(from)) auditStatus(row, from, PAYOUT_UNKNOWN, why);
+            return;
+          }
+        }
+      });
     } catch (RuntimeException e) {
-      log.error("出金 {} 记付款状态不明失败", id, e);
+      log.error("出金 {} " + failLog, row.id(), e);
     }
   }
 
-  private void markMismatch(long id, int attempt, String reason) {
-    try {
-      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?,"
-          + " unknown_at_utc=COALESCE(unknown_at_utc, ?),"
-          + " status='PAYOUT_UNKNOWN', payout_state='MISMATCH', payout_mismatch=1, reason=?, updated_at=?"
-          + " WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN','WAIT_PAYMENT')",
-          attempt, ClockConfig.utc(clock), ClockConfig.utc(clock), trim(reason, 500), ClockConfig.utc(clock), id));
-    } catch (RuntimeException e) {
-      log.error("出金 {} 记查回对不上失败", id, e);
-    }
+  /** crm-async-dispatch#4（#284 审查 🟡1）：不经过 transitionLocked 的出金状态变化，补一条和它同格式的"资金单状态变更"审计（系统经办；和改状态同一事务） */
+  private void auditStatus(WithdrawalRepo.Row row, String from, String to, String reason) {
+    Map<String, Object> before = new LinkedHashMap<>();
+    before.put("status", from);
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("txNo", row.txNo());
+    after.put("type", "WITHDRAW");
+    after.put("status", to);
+    if (row.amount() != null) after.put("amount", row.amount().toPlainString());
+    audit.write(new Audit.Entry(Audit.Actor.system(), AuditQuery.FUNDS, "fund_tx", String.valueOf(row.id()), "资金单状态变更", before, after,
+        null, null, reason, false));
   }
 
   private void markRejectedUnconfirmed(long id, String reason) {
