@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -36,14 +37,23 @@ class KeyedAlerts implements MtAlerts {
   static final long MERGE_MINUTES = 60;
   /** 一封汇总信最多列几条 */
   static final int DIGEST_MAX = 20;
+  /** crm-proto-gap-2 新 15：没确认的提醒多久再提醒一次（从上次发信起算） */
+  static final long REMIND_HOURS = 24;
+  /** {@code mail_route} 里表示"安全提醒邮箱"的记号 */
+  static final String ROUTE_SECURITY = "SEC";
 
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final AlertRecipients recipients;
   private final TemplateMailer mailer;
   private final TransactionTemplate tx;
+  /** #271 审查 🟡1：每天（UTC 自然日）再提醒最多发几封，超了这一天不再发、记一条告警日志 */
+  private final int remindDailyMax;
 
-  KeyedAlerts(JdbcTemplate jdbc, Clock clock, AlertRecipients recipients, TemplateMailer mailer, PlatformTransactionManager txm) {
+  KeyedAlerts(JdbcTemplate jdbc, Clock clock, AlertRecipients recipients, TemplateMailer mailer, PlatformTransactionManager txm,
+      @Value("${crm.mt.alert-remind-daily-max:20}") int remindDailyMax) {
+    if (remindDailyMax < 1) throw new IllegalArgumentException("crm.mt.alert-remind-daily-max 至少 1");
+    this.remindDailyMax = remindDailyMax;
     this.jdbc = jdbc;
     this.clock = clock;
     this.recipients = recipients;
@@ -58,7 +68,7 @@ class KeyedAlerts implements MtAlerts {
     LocalDateTime now = ClockConfig.utc(clock);
     // 撞唯一键时 MySQL 只回滚这一句；不经 @Transactional 代理，异常不会把调用方的事务标成只能回滚。
     // 不在事务里时这一句自己提交，死锁可以重来（crm-keyedalerts-deadlock#1，见 deadlockRetry）
-    Long id = deadlockRetry(() -> insert(a, now));
+    Long id = deadlockRetry(() -> insert(a, now, AlertCategory.NORULE.name()));
     if (id == null) return false;
     log.warn("提醒（{} / {}）：{}", a.category(), a.openKey(), a.titleZh());
     if (a.level() == Level.MEDIUM) {
@@ -78,7 +88,7 @@ class KeyedAlerts implements MtAlerts {
     // #113 审查 🟡2：写行 → 拿名额 → 排发件箱 → 记 mailed_at 同一个事务；发件箱写不进去整个回滚，名额不白用（第一句是插入，没有先读）
     // crm-keyedalerts-deadlock#1：整个事务死锁就重来（只死锁、有上限，见 deadlockRetry）
     Boolean raised = deadlockRetry(() -> tx.execute(s -> {
-      Long id = insert(a, now);
+      Long id = insert(a, now, route(categories, security));
       if (id == null) return null;
       log.warn("监控提醒（{} / {}）：{}", a.category(), a.openKey(), a.titleZh());
       // #113 审查 🟡1：名额只闸邮件，行照写（同一件事待处理时只一条由 open_key_u 挡）
@@ -118,7 +128,7 @@ class KeyedAlerts implements MtAlerts {
     // 第一句是拿名额的插入（唯一键挡重复），没有先读；名额、行、发件箱同一事务（#113 审查 🟡2）
     Boolean raised = deadlockRetry(() -> tx.execute(s -> {
       if (!dayQuota.getAsBoolean()) return false;
-      Long id = insert(a, now);
+      Long id = insert(a, now, route(categories, security));
       if (id == null) return false;
       log.warn("监控提醒（{} / {}）：{}", a.category(), a.openKey(), a.titleZh());
       mail(a, categories, security);
@@ -197,12 +207,12 @@ class KeyedAlerts implements MtAlerts {
    * 插一条待处理的提醒，返回新行 id；同一 openKey 已有待处理的（撞 {@code open_key_u}）返回 null。
    * id 用 KeyHolder 从这一句的回包取（#113 审查 🟡3：事务外另发 {@code SELECT LAST_INSERT_ID()} 可能拿到连接池里另一条连接的号）。
    */
-  private Long insert(Alert a, LocalDateTime now) {
+  private Long insert(Alert a, LocalDateTime now, String mailRoute) {
     org.springframework.jdbc.support.GeneratedKeyHolder keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
     try {
       jdbc.update(c -> {
-        java.sql.PreparedStatement ps = c.prepareStatement("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, open_key)"
-            + " VALUES (?,?,?,?,?,?,'OPEN',?,?)", java.sql.Statement.RETURN_GENERATED_KEYS);
+        java.sql.PreparedStatement ps = c.prepareStatement("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, open_key, mail_route)"
+            + " VALUES (?,?,?,?,?,?,'OPEN',?,?,?)", java.sql.Statement.RETURN_GENERATED_KEYS);
         ps.setString(1, a.level().name());
         ps.setString(2, a.category());
         ps.setString(3, cut(a.titleZh(), 200));
@@ -211,6 +221,7 @@ class KeyedAlerts implements MtAlerts {
         ps.setString(6, cut(a.bodyEn(), 1000));
         ps.setObject(7, now);
         ps.setString(8, a.openKey());
+        ps.setString(9, mailRoute);
         return ps;
       }, keys);
     } catch (DuplicateKeyException e) {
@@ -279,6 +290,112 @@ class KeyedAlerts implements MtAlerts {
     boolean high = level == Level.HIGH;
     return mailer.alertList(TemplateKey.REBATE_ALERT, recipients.emailsOf(AlertCategory.NORULE),
         MailVars.of().put("level", high ? "高级" : "普通", high ? "High" : "Normal").put("what", whatZh, whatEn).put("detail", detailZh, detailEn));
+  }
+
+  /** 当初发信给谁，记进 {@code mail_route}：提醒邮箱类别按名字排序、逗号分隔，security 再加 {@link #ROUTE_SECURITY}；都没有回空（不每天再提醒） */
+  static String route(java.util.Set<AlertCategory> categories, boolean security) {
+    java.util.TreeSet<String> parts = new java.util.TreeSet<>();
+    if (categories != null) for (AlertCategory c : categories) parts.add(c.name());
+    if (security) parts.add(ROUTE_SECURITY);
+    return parts.isEmpty() ? null : String.join(",", parts);
+  }
+
+  @Override
+  public int remindUnacked() {
+    LocalDateTime now = ClockConfig.utc(clock);
+    LocalDateTime due = now.minusHours(REMIND_HOURS);
+    int mails = 0;
+    LocalDateTime dayStart = now.toLocalDate().atStartOfDay();
+    for (String category : jdbc.queryForList("SELECT DISTINCT category FROM mt_alert WHERE status = 'OPEN' AND mail_route IS NOT NULL AND mailed_at IS NOT NULL"
+        + " AND COALESCE(reminded_at, mailed_at) <= ? ORDER BY category", String.class, due)) {
+      if (remindedToday(dayStart) >= remindDailyMax) {
+        log.warn("没确认提醒的再提醒今天（UTC {}）已发满 {} 封，剩下的到期提醒明天再发", now.toLocalDate(), remindDailyMax);
+        break;
+      }
+      Integer sent = deadlockRetry(() -> tx.execute(s -> {
+        int n = remind(category, now, due);
+        if (n < 0) s.setRollbackOnly(); // 没发出去：认领一起退回，"再提醒时刻"不动，下一轮再试
+        return Math.max(n, 0);
+      }));
+      mails += sent == null ? 0 : sent;
+    }
+    return mails;
+  }
+
+  /** 今天（UTC）已经发了几封再提醒：同一封信认领的行"类别 + 再提醒时刻"相同 */
+  private int remindedToday(LocalDateTime dayStart) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT DISTINCT category, reminded_at FROM mt_alert WHERE reminded_at >= ? AND reminded_at < ?) x",
+        Integer.class, dayStart, dayStart.plusDays(1));
+    return n == null ? 0 : n;
+  }
+
+  /** 一类：到期的先条件更新认领，认领到的合成一封；没认领到（别的实例刚发过）不发；返回 -1 表示一封也没发出去（没有收件人），调用方回滚认领 */
+  private int remind(String category, LocalDateTime now, LocalDateTime due) {
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, level, title_zh, title_en, body_zh, body_en, created_at, mail_route FROM mt_alert WHERE category = ? AND status = 'OPEN'"
+        + " AND mail_route IS NOT NULL AND mailed_at IS NOT NULL AND COALESCE(reminded_at, mailed_at) <= ? ORDER BY id", category, due);
+    List<Map<String, Object>> claimed = new ArrayList<>();
+    for (Map<String, Object> r : rows) {
+      long id = ((Number) r.get("id")).longValue();
+      if (jdbc.update("UPDATE mt_alert SET reminded_at = ?, remind_count = remind_count + 1 WHERE id = ? AND status = 'OPEN' AND COALESCE(reminded_at, mailed_at) <= ?", now, id, due) == 1) {
+        claimed.add(r);
+      }
+    }
+    if (claimed.isEmpty()) return 0;
+    java.util.LinkedHashSet<String> to = new java.util.LinkedHashSet<>();
+    boolean high = false;
+    for (Map<String, Object> r : claimed) {
+      high |= "HIGH".equals(r.get("level"));
+      for (String part : String.valueOf(r.get("mail_route")).split(",")) {
+        if (ROUTE_SECURITY.equals(part)) to.addAll(mailer.securityAlertEmails());
+        else AlertCategory.of(part).ifPresent(c -> to.addAll(recipients.emailsOf(c)));
+      }
+    }
+    String whatZh;
+    String whatEn;
+    StringBuilder zh = new StringBuilder();
+    StringBuilder en = new StringBuilder();
+    if (claimed.size() == 1) {
+      Map<String, Object> r = claimed.get(0);
+      long days = daysOpen(r, now);
+      whatZh = "已经 " + days + " 天没确认：" + r.get("title_zh");
+      whatEn = "Unacknowledged for " + days + " day(s): " + r.get("title_en");
+      zh.append(r.get("body_zh")).append("\n这条提醒 ").append(r.get("created_at")).append("（UTC）发出，已经 ").append(days).append(" 天没确认；确认之前每天再提醒一次。");
+      en.append(r.get("body_en")).append("\nRaised at ").append(r.get("created_at")).append(" UTC and unacknowledged for ").append(days)
+          .append(" day(s); you will be reminded daily until it is acknowledged.");
+    } else {
+      long oldest = 0;
+      int listed = 0;
+      for (Map<String, Object> r : claimed) {
+        long days = daysOpen(r, now);
+        oldest = Math.max(oldest, days);
+        if (listed++ >= DIGEST_MAX) continue;
+        zh.append("· ").append(r.get("title_zh")).append("（已经 ").append(days).append(" 天没确认）\n");
+        en.append("· ").append(r.get("title_en")).append(" (unacknowledged for ").append(days).append(" day(s))\n");
+      }
+      if (claimed.size() > DIGEST_MAX) {
+        zh.append("……另有 ").append(claimed.size() - DIGEST_MAX).append(" 条\n");
+        en.append("... and ").append(claimed.size() - DIGEST_MAX).append(" more\n");
+      }
+      zh.append("确认之前每天再提醒一次。");
+      en.append("You will be reminded daily until they are acknowledged.");
+      whatZh = claimed.size() + " 条提醒还没确认（最久的已经 " + oldest + " 天）";
+      whatEn = claimed.size() + " alerts still unacknowledged (oldest: " + oldest + " day(s))";
+    }
+    int n = mailer.alertList(TemplateKey.MONITOR_ALERT, new ArrayList<>(to), MailVars.of().put("level", high ? "高级" : "普通", high ? "High" : "Normal")
+        .put("what", whatZh, whatEn).put("detail", zh.toString().strip(), en.toString().strip()));
+    if (n == 0) {
+      log.error("没确认提醒的再提醒（{}）没有收件人，邮件没发出去；再提醒时刻不更新，下一轮再试", category);
+      return -1;
+    }
+    log.info("没确认的提醒再提醒：{} 类 {} 条合成一封", category, claimed.size());
+    return 1;
+  }
+
+  /** 从提醒发出到现在整整几天（不足一天按 0，到期才再提醒，所以实际至少 1） */
+  private static long daysOpen(Map<String, Object> r, LocalDateTime now) {
+    Object c = r.get("created_at");
+    LocalDateTime created = c instanceof java.sql.Timestamp t ? t.toLocalDateTime() : (LocalDateTime) c;
+    return java.time.Duration.between(created, now).toDays();
   }
 
   private static String cut(String s, int max) {
