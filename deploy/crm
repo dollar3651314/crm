@@ -2320,22 +2320,65 @@ deploy_lock() {
 # crm-app 没在跑（健康检查没过、还没起来）、或回滚到了没有这两个接口的旧版本时，记录留着，下一次报得进去再报；最多留 100 行（满了丢最旧的告警；服务器命令的审计不丢）
 OPS_QUEUE_MAX=100
 utc_now() { date -u +%Y-%m-%dT%H:%M:%S; }
+# 队列文件的读改写都拿 .ops-queue.lock（crm-a-batch#1#7，#300 审查 🔴1）：合并待记、ops_flush 的开头取快照、收尾合并都在锁里，
+# 锁只拿一瞬间（不在报 crm-app 的几秒里拿着）；写文件用各自独有的临时文件（mkstemp）再改名，谁也不会删掉别人的临时文件。
+# 等锁最多 10 秒。crm-a-batch#1#8（#300 复审 🟡1）：ops_queue_add 先把这一行落盘成独立的待记文件（.ops-pend.<纳秒>.<随机>，写完再改名，
+# 出现就是完整的），再拿锁合进队列；等不到锁只是暂时没合，下一次谁拿到锁（下一条 ops_queue_add、ops_flush 开头）就合进来，审计一条不丢。
+# ops_flush 收尾等不到锁 = 这一轮报过的下次会再报一遍（宁可重复不丢）。
+# 锁文件（#300 复审 🟡2）：先在 umask 077 下建好、再改成 600，才拿去重定向——重定向在外层 shell 执行，子 shell 里的 umask 管不到它，
+# 以前建出来是 644，别的用户能打开拿锁、一直占着（压住审计合并、让告警永远报不出去）。600 之后只有 root 打得开。
+OPS_QUEUE_LOCK_WAIT=10
+ops_lockfile() { # $1 锁文件：不存在就在 umask 077 下建，已有的（旧版本建的 644）改成 600；不是普通文件就不用
+  [ -e "$1" ] || ( umask 077; : >> "$1" ) || return 1
+  [ -f "$1" ] && [ ! -L "$1" ] || { say "提醒：$1 不是普通文件，不用它当锁"; return 1; }
+  chmod 600 -- "$1"
+}
+ops_queue_locked() {
+  ops_lockfile "$CRM_HOME/.ops-queue.lock" || return 1
+  ( umask 077; flock -w "$OPS_QUEUE_LOCK_WAIT" 7 || { say "提醒：等不到告警队列的锁（$CRM_HOME/.ops-queue.lock）"; exit 1; }; "$@" ) 7>>"$CRM_HOME/.ops-queue.lock"
+}
 ops_queue_add() { # $1 接口路径，$2 请求体（JSON）
   local q="$CRM_HOME/.ops-queue"
-  ( umask 077; python3 -c '
-import json, os, sys
-q, path, body, cap = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), int(sys.argv[4])
+  # 先落盘成待记文件（不要锁）：这一步成功了，这一行就不会丢
+  python3 -c '
+import json, os, sys, tempfile, time
+q, path, body = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+d = os.path.dirname(q) or "."
+fd, tmp = tempfile.mkstemp(prefix=".ops-pend-tmp.", dir=d)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"path": path, "body": body}, ensure_ascii=False) + "\n")
+    f.flush(); os.fsync(f.fileno())
+os.rename(tmp, os.path.join(d, ".ops-pend.%020d.%s" % (time.time_ns(), os.path.basename(tmp)[-8:])))' "$q" "$1" "$2" \
+    || { say "提醒：没记进 $q（python3 出错）"; return 0; }
+  ops_queue_locked ops_queue_merge "$q" || say "提醒：这条先存成 $CRM_HOME/.ops-pend.* 待记文件，下次拿到锁再合进 $q（不会丢）"
+}
+# 把待记文件按先后合进队列（在队列锁里调）：同类告警同一 UTC 小时只留一条；超过上限只丢最旧的告警，审计不丢。
+# 先写好新队列（临时文件改名），再删合进去的待记文件；中途被杀最多重复一条，不丢
+ops_queue_merge() { # $1 队列文件
+  python3 -c '
+import glob, json, os, sys, tempfile
+q, cap = sys.argv[1], int(sys.argv[2])
+d = os.path.dirname(q) or "."
+pend = sorted(glob.glob(os.path.join(glob.escape(d), ".ops-pend.*")))
+if not pend: sys.exit(0)
 lines = []
 if os.path.exists(q):
     with open(q, encoding="utf-8") as f: lines = [l for l in f.read().splitlines() if l.strip()]
-# 同一类告警同一 UTC 小时只留一条（crm update 每分钟跑一次，告警一直在就一直报；crm-app 那边也按小时去重）
-if path == "/internal/ops/deploy-alerts":
-    k, h = body["alerts"][0]["kind"], body["alerts"][0]["atUtc"][:13]
-    for l in lines:
+def same_hour(x, k, h):
+    try:
+        o = json.loads(x)
+        return o.get("path") == "/internal/ops/deploy-alerts" and o["body"]["alerts"][0]["kind"] == k and o["body"]["alerts"][0]["atUtc"][:13] == h
+    except Exception: return False
+for p in pend:
+    with open(p, encoding="utf-8") as f: new = [l for l in f.read().splitlines() if l.strip()]
+    for l in new:
         try: o = json.loads(l)
         except Exception: continue
-        if o.get("path") == path and o["body"]["alerts"][0]["kind"] == k and o["body"]["alerts"][0]["atUtc"][:13] == h: sys.exit(0)
-lines.append(json.dumps({"path": path, "body": body}, ensure_ascii=False))
+        # 同一类告警同一 UTC 小时只留一条（crm update 每分钟跑一次，告警一直在就一直报；crm-app 那边也按小时去重）
+        if o.get("path") == "/internal/ops/deploy-alerts":
+            k, h = o["body"]["alerts"][0]["kind"], o["body"]["alerts"][0]["atUtc"][:13]
+            if any(same_hour(x, k, h) for x in lines): continue
+        lines.append(l)
 # 超过上限只丢最旧的告警，服务器命令的审计一行都不丢（#163 审查 🟡7：审计是"谁在服务器上做了什么"的唯一记录）
 def is_audit(l):
     try: return json.loads(l).get("path") == "/internal/ops/server-audit"
@@ -2344,10 +2387,11 @@ while len(lines) > cap:
     i = next((k for k, l in enumerate(lines) if not is_audit(l)), None)
     if i is None: break
     del lines[i]
-tmp = q + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+fd, tmp = tempfile.mkstemp(prefix=".ops-queue.", suffix=".tmp", dir=d)
+with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
 os.chmod(tmp, 0o600)
-os.replace(tmp, q)' "$q" "$1" "$2" "$OPS_QUEUE_MAX" ) || say "提醒：没记进 $q（python3 出错）"
+os.replace(tmp, q)
+for p in pend: os.remove(p)' "$1" "$OPS_QUEUE_MAX"
 }
 # 告警：照旧打印 + 写系统日志；生产配置下另记进队列、之后发邮件给 Amos（测试服上别的项目轮流用机器是常态，不发）
 # 等健康失败时告警的正文（crm-prod-first-start#1 ②）：写实际等了几秒，分清"等满上限"和"没等满就失败"（compose --wait 看到容器
@@ -2387,22 +2431,27 @@ curl_cfg_quote() { local v=${1//\\/\\\\}; printf '"%s"' "${v//\"/\\\"}"; }
 # 读队列，挑出超过 $2 秒还没报进去的告警，写成一封信（RFC 5322，UTF-8）到 $3；没有就不写、退出码 1。$1 队列，$4 发件人，$5 收件人（逗号分隔），$6 主机名
 direct_mail_build() {
   python3 -c '
-import json, sys, datetime
+import glob, json, os, sys, datetime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 q, after, out, frm, to, host = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
 now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 alerts, audits = [], 0
-with open(q, encoding="utf-8") as f:
-    for l in f:
-        try: o = json.loads(l)
+def rows():
+    # 队列 + 等锁时还没合进去的待记文件（crm-a-batch#1#8）
+    for p in [q] + sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(q) or "."), ".ops-pend.*"))):
+        try:
+            with open(p, encoding="utf-8") as f: yield from f.read().splitlines()
+        except OSError: continue
+for l in rows():
+    try: o = json.loads(l)
+    except Exception: continue
+    if o.get("path") == "/internal/ops/server-audit": audits += 1; continue
+    if o.get("path") != "/internal/ops/deploy-alerts": continue
+    for a in o["body"].get("alerts") or []:
+        try: at = datetime.datetime.strptime(a["atUtc"], "%Y-%m-%dT%H:%M:%S")
         except Exception: continue
-        if o.get("path") == "/internal/ops/server-audit": audits += 1; continue
-        if o.get("path") != "/internal/ops/deploy-alerts": continue
-        for a in o["body"].get("alerts") or []:
-            try: at = datetime.datetime.strptime(a["atUtc"], "%Y-%m-%dT%H:%M:%S")
-            except Exception: continue
-            alerts.append((at, a.get("kind", "?"), " ".join(str(a.get("detail", "")).split())))
+        alerts.append((at, a.get("kind", "?"), " ".join(str(a.get("detail", "")).split())))
 if not alerts or (now - min(a[0] for a in alerts)).total_seconds() < after: sys.exit(1)
 alerts.sort()
 m = EmailMessage()
@@ -2419,8 +2468,9 @@ with open(out, "wb") as f: f.write(bytes(m))
 }
 direct_mail_check() {
   [ "$(deploy_mode)" = production ] || return 0
-  local q="$CRM_HOME/.ops-queue" mark="$CRM_HOME/.direct-mail" now last=0 st="" wait_s host port user pass from to url msg r
-  [ -s "$q" ] || return 0
+  local q="$CRM_HOME/.ops-queue" mark="$CRM_HOME/.direct-mail" now last=0 st="" wait_s host port user pass from to url msg r rc
+  # 等锁时还没合进队列的待记文件也算（crm-a-batch#1#8：锁被一直占着时，告警只在待记文件里，照样要直发）
+  [ -s "$q" ] || compgen -G "$CRM_HOME/.ops-pend.*" >/dev/null || { rm -f -- "$mark"; return 0; }
   now="$(date -u +%s)"
   if [ -f "$mark" ]; then read -r last st < "$mark" || true; fi
   [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -2453,8 +2503,9 @@ direct_mail_check() {
     pass=""; rm -f -- "$msg"; printf '%s ok\n' "$now" > "$mark"
     alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app：已绕过 crm-app 直接发邮件给 SECURITY_ALERT_EMAILS（1 小时内不再直发）"
   else
-    pass=""; rm -f -- "$msg"; printf '%s fail\n' "$now" > "$mark"
-    alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app，直接发邮件也失败了（$url，10 分钟后再试）"
+    rc=$?; pass=""; rm -f -- "$msg"; printf '%s fail\n' "$now" > "$mark"
+    # curl 退出码只是一个数字、不含密码（#289 审查 🟢1）：6 解析不了主机名、7 连不上、28 超时、35 TLS 握手失败、67 登录被拒（密码不对）、55/56 收发中断
+    alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app，直接发邮件也失败了（$url，curl 退出码 $rc，10 分钟后再试）"
   fi
   return 0
 }
@@ -2468,23 +2519,91 @@ server_audit_queue() {
   ops_queue_add /internal/ops/server-audit "$(python3 -c 'import json, sys; print(json.dumps({"command": sys.argv[1], "operator": sys.argv[2], "detail": sys.argv[3], "atUtc": sys.argv[4], "identity": json.loads(sys.argv[5])}, ensure_ascii=False))' "$1" "$2" "$3" "$(utc_now)" "$(identity_json)")"
 }
 # 按顺序报队列里的每一行；有一行没报进去（crm-app 没在跑、回的不是 200）就停，剩下的留着下次
+# crm-a-batch#1#5（#289 审查 🟡1）：回 400 的那一行（crm-app 版本旧、不认这个审计命令 / 告警类别 / 字段，BAD_COMMAND、BAD_AT、BAD_KIND……）
+# 重报也不会过，不能堵住后面的：挪进 .ops-queue.rejected（留原文，最多 OPS_REJECTED_MAX 行，超了先丢最旧的告警、审计不丢），接着往下报，
+# 并记一条 config 告警（所有版本的 crm-app 都认 config，同一小时只一条）。队列报空了顺手删 .direct-mail（#289 审查 🟢2）
+# crm-a-batch#1#7（#300 审查 🔴1，方法 B）：
+#   - 同时只有一个在报（.ops-flush.lock，拿不到就跳过——正在报的那个会报完）：两个一起报会把同一行报两遍；
+#   - 开头在队列锁里拷一份快照、照快照报（报的几秒里不拿队列锁，ops_queue_add 照常能加）；收尾再在队列锁里，从当时的队列里去掉
+#     "报进去的 + 挪走的"那几行（按内容逐行减），中间新加的、被 ops_queue_add 按上限挤掉的都照当时的队列算，不会丢。
+OPS_REJECTED_MAX=200
 ops_flush() {
-  local q="$CRM_HOME/.ops-queue" line path body out code sent=0 left
-  [ -s "$q" ] || return 0
+  [ -s "$CRM_HOME/.ops-queue" ] || compgen -G "$CRM_HOME/.ops-pend.*" >/dev/null || return 0
+  ops_lockfile "$CRM_HOME/.ops-flush.lock" || return 0
+  ( umask 077; flock -n 6 || { say "另一个 crm 正在把告警报进 crm-app，这次跳过"; exit 0; }; ops_flush_one ) 6>>"$CRM_HOME/.ops-flush.lock"
+}
+ops_flush_one() {
+  local q="$CRM_HOME/.ops-queue" snap fin line path body out code="" stop=0 rej=0 rejmsg="" left
+  snap="$(umask 077; mktemp "$CRM_HOME/.ops-flush.XXXXXX")" || return 0
+  fin="$(umask 077; mktemp "$CRM_HOME/.ops-flush.XXXXXX")" || { rm -f -- "$snap"; return 0; }
+  # 开头先把等锁时没合进去的待记文件合进来，再拷快照（#300 复审 🟡1）
+  if ! ops_queue_locked ops_flush_snapshot "$q" "$snap"; then rm -f -- "$snap" "$fin"; return 0; fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     path="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["path"])' "$line" 2>/dev/null)" || path=""
     body="$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1])["body"], ensure_ascii=False))' "$line" 2>/dev/null)" || body=""
-    case "$path" in /internal/ops/deploy-alerts | /internal/ops/server-audit) ;; *) sent=$((sent + 1)); continue ;; esac
-    out="$(ops_call "$path" "$body" 2>/dev/null | ops_result | sed -n 1p)" || out=""
-    code=$out
-    [ "$code" = 200 ] || break
-    sent=$((sent + 1))
-  done < "$q"
-  left="$(tail -n +$((sent + 1)) "$q")"
-  if [ -z "$left" ]; then rm -f -- "$q"; else ( umask 077; printf '%s\n' "$left" > "$q.tmp" ) && mv -f -- "$q.tmp" "$q"; fi
-  if [ -n "$left" ]; then say "提醒：还有 $(printf '%s\n' "$left" | wc -l) 条告警 / 审计没报进 crm-app（回 ${code:-无响应}），留在 $q，下次再报"; fi
+    case "$path" in /internal/ops/deploy-alerts | /internal/ops/server-audit) ;; *) printf '%s\n' "$line" >> "$fin"; continue ;; esac
+    out="$(ops_call "$path" "$body" </dev/null 2>/dev/null | ops_result)" || out=""  # </dev/null：别让里面的命令吃掉正在读的快照
+    code="$(printf '%s\n' "$out" | sed -n 1p)"
+    case "$code" in
+      200) printf '%s\n' "$line" >> "$fin" ;;
+      # 挪进 rejected 成功了才算处理完（#300 复审 🟢1）：等不到锁就留在队列里，下次再挪，不会"已处理"却哪儿都没有
+      400) rejmsg="$(printf '%s\n' "$out" | sed -n 2p | tr -d '\r' | cut -c1-80)"
+           if ops_queue_locked ops_rejected_add "$q.rejected" "$line"; then printf '%s\n' "$line" >> "$fin"; rej=$((rej + 1))
+           else say "提醒：这条 crm-app 不收的没挪进 $q.rejected（等不到锁），留在队列里下次再挪"; fi ;;
+      *) stop=1; break ;;
+    esac
+  done < "$snap"
+  left="$(ops_queue_locked python3 -c '
+import collections, os, sys, tempfile
+q, d = sys.argv[1], sys.argv[2]
+with open(d, encoding="utf-8") as f: done = collections.Counter(l for l in f.read().splitlines() if l.strip())
+cur = []
+if os.path.exists(q):
+    with open(q, encoding="utf-8") as f: cur = [l for l in f.read().splitlines() if l.strip()]
+out = []
+for l in cur:
+    if done[l] > 0: done[l] -= 1
+    else: out.append(l)
+if out:
+    fd, tmp = tempfile.mkstemp(prefix=".ops-queue.", suffix=".tmp", dir=os.path.dirname(q) or ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(out) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, q)
+elif os.path.exists(q):
+    os.remove(q)
+print(len(out))' "$q" "$fin")" || left=""
+  rm -f -- "$snap" "$fin"
+  [ "$left" = 0 ] && rm -f -- "$CRM_HOME/.direct-mail"
+  if [ "$rej" -gt 0 ]; then
+    alert_mail config "有 $rej 条告警 / 审计 crm-app 不收（回 400${rejmsg:+：$rejmsg}，多半是工具比 crm-app 新），已挪到 $q.rejected 留底、后面的照常报；换上配套的 crm-app 镜像后人工补看（运维手册第 6 节）"
+  fi
+  if [ "$stop" = 1 ] && [ -n "$left" ] && [ "$left" != 0 ]; then say "提醒：还有 $left 条告警 / 审计没报进 crm-app（回 ${code:-无响应}），留在 $q，下次再报"; fi
 }
+ops_flush_snapshot() { ops_queue_merge "$1" && { [ ! -f "$1" ] || cat -- "$1" > "$2"; }; }
+# 往 .ops-queue.rejected 追加一行（在队列锁里调）；超过 OPS_REJECTED_MAX 行先丢最旧的告警，服务器命令的审计一行不丢（和队列同一条规则，#300 审查 🟢2）
+ops_rejected_add() {
+  python3 -c '
+import json, os, sys, tempfile
+p, line, cap = sys.argv[1], sys.argv[2], int(sys.argv[3])
+lines = []
+if os.path.exists(p):
+    with open(p, encoding="utf-8") as f: lines = [l for l in f.read().splitlines() if l.strip()]
+lines.append(line)
+def is_audit(l):
+    try: return json.loads(l).get("path") == "/internal/ops/server-audit"
+    except Exception: return False
+while len(lines) > cap:
+    i = next((k for k, l in enumerate(lines) if not is_audit(l)), None)
+    if i is None: break
+    del lines[i]
+fd, tmp = tempfile.mkstemp(prefix=".ops-rejected.", suffix=".tmp", dir=os.path.dirname(p) or ".")
+with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, p)' "$1" "$2" "$OPS_REJECTED_MAX"
+}
+# .ops-queue.rejected 里有几行（harden-check 提醒用）
+ops_rejected_count() { local p="$CRM_HOME/.ops-queue.rejected"; if [ -s "$p" ]; then grep -c . -- "$p"; else echo 0; fi; }
 
 # ---- 恢复状态（R4，B7-1 ②）：update 换完后读 crm-app 的 /actuator/health，恢复数据待确认时提醒 ----
 restore_pending_notice() {
@@ -3116,6 +3235,9 @@ harden_report() {
   if ! connlimit_live; then say "  （不是装在 /opt/crm 的机器：不查连接上限）"
   elif connlimit_proxy; then say "  （前面有代理，CRM_REAL_IP_FROM 有值：按设计不装连接上限）"
   elif v="$(connlimit_status 2>&1)"; then say "  ✓ ${v}"; else say "  提醒：${v}"; n=$((n + 1)); fi
+  # crm-a-batch#1#7（#300 审查 🟢1）：crm-app 不收、挪到一边的告警 / 审计
+  v="$(ops_rejected_count)"
+  if [ "$v" != 0 ]; then say "  提醒：rejected 有 $v 条：告警 / 审计 crm-app 不收（回 400），留在 $CRM_HOME/.ops-queue.rejected，人工补看见运维手册第 6 节"; n=$((n + 1)); fi
   # 编排文件跟没跟上正在跑的镜像（crm-a-batch#3#7）：读 crm update 每分钟记下的比对结果（不调 docker），现场比对用 sudo crm update-compose --check
   if compose_state_load; then
     case "$cs_state" in
