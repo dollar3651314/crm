@@ -25,3 +25,19 @@ test('标签字色和后台 web/admin/src/theme.ts 一致（亮、暗）', () =>
   expect(buildAntdTheme('light').components?.Tag).toEqual(light);
   expect(buildAntdTheme('dark').components?.Tag).toEqual(dark);
 });
+
+// crm-fixes-c#1：亮色主按钮悬停色配白字要 ≥ 4.5:1（antd 自动算的 #348c7f 只有 4.04），和后台同一个值；暗色不指定（深色字，悬停变亮更清楚）
+const ratioOnWhite = (hex: string) => {
+  const f = (v: number) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const [r, g, b] = [1, 3, 5].map((i) => f(parseInt(hex.slice(i, i + 2), 16) / 255));
+  return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05);
+};
+
+test('亮色主按钮悬停色：白字 ≥ 4.5:1，和后台 theme.ts 同一个值；暗色不指定', () => {
+  const hover = buildAntdTheme('light').token?.colorPrimaryHover as string;
+  expect(hover).toMatch(/^#[0-9a-f]{6}$/);
+  expect(ratioOnWhite(hover)).toBeGreaterThanOrEqual(4.5);
+  expect(ratioOnWhite('#348c7f')).toBeLessThan(4.5);
+  expect(adminThemeSrc).toContain(`colorPrimaryHover: '${hover}'`);
+  expect(buildAntdTheme('dark').token?.colorPrimaryHover).toBeUndefined();
+});
