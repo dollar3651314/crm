@@ -528,6 +528,34 @@ class WithdrawalRedispatchDbTest {
   }
 
   @Test
+  @DisplayName("#290 审查 🟡1：TopUP 回不认识的状态——状态不明的单先转回付款中再转状态不明（两条审计）；待付款的单也转状态不明（不留在待付款等重发），原状态照实记")
+  void unknownStatusFromUnknownAndWaitPayment() {
+    wallets.createBoth(customerId); // 处理结果会锁钱包行
+    long unknown = paying(5);
+    long waiting = paying(5);
+    jdbc.update("UPDATE fund_tx SET status='PAYOUT_UNKNOWN', payout_state='UNKNOWN' WHERE id=?", unknown);
+    jdbc.update("UPDATE fund_tx SET status='WAIT_PAYMENT' WHERE id=?", waiting);
+
+    assertThat(service.applyPayout(unknown, "strange_state", null, null)).isTrue();
+    Map<String, Object> u = jdbc.queryForMap("SELECT status, payout_state FROM fund_tx WHERE id=?", unknown);
+    assertThat(u.get("status")).as("状态不明的单收到未知状态：最后仍是状态不明").isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(u.get("payout_state")).isEqualTo("UNKNOWN");
+    List<Map<String, Object>> ua = statusAudits(unknown);
+    assertThat(ua).as("先转回付款中、再转状态不明，各一条").hasSize(2);
+    assertThat((String) ua.get(1).get("before_json")).contains("\"status\": \"PAYING\"");
+    assertThat((String) ua.get(1).get("reason")).startsWith("TopUP 未知状态：strange_state");
+
+    assertThat(service.applyPayout(waiting, "strange_state", null, null)).isTrue();
+    Map<String, Object> w = jdbc.queryForMap("SELECT status, payout_state FROM fund_tx WHERE id=?", waiting);
+    assertThat(w.get("status")).as("待付款的单收到未知状态：转状态不明，不留在待付款").isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(w.get("payout_state")).isEqualTo("UNKNOWN");
+    List<Map<String, Object>> wa = statusAudits(waiting);
+    assertThat(wa).hasSize(1);
+    assertThat((String) wa.get(0).get("before_json")).as("原状态照实记待付款").contains("\"status\": \"WAIT_PAYMENT\"");
+    assertThat((String) wa.get(0).get("reason")).startsWith("TopUP 未知状态：strange_state");
+  }
+
+  @Test
   @DisplayName("#284 审查 🟡1：回调拒绝但没有付款编号——付款中 / 待付款的转状态不明各写一条审计（原状态照实记）；本来就是状态不明的只改付款状态，状态没变不写")
   void unknownOnlyAuditsRealChange() {
     long paying = paying(5);
@@ -542,5 +570,26 @@ class WithdrawalRedispatchDbTest {
     assertThat(statusAudits(paying)).singleElement().extracting(m -> (String) m.get("reason")).isEqualTo("回调拒绝但没有付款编号，无法复核");
     assertThat(statusAudits(waiting)).singleElement().extracting(m -> (String) m.get("before_json")).asString().contains("\"status\": \"WAIT_PAYMENT\"");
     assertThat(statusAudits(unknown)).as("状态没变不写").isEmpty();
+  }
+
+  @Test
+  @DisplayName("#286 审查 🟡1：发出去之后单子已被别的路径转成状态不明，再走 409 查回对不上 → 照样记上次数、原因、付款状态 MISMATCH、对不上标记；状态没变不写审计"
+      + "（变异：原状态里去掉\"已是状态不明\" → 这几列不更新，本用例失败）")
+  void mismatchOnUnknownStillRecorded() {
+    TOPUP.tg1 = true;
+    long id = paying(5);
+    String txNo = (String) row(id).get("tx_no");
+    TOPUP.addWithdrawal("tron", TRON_ADDRESS, new BigDecimal("99.00"), txNo); // 金额对不上
+    jdbc.update("UPDATE fund_tx SET payout_attempt=1 WHERE id=?", id);
+    // 请求发出去、结果回来之前：别的路径（例如超龄转人工）把单子转成了状态不明
+    TOPUP.onNextRequest = () -> jdbc.update("UPDATE fund_tx SET status='PAYOUT_UNKNOWN', payout_state='UNKNOWN', payout_mismatch=0 WHERE id=?", id);
+    assertThat(service.sendPayout(id)).isTrue();
+    Map<String, Object> r = jdbc.queryForMap("SELECT status, payout_state, payout_mismatch, payout_attempt, reason FROM fund_tx WHERE id=?", id);
+    assertThat(r.get("status")).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(r.get("payout_state")).isEqualTo("MISMATCH");
+    assertThat(jdbc.queryForObject("SELECT payout_mismatch + 0 FROM fund_tx WHERE id=?", Integer.class, id)).isEqualTo(1);
+    assertThat(((Number) r.get("payout_attempt")).intValue()).isEqualTo(2);
+    assertThat(r.get("reason")).isEqualTo("409 查回金额/地址/链对不上");
+    assertThat(statusAudits(id)).as("状态没变不写").isEmpty();
   }
 }
