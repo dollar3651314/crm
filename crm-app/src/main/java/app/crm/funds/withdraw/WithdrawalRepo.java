@@ -75,6 +75,25 @@ public class WithdrawalRepo {
         + " ORDER BY id LIMIT ?", Long.class, limit);
   }
 
+  /**
+   * 补发（crm-async-dispatch#1）：付款中、没有付款编号、发送抢占为空或超过 2 分钟、最后改动也早于 {@code before} 的出金单。
+   * 标了"恢复核对"的（等 B7-4 确认后按顺序发）、挂起中的不捡，同 {@link #waitPaymentIds}。
+   */
+  public List<Long> undispatchedIds(java.time.LocalDateTime before, java.time.LocalDateTime notBefore, int limit) {
+    // crm-async-dispatch#2（🔴1）：updated_at 在 notBefore 之后（转成付款中不到 23 小时）才补发；更早的由 expiredUndispatchedIds 转人工
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='PAYING' AND f.payout_no IS NULL"
+        + " AND f.restore_check<>'PENDING_CHECK' AND (f.dispatch_at_utc IS NULL OR f.dispatch_at_utc < ?) AND f.updated_at < ? AND f.updated_at > ?"
+        + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL)"
+        + " ORDER BY f.id LIMIT ?", Long.class, before, before, notBefore, limit);
+  }
+
+  /** crm-async-dispatch#2（🔴1）：付款中、没有付款编号、转成付款中已超过 23 小时（updated_at 不晚于 notAfter）、没人在发的出金（不补发，转人工） */
+  public List<Long> expiredUndispatchedIds(java.time.LocalDateTime staleBefore, java.time.LocalDateTime notAfter, int limit) {
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='PAYING' AND f.payout_no IS NULL"
+        + " AND f.restore_check<>'PENDING_CHECK' AND (f.dispatch_at_utc IS NULL OR f.dispatch_at_utc < ?) AND f.updated_at <= ?"
+        + " ORDER BY f.id LIMIT ?", Long.class, staleBefore, notAfter, limit);
+  }
+
   /** 待付款：TopUP 明确没受理，后台任务恢复后重发；挂起中的不发（B4-6）。 */
   public List<Long> waitPaymentIds(int limit) {
     // B7-3：恢复核对标了再发的单（restore_check 还是 PENDING_CHECK）不在自动重发里，等 B7-4 确认后按顺序发
