@@ -86,7 +86,7 @@ public class MtBaselineService {
       latest = new LinkedHashMap<>();
       latest.put("id", r.get("id"));
       latest.put("status", r.get("status"));
-      latest.put("reason", r.get("reason"));
+      latest.put("reason", r.get("reason") instanceof String s ? app.crm.common.text.WalletMask.mask(s) : r.get("reason"));
       latest.put("failedError", r.get("failed_error"));
       latest.put("initiator", r.get("initiator"));
       latest.put("initiatedAt", r.get("initiated_at"));

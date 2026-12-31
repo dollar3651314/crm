@@ -255,7 +255,7 @@ public class CustomerProfileService {
           m.put("parentIbNo", rs.getString("parent_ib_no"));
           m.put("kycVerifiedAt", time(rs.getTimestamp("kyc_verified_at")));
           m.put("lastLoginAt", time(rs.getTimestamp("last_login_at")));
-          m.put("lastFollowUp", rs.getString("last_fu"));
+          m.put("lastFollowUp", app.crm.common.text.WalletMask.mask(rs.getString("last_fu")));
           m.put("lastFollowUpAt", time(rs.getTimestamp("last_fu_at")));
           m.put("mtAccounts", rs.getLong("mt_accounts"));
           java.math.BigDecimal bal = rs.getBigDecimal("wallet_balance");
@@ -450,7 +450,7 @@ public class CustomerProfileService {
           m.put("id", rs.getLong(1));
           m.put("staffId", rs.getObject(2));
           m.put("staffName", rs.getString(3));
-          m.put("content", rs.getString(4));
+          m.put("content", app.crm.common.text.WalletMask.mask(rs.getString(4)));
           m.put("createdAt", String.valueOf(rs.getTimestamp(5).toLocalDateTime()));
           return m;
         }, customerId);
