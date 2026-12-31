@@ -6,5 +6,5 @@
 | 1 | 【C 不改】恢复后导入：库里没有的客户也整份拒绝（#279 审查 🟡5，主会话定接受） | 恢复点之后新注册的客户恢复后正好查不到，名下 / 本团队范围的财务导入一定被拒；要由全部范围的财务导入。已写进项目地图"恢复"一节和第 91 条 |
 | 2 | 【C 未修】历史停用地址的审计 after_json 里还是完整地址（#279 审查 🟡6） | #279 之前停用的记录没改（审计只增不改）；非超管看审计页时 after 只给白名单短字段（`AuditQuery.fundsView`），超管看全文 |
 | 3 | 【C 未修】审计页超管看到的改前改后、附带信息（before / after / extra 的 JSON）不打码 | 这次只把审计页的"原因"一栏、审批历史统一在出口打码；超管本来就能在出金详情看完整地址，JSON 里逐字段打码要先定哪些字段算地址 |
-| 4 | 【B 未修】还没接打码的员工手写原因 | 改杠杆（`MtLeverageService`）、IB 申请 / 换上级（`IbApplyService`、`IbMoveService`）、提佣复核（`CommissionQuery`）、恢复核对页（`RestoreCheckService`）的原因原样输出；接法一样（`common.text.WalletMask.mask`），下次碰到这些模块时接上 |
+| 4 | 【B 未修】改杠杆、IB、提佣等员工原因里的钱包地址没打码。还没接打码的员工手写原因 | 改杠杆（`MtLeverageService`）、IB 申请 / 换上级（`IbApplyService`、`IbMoveService`）、提佣复核（`CommissionQuery`）、恢复核对页（`RestoreCheckService`）的原因原样输出；接法一样（`common.text.WalletMask.mask`），下次碰到这些模块时接上 |
 | 5 | 【C 未修】打码会多打（拿不准就打） | 骨架跳过空白后，地址前面紧挨着的英文单词可能被并进同一段一起打码（例如 "Today T…"）；40 位以上的十六进制（交易哈希）也整段打码 |
