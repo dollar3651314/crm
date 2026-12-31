@@ -24,6 +24,9 @@ public interface MtSync {
   /** 最近一次成功（result = OK）的同步什么时候跑完（UTC；定时、立即同步都算）；一次都没成功过返回空。运行监控"同步太久没成功"用，只读 */
   java.util.Optional<java.time.LocalDateTime> lastOkAt();
 
+  /** 从 since（UTC，含）起有没有失败（result = FAILED）的同步记录；运行监控"同步太久没成功"的兜底用（这个进程启动后是不是已经失败过一轮），只读 */
+  boolean failedSince(java.time.LocalDateTime since);
+
   /** 本方操作的变更先记一条 {@code mt_change}（source=CRM），同步时用来对账，避免把自己的操作当成外部改动告警 */
   void noteLocalChange(String kind, long login, String field, String before, String after, String ref);
 

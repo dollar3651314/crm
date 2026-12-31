@@ -12,7 +12,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 // 已经接进 expectNoLayoutProblems（support/layout.ts）：每个排版检查都顺带查一遍；亮色、暗色都跑的在 tests/home-alerts-layout.spec.ts、tests/contrast-check.spec.ts。
 export const CONTRAST_SELECTORS = ['.ant-tag', '.ant-btn-primary:not(:disabled)'].join(', ');
 /**
- * 悬停态也量（crm-fixes-c#1：亮色主按钮悬停色 #328b7e 配白字只有 4.09:1，静止态 4.85 量不出来）：主按钮（含危险主按钮）。
+ * 悬停态也量（crm-fixes-c#1：亮色主按钮悬停色 #348c7f 配白字只有 4.04:1（本机 e2e 实测），静止态 4.85 量不出来）：主按钮（含危险主按钮）。
  * 不动鼠标：用 Chrome DevTools 协议给这些元素强制加上 :hover（CSS.forcePseudoState），同时临时关掉过渡动画（transition:none），量完撤掉。
  * 只在 Chromium 上做（e2e 只跑 Chromium）；别的浏览器拿不到 CDP，就只量静止态。
  * 查不到的：:active（按下）、:focus-visible 态；悬停时才出现的提示框、下拉。
