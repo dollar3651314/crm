@@ -66,7 +66,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 abstract class WithdrawalPayoutContractSupport {
   static final String MAIN = Wallets.MAIN;
   /** 格式对的 TRC20 地址（T + 33 位 base58，和假 TopUP 的格式检查一致；不是真的链上地址） */
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static final FakeTopUp TOPUP = new FakeTopUp("contract-c-key", "contract-c-secret");
 
   static {

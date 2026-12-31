@@ -41,7 +41,7 @@ import tools.jackson.databind.JsonNode;
  */
 @org.springframework.test.context.TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-perm-field-gaps")
 class PermFieldGapsTest extends ApprovalTestSupport {
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static volatile Clock now = Clock.systemUTC();
   static final FakeTopUp TOPUP = new FakeTopUp("pg-key", "pg-secret", new Clock() {
     @Override

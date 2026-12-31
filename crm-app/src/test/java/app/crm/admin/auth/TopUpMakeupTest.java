@@ -481,7 +481,7 @@ class TopUpMakeupTest extends ApprovalTestSupport {
 
   // ---------------------------------------------------------------- 冲正闭环
 
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
 
   long perfCount(long c, LocalDate day) {
     return count("SELECT COUNT(*) FROM perf_event WHERE customer_id = ? AND server_day = ?", c, day);

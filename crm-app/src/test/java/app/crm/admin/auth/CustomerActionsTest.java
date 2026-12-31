@@ -35,7 +35,7 @@ import tools.jackson.databind.JsonNode;
  */
 class CustomerActionsTest extends ApprovalTestSupport {
   static final List<String> PRESETS = List.of("sa", "cs", "op", "fn", "rk", "sl", "slm");
-  static final String TRON = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static final String TRON2 = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8";
   static final String ETH = "0x52908400098527886E0F7030069857D2E4169EE7";
 
@@ -203,7 +203,7 @@ class CustomerActionsTest extends ApprovalTestSupport {
     JsonNode l = getOk("/api/admin/customers/" + c + "/withdraw-addresses", fn);
     assertThat(l.get("items")).as("同一个地址两张单算一行；别的客户的不在").hasSize(2);
     assertThat(l.get("items").get(0).get("chain").asString()).as("首次使用新的在前").isEqualTo("ERC20");
-    assertThat(l.get("items").get(1).get("address").asString()).as("有 KH-06 也只看前 6 后 4（LB-11、#144 审查 🟡1）").isEqualTo("Tvd9ER…eSZv");
+    assertThat(l.get("items").get(1).get("address").asString()).as("有 KH-06 也只看前 6 后 4（LB-11、#144 审查 🟡1）").isEqualTo("TPL3gG…Wcxu");
     assertThat(l.get("items").get(0).get("address").asString()).isEqualTo("0x5290…9EE7");
     assertThat(l.toString()).doesNotContain(TRON).doesNotContain(ETH).doesNotContain(ETH.toLowerCase()).doesNotContain(TRON2);
     long ethRef = ref(c, fn, "ERC20");
