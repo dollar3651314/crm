@@ -133,6 +133,7 @@
     "核对证件密钥": { "zh": "核对证件密钥（crm verify-keys）", "en": "Verify document keys (crm verify-keys)" },
     "写入证件密钥": { "zh": "写入证件密钥（crm set-doc-keys）", "en": "Write document keys (crm set-doc-keys)" },
     "填写外部配置": { "zh": "填写外部配置（crm setup，只记变量名）", "en": "Fill external settings (crm setup, names only)" },
+    "更新编排文件": { "zh": "更新编排文件（crm update-compose）", "en": "Update compose file (crm update-compose)" },
     "后台 IP 白名单·添加": { "zh": "后台 IP 白名单·添加（crm admin-ip add）", "en": "Admin IP allowlist: add (crm admin-ip add)" },
     "后台 IP 白名单·删除": { "zh": "后台 IP 白名单·删除（crm admin-ip remove）", "en": "Admin IP allowlist: remove (crm admin-ip remove)" },
     "发起以本轮为新基线": { "zh": "发起以本轮为新基线（MT5 同步）", "en": "Request new MT5 sync baseline" },

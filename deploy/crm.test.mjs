@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 
 const CRM = join(dirname(fileURLToPath(import.meta.url)), 'crm');
 const tmp = (p) => mkdtempSync(join(tmpdir(), p));
@@ -54,6 +55,10 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       `case "$*" in 'volume ls'*) [ -f "${bin}/volumes" ] && cat "${bin}/volumes"; exit 0 ;; esac\n` +
       // B8-2 追加：正在跑的 crm-app 镜像上的工具校验值标签（opts.toolLabel = "<sha256> <提交号>"；没有 = 镜像不带这个标签）
       `case "$*" in 'container inspect'*deploy-tool.sha256*) [ -f "${bin}/toollabel" ] && cat "${bin}/toollabel"; exit 0 ;; esac\n` +
+      // crm-a-batch#3#7：编排文件标签（opts.compose = { test | prod: { label: "<sha256> <提交号>", body: gzip+base64 全文 } }；没有 = 镜像不带）
+      `f=; case "$*" in 'container inspect'*deploy-compose-prod.gzb64*) f=cbody-prod ;; 'container inspect'*deploy-compose.gzb64*) f=cbody-test ;; ` +
+      `'container inspect'*deploy-compose-prod.sha256*) f=clabel-prod ;; 'container inspect'*deploy-compose.sha256*) f=clabel-test ;; esac\n` +
+      `if [ -n "$f" ]; then [ -f "${bin}/$f" ] && cat "${bin}/$f"; exit 0; fi\n` +
       // 第 7 批 B7-6：`compose … logs … crm-app` 回 opts.logs（crm-app 启动日志里的证件密钥自检）
       `case "$*" in compose*' logs '*) [ -f "${bin}/logs" ] && cat "${bin}/logs"; exit 0 ;; esac\n` +
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
@@ -82,6 +87,10 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   if (opts.mysqlFail) writeFileSync(join(bin, 'mysqlfail'), '');
   if (opts.binlogFail) writeFileSync(join(bin, 'binlogfail'), '');
   if (opts.toolLabel !== undefined) writeFileSync(join(bin, 'toollabel'), `${opts.toolLabel}\n`);
+  for (const [k, v] of Object.entries(opts.compose ?? {})) {
+    if (v.label !== undefined) writeFileSync(join(bin, `clabel-${k}`), `${v.label}\n`);
+    if (v.body !== undefined) writeFileSync(join(bin, `cbody-${k}`), `${v.body}\n`);
+  }
   writeFileSync(join(bin, 'binlogs'), opts.binlogs ?? 'binlog.000002\t2665\tNo\nbinlog.000003\t900\tNo\nbinlog.000004\t158\tNo\n');
   writeFileSync(join(bin, 'uuid'), `${opts.uuid ?? 'uuid-aaaa'}\n`);
   writeFileSync(join(bin, 'binlogdata'), opts.binlogData ?? 'FAKE-BINLOG-BYTES sys_param audit_log\n');
@@ -3584,6 +3593,269 @@ test('B8-2 追加 crm update 比对工具版本：正在跑的 crm-app 镜像标
   // CI 打镜像带上这个标签，值是同一个提交的 deploy/crm 校验值
   const ci = readFileSync(join(dirname(CRM), '..', '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ci, /--label app\.crm\.deploy-tool\.sha256="\$\(sha256sum deploy\/crm \| cut -d' ' -f1\)"/);
+});
+
+// ---- crm-a-batch#3#7：编排文件跟上镜像（遗留 crm-sim-restore-topup#1 第 1 条）----
+const sha256 = (t) => createHash('sha256').update(t).digest('hex');
+const COMPOSE_REV = 'abcdef1234567890abcdef1234567890abcdef12';
+/** 镜像标签里的一份编排：label = "<sha256> <提交号>"，body = gzip + base64 的全文 */
+const composeTag = (text, rev = COMPOSE_REV) => ({ label: `${sha256(text)} ${rev}`, body: gzipSync(Buffer.from(text)).toString('base64') });
+const OLD_COMPOSE = 'name: crm\nservices: {}\n# 装机时那一版\n';
+const NEW_COMPOSE = 'name: crm\nservices: {}\n# 新版本加了卷\n';
+/** 测试环境的家目录：compose.yml = text，.compose.sha256 = rec（null = 没有记录：这个功能之前装的） */
+function composeHome(text, rec = sha256(text), mk = () => homeWithEnv({})) {
+  const home = mk();
+  writeFileSync(join(home, 'compose.yml'), text, { mode: 0o644 });
+  if (rec !== null) writeFileSync(join(home, '.compose.sha256'), `${rec}\n`);
+  return home;
+}
+const composeAlerts = (out) => out.split('\n').filter((l) => l.startsWith('告警：！！！编排文件旧'));
+
+test('crm-a-batch#3#7 crm update 比对编排文件：一致 → 不告警（没有记录就补上）；旧了 → 告警一次、带 update-compose 命令、不自动替换；同一对再跑只提醒"已告警过"；镜像又换一版 → 再告警；镜像没标签 / crm-app 没在跑 → 不比', () => {
+  const app = 'crm-crm-app-1\ncrm-mysql-1\n';
+  // 一致：不告警，没有记录的补上记录
+  const same = composeHome(NEW_COMPOSE, null);
+  let r = update(same, fakeDocker(app, resolved(), { compose: { test: composeTag(NEW_COMPOSE), prod: composeTag(OLD_COMPOSE) } }));
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(composeAlerts(r.stdout), []);
+  assert.doesNotMatch(r.stdout, /编排文件旧/);
+  assert.equal(readFileSync(join(same, '.compose.sha256'), 'utf8').trim(), sha256(NEW_COMPOSE), '一致时补记是哪一版');
+  // 旧了（本机还是装的那一版）：测试环境比的是测试编排那一份
+  const home = composeHome(OLD_COMPOSE);
+  const d = fakeDocker(app, resolved(), { compose: { test: composeTag(NEW_COMPOSE), prod: composeTag(OLD_COMPOSE) } });
+  r = update(home, d);
+  assert.equal(r.status, 0, r.stderr);
+  const a = composeAlerts(r.stdout);
+  assert.equal(a.length, 1, r.stdout);
+  assert.match(a[0], new RegExp(`编排文件旧：\\S+/compose\\.yml 和正在跑的镜像（版本 abcdef123456）配套的测试编排（deploy/compose\\.yml）不一样（本机 ${sha256(OLD_COMPOSE).slice(0, 12)}…，应为 ${sha256(NEW_COMPOSE).slice(0, 12)}…）`));
+  assert.match(a[0], /更新：sudo crm update-compose --operator <姓名>（先打印计划，加 --confirm 才换；先备份、核对能被 compose 解析再替换；不会自动替换）/);
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), OLD_COMPOSE, '不自动替换');
+  // 同一对再跑两次：不再告警，只提醒
+  for (let i = 0; i < 2; i++) {
+    r = update(home, d);
+    assert.equal(r.status, 0);
+    assert.deepEqual(composeAlerts(r.stdout), [], '同一对只告警一次');
+    assert.match(r.stdout, /提醒（已告警过，不再重复发）：！！！编排文件旧/);
+  }
+  // 镜像又换了一版编排：另一对，再告警一次
+  const NEWER = NEW_COMPOSE + '# 又改了\n';
+  r = update(home, fakeDocker(app, resolved(), { compose: { test: composeTag(NEWER) } }));
+  assert.equal(composeAlerts(r.stdout).length, 1, '换了一版要再告警');
+  // 不比：镜像没标签、标签不是校验值、crm-app 没在跑
+  for (const [opts, why] of [[{}, '镜像没标签'], [{ compose: { test: { label: '<no value> <no value>' } } }, '老镜像'], [{ noApp: true, compose: { test: composeTag(NEW_COMPOSE) } }, 'crm-app 没在跑']]) {
+    const h = composeHome(OLD_COMPOSE);
+    const r2 = update(h, fakeDocker(app, resolved(), opts));
+    assert.equal(r2.status, 0, why);
+    assert.doesNotMatch(r2.stdout, /编排文件旧/, why);
+    assert.ok(!existsSync(join(h, '.compose-alerted')), why);
+  }
+  // 测试服更新到一致后：告警记号清掉（以后再旧了还会告警）
+  writeFileSync(join(home, 'compose.yml'), NEWER);
+  r = update(home, fakeDocker(app, resolved(), { compose: { test: composeTag(NEWER) } }));
+  assert.doesNotMatch(r.stdout, /编排文件旧/);
+  assert.ok(!existsSync(join(home, '.compose-alerted')));
+  // CI 打 crm-app 镜像带上这四个标签，值来自同一个提交的两份编排
+  const ci = readFileSync(join(dirname(CRM), '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  for (const [tag, file] of [['app.crm.deploy-compose', 'deploy/compose.yml'], ['app.crm.deploy-compose-prod', 'deploy/compose.prod.yml']]) {
+    assert.ok(ci.includes(`--label ${tag}.sha256="$(sha256sum ${file} | cut -d' ' -f1)"`), tag);
+    assert.ok(ci.includes(`--label ${tag}.gzb64="$(gzip -9nc ${file} | base64 -w0)"`), tag);
+  }
+  assert.match(ci, /if \[ "\$\{pair%%:\*\}" = crm-app \]; then extra=\("\$\{compose_labels\[@\]\}"\); fi/);
+});
+
+test('crm-a-batch#3#7 本机改过的编排不悄悄覆盖：和装的时候那一版不一样 → 告警写明"手工改过"、给 --diff；没有记录（这个功能之前装的）→ 写明"不知道装的是哪一版"', () => {
+  const app = 'crm-crm-app-1\ncrm-mysql-1\n';
+  const edited = OLD_COMPOSE + '# 运维手工加的一行\n';
+  const home = composeHome(edited, sha256(OLD_COMPOSE));
+  let r = update(home, fakeDocker(app, resolved(), { compose: { test: composeTag(NEW_COMPOSE) } }));
+  let a = composeAlerts(r.stdout);
+  assert.equal(a.length, 1, r.stdout);
+  assert.match(a[0], new RegExp(`本机这份还被手工改过（和装的时候那一版 ${sha256(OLD_COMPOSE).slice(0, 12)}… 也不一样），不会被覆盖。先看差别：sudo crm update-compose --diff；本机改的不要了再加 --overwrite-local`));
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), edited);
+  const h2 = composeHome(OLD_COMPOSE, null);
+  r = update(h2, fakeDocker(app, resolved(), { compose: { test: composeTag(NEW_COMPOSE) } }));
+  a = composeAlerts(r.stdout);
+  assert.equal(a.length, 1);
+  assert.match(a[0], /不知道本机装的是哪一版（装机时还没有记录），可能手工改过。先看差别：sudo crm update-compose --diff；确认后加 --overwrite-local/);
+  assert.ok(!existsSync(join(h2, '.compose.sha256')), '不一致时不替它补记录（补了就把"可能改过"当成"没改过"了）');
+});
+
+test('crm-a-batch#3#7 生产机：比的是生产编排那一份；告警记进 .ops-queue（类别 compose，不借用 config），报给 crm-app 只报一次', () => {
+  const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { compose: { test: composeTag(OLD_COMPOSE), prod: composeTag(NEW_COMPOSE) } });
+  let r = update(home, d);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /配套的生产编排（deploy\/compose\.prod\.yml）不一样/);
+  const sent = () => d.execIn().filter((b) => b.alerts).flatMap((b) => b.alerts).filter((x) => x.kind === 'compose');
+  assert.equal(sent().length, 1, '报进 crm-app 一条 compose 类告警');
+  assert.match(sent()[0].detail, /^！！！编排文件旧：/);
+  r = update(home, d);
+  assert.equal(r.status, 0);
+  assert.equal(sent().length, 1, '同一对不再报');
+  // 测试编排那一份和本机一样也不算一致（生产机不看它）
+  assert.ok(!existsSync(join(home, '.ops-queue')) || !readFileSync(join(home, '.ops-queue'), 'utf8').includes('"compose"'));
+});
+
+/** 跑 sudo crm update-compose（生产机、Amos 经 SSH 公钥登录，执行人核对照真的走） */
+const uc = (args, { d, home }) => b8(['update-compose', ...args], { d, home });
+const composeBaks = (home) => readdirSync(home).filter((f) => f.startsWith('compose.yml.bak-'));
+test('crm-a-batch#3#7 crm update-compose：不带 --confirm 只打印计划、不动文件；--confirm 先核校验值、按 compose 解析核对，再备份旧文件、替换、记下版本、报审计；之后 --check 一致、update 不再告警', () => {
+  const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  chmodSync(join(home, 'compose.yml'), 0o640);
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { compose: { prod: composeTag(NEW_COMPOSE) } });
+  let r = uc(['--check'], { d, home });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /编排文件旧：/);
+  r = uc(['--diff'], { d, home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^-# 装机时那一版$/m);
+  assert.match(r.stdout, /^\+# 新版本加了卷$/m);
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.compose.new')), [], '--diff 不留临时文件');
+  const plan = uc(['--operator', 'Amos'], { d, home });
+  assert.equal(plan.status, 2, plan.stdout + plan.stderr);
+  assert.match(plan.stdout, new RegExp(`编排文件更新计划：\\S+/compose\\.yml ${sha256(OLD_COMPOSE).slice(0, 12)}… → ${sha256(NEW_COMPOSE).slice(0, 12)}…（镜像版本 abcdef123456 里的生产编排（deploy/compose\\.prod\\.yml），解析、核对通过）`));
+  assert.match(plan.stdout, /确认就加 --confirm/);
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), OLD_COMPOSE, '只打印计划');
+  assert.deepEqual(composeBaks(home), []);
+  assert.match(d.configCalls(), /-f \S+\/\.compose\.new\.\w+ /, '解析核对用的是新文件');
+  r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), NEW_COMPOSE);
+  assert.equal(statSync(join(home, 'compose.yml')).mode & 0o777, 0o640, '权限照旧');
+  const baks = composeBaks(home);
+  assert.equal(baks.length, 1);
+  assert.match(baks[0], /^compose\.yml\.bak-\d{8}T\d{6}Z$/);
+  assert.equal(readFileSync(join(home, baks[0]), 'utf8'), OLD_COMPOSE, '旧文件备份');
+  assert.equal(readFileSync(join(home, '.compose.sha256'), 'utf8').trim(), sha256(NEW_COMPOSE));
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.compose.new')), []);
+  const audit = d.execIn().filter((b) => b.command === 'update-compose' && b.detail);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].operator, 'Amos');
+  assert.match(audit[0].detail, new RegExp(`编排文件 ${sha256(OLD_COMPOSE).slice(0, 12)} → ${sha256(NEW_COMPOSE).slice(0, 12)}（镜像版本 abcdef123456，旧文件备份 compose\\.yml\\.bak-`));
+  r = uc(['--check'], { d, home });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /✓ 编排文件 \S+ 和正在跑的镜像（版本 abcdef123456）配套的生产编排（deploy\/compose\.prod\.yml）一致/);
+  // harden-check 读的比对结果也马上是"一致"（不等下一轮 crm update；#301 prod-mainflow 里看到换完还显示"旧"）
+  const hd = fakeDocker();
+  const hr = b8(['harden-check'], { d: hd, home, extra: 'passwd_entries() { :; };' });
+  assert.match(hr.stdout, /✓ 编排文件 \S+\/compose\.yml 和正在跑的镜像（版本 abcdef123456）配套（crm update /);
+  assert.doesNotMatch(hr.stdout, /编排文件旧|那次比对之后改过/);
+  assert.equal(hd.calls(), '');
+  r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /不用换/);
+  assert.equal(composeBaks(home).length, 1, '一致时不再备份');
+  r = update(home, d);
+  assert.doesNotMatch(r.stdout, /编排文件旧/);
+});
+
+test('crm-a-batch#3#7 crm update-compose 拒绝：新文件 compose 解析失败 / 核对不过 / 校验值对不上 → 不替换、原文件和记录都不动、不留临时文件；本机改过的、不知道哪一版的没有 --overwrite-local 不覆盖；镜像没带编排；不带执行人', () => {
+  const app = 'crm-crm-app-1 crm\n';
+  // files 是调用处 readdirSync(home) 的结果（家目录里没有备份、没有临时文件）
+  const untouched = (files, home, text, rec, why) => {
+    assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), text, `${why}：原文件没动`);
+    assert.equal(existsSync(join(home, '.compose.sha256')) ? readFileSync(join(home, '.compose.sha256'), 'utf8').trim() : null, rec, `${why}：记录没动`);
+    assert.deepEqual(files.filter((f) => f.startsWith('compose.yml.bak-')), [], `${why}：没有备份（没换）`);
+    assert.deepEqual(files.filter((f) => f.startsWith('.compose.new')), [], `${why}：不留临时文件`);
+  };
+  // 解析失败（compose config 回错）
+  let home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  let d = fakeDocker(app, null, { compose: { prod: composeTag(NEW_COMPOSE) } });
+  let r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /拒绝：新编排文件 docker compose 解析失败（[^）]*）：没有替换，原文件没动/);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '解析失败');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], '拒绝记审计');
+  // 解析出来核对不过（生产编排里有 mt5-sim）
+  home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  d = fakeDocker(app, resolvedProd({ 'mt5-sim': { mem_limit: MB, memswap_limit: MB } }), { compose: { prod: composeTag(NEW_COMPOSE) } });
+  r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /拒绝：新编排文件核对没通过（生产编排里不能有 mt5-sim/);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '核对不过');
+  // 标签里的全文和校验值对不上（被改过的镜像、截断的标签）
+  home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  d = fakeDocker(app, resolvedProd(), { compose: { prod: { label: composeTag(NEW_COMPOSE).label, body: composeTag(NEW_COMPOSE + 'x').body } } });
+  r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /取不出镜像里的编排文件，或取出来的校验值不对/);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '校验值不对');
+  d = fakeDocker(app, resolvedProd(), { compose: { prod: { label: composeTag(NEW_COMPOSE).label, body: '不是 base64！' } } });
+  assert.equal(uc(['--operator', 'Amos', '--confirm'], { d, home }).status, 1);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '全文坏了');
+  // 本机改过的：没有 --overwrite-local 拒绝；加了才换，审计写明覆盖了本机改动
+  const edited = OLD_COMPOSE + '# 手工改的\n';
+  home = composeHome(edited, sha256(OLD_COMPOSE), () => prodHome());
+  d = fakeDocker(app, resolvedProd(), { compose: { prod: composeTag(NEW_COMPOSE) } });
+  r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /拒绝：编排文件旧：.*本机这份还被手工改过.*不会被覆盖/);
+  untouched(readdirSync(home), home, edited, sha256(OLD_COMPOSE), '本机改过');
+  r = uc(['--operator', 'Amos', '--overwrite-local'], { d, home });
+  assert.equal(r.status, 2, '加了 --overwrite-local 也要先看计划');
+  assert.match(r.stdout, /注意：会覆盖本机的手工改动（--overwrite-local）/);
+  r = uc(['--operator', 'Amos', '--overwrite-local', '--confirm'], { d, home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), NEW_COMPOSE);
+  assert.equal(readFileSync(join(home, composeBaks(home)[0]), 'utf8'), edited, '手工改的那份留在备份里');
+  assert.match(d.execIn().filter((b) => b.command === 'update-compose' && b.detail).at(-1).detail, /，覆盖了本机改动）$/);
+  // 不知道是哪一版（没有记录）：同样要 --overwrite-local
+  home = composeHome(OLD_COMPOSE, null, () => prodHome());
+  r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /不知道本机装的是哪一版/);
+  untouched(readdirSync(home), home, OLD_COMPOSE, null, '没有记录');
+  // 镜像没带编排文件：没有可换的
+  home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  r = uc(['--operator', 'Amos', '--confirm'], { d: fakeDocker(app, resolvedProd()), home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /镜像没带编排文件/);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '没标签');
+  assert.equal(uc(['--check'], { d: fakeDocker(app, resolvedProd()), home }).status, 2);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '没标签时 --check');
+  // 不带执行人、参数不认
+  r = uc(['--confirm'], { d, home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /--operator 必填/);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '不带执行人');
+  assert.equal(uc(['--check', '--confirm'], { d, home }).status, 2);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '--check 带了 --confirm');
+  assert.equal(uc(['--bogus'], { d, home }).status, 2);
+  untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '参数不对');
+});
+
+test('crm-a-batch#3#7 install 记下编排文件是哪一版；harden-check 显示编排文件旧 / 一致', () => {
+  const home = tmp('crm-home-');
+  const sd = tmp('crm-sd-');
+  const d = fakeDocker();
+  const r = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(home, '.compose.sha256'), 'utf8').trim(), sha256(readFileSync(join(dirname(CRM), 'compose.prod.yml'))));
+  // harden-check 不调 docker：读 crm update 每分钟记下的比对结果（.compose-state）
+  const h = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  const NOUSERS = 'passwd_entries() { :; };';
+  const hc = () => {
+    const dd = fakeDocker();
+    const o = b8(['harden-check'], { d: dd, home: h, extra: NOUSERS });
+    assert.equal(dd.calls(), '', 'harden-check 不调 docker');
+    return o;
+  };
+  let o = hc();
+  assert.match(o.stdout, /（crm update 还没比对过编排文件：现场看 sudo crm update-compose --check）/);
+  assert.equal(update(h, fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { compose: { prod: composeTag(NEW_COMPOSE) } })).status, 0);
+  o = hc();
+  assert.match(o.stdout, /提醒：编排文件旧：\S+\/compose\.yml 和正在跑的镜像（版本 abcdef123456）配套的生产编排（deploy\/compose\.prod\.yml）不一样.*（crm update \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d UTC 比对）/);
+  assert.doesNotMatch(o.stdout, /加固检查：全部通过/);
+  // 比对之后本机文件又改了：注明要等下一轮
+  writeFileSync(join(h, 'compose.yml'), OLD_COMPOSE + '# x\n');
+  assert.match(hc().stdout, /注意：本机编排文件在那次比对之后改过/);
+  writeFileSync(join(h, 'compose.yml'), OLD_COMPOSE);
+  assert.equal(update(h, fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { compose: { prod: composeTag(OLD_COMPOSE) } })).status, 0);
+  o = hc();
+  assert.match(o.stdout, /✓ 编排文件 \S+\/compose\.yml 和正在跑的镜像（版本 abcdef123456）配套（crm update /);
+  assert.equal(update(h, fakeDocker('crm-crm-app-1 crm\n', resolvedProd())).status, 0);
+  o = hc();
+  assert.match(o.stdout, /（crm-app 没在跑，或镜像没带编排文件校验值：不查编排文件）/);
 });
 
 // ---- 第 8 批 B8-5（#175 审查 🔴1 第 3、4 条）：生产机上的日志扫描、SSH 公钥核对 ----
