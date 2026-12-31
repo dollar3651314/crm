@@ -3,7 +3,10 @@ package app.crm.funds.withdraw;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import app.crm.arch.TestRows;
+import app.crm.common.audit.Audit;
 import app.crm.customer.api.Customers;
+import app.crm.funds.api.FundTxService;
+import app.crm.funds.api.FundTxStatus;
 import app.crm.payment.api.TopUpPayout;
 import app.crm.payment.fake.FakeTopUp;
 import java.math.BigDecimal;
@@ -12,6 +15,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -61,6 +65,8 @@ class WithdrawalRedispatchDbTest {
   @Autowired TopUpPayout topUp;
   @Autowired Customers customers;
   @Autowired JdbcTemplate jdbc;
+  @Autowired WithdrawalRepo repo;
+  @Autowired FundTxService funds;
 
   long customerId;
   final List<Long> rows = new ArrayList<>();
@@ -84,12 +90,12 @@ class WithdrawalRedispatchDbTest {
     return LocalDateTime.now(ZoneOffset.UTC);
   }
 
-  /** "审批通过、还没发出去"的出金单：付款中、没有付款编号；最后改动在 {@code minutesAgo} 分钟前 */
+  /** "审批通过、还没发出去"的出金单：付款中、没有付款编号；{@code minutesAgo} 分钟前进的付款中（paying_since_utc，V75；最后改动也是那时） */
   long paying(int minutesAgo) {
     String no = "WDR" + System.nanoTime();
     LocalDateTime at = utcNow().minusMinutes(minutesAgo);
-    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, to_chain, to_address, created_at, updated_at)"
-        + " VALUES (?, 'WITHDRAW', 'PAYING', ?, 100.00, 'MAIN', 'TRC20', ?, ?, ?)", no, customerId, TRON_ADDRESS, at, at);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, to_chain, to_address, created_at, updated_at, paying_since_utc)"
+        + " VALUES (?, 'WITHDRAW', 'PAYING', ?, 100.00, 'MAIN', 'TRC20', ?, ?, ?, ?)", no, customerId, TRON_ADDRESS, at, at, at);
     long id = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no=?", Long.class, no);
     rows.add(id);
     return id;
@@ -330,5 +336,121 @@ class WithdrawalRedispatchDbTest {
     assertThat(row(id).get("payout_no")).isNotNull();
     assertThat(posts()).isEqualTo(1);
     assertThat(TOPUP.created.get()).isEqualTo(1);
+  }
+
+  // ---- crm-async-dispatch#3：出金"多旧不补发"（23 小时）每一层单独一个用例守着 ----
+  // 四层：① 补发扫描选单（WithdrawalRepo.undispatchedIds）② 抢占的条件更新（sendPayout）③ 发 HTTP 前加锁再核对（sendClaimed）④ 超龄转人工（expireUndispatched）。
+  // 每个用例只让一层出手：上一层绕过（直接调下一层）、下一层看不到（钩子判断有没有走到），这样拿掉任何一层都有用例红。
+
+  @Test
+  @DisplayName("① 扫描选单：进付款中 25 小时的不选（哪怕刚有别的 UPDATE 改过 updated_at；22 小时、5 分钟的选）——直接调选单，不经过后面的抢占和核对")
+  void layer1ScanSkipsOver23h() {
+    long old = paying(25 * 60);
+    jdbc.update("UPDATE fund_tx SET updated_at=? WHERE id=?", utcNow().minusMinutes(10), old); // 10 分钟前被别的 UPDATE 改过：按 updated_at 算就落在可补的窗口里
+    long day = paying(22 * 60);
+    long fresh = paying(5);
+    LocalDateTime now = utcNow();
+    List<Long> ids = repo.undispatchedIds(now.minus(WithdrawalPayoutService.DISPATCH_STALE), now.minus(WithdrawalPayoutService.DISPATCH_MAX_AGE), 10_000);
+    assertThat(ids).contains(day, fresh).doesNotContain(old);
+  }
+
+  @Test
+  @DisplayName("② 抢占（#276 复审 🟡2）：绕过扫描直接调 sendPayout 发 25 小时的单（updated_at 刚被改过）→ 返回 false，抢占就没抢到（走不到发前核对），TopUP 一个请求都没有，单子不动")
+  void layer2ClaimRefusesOver23h() {
+    long id = paying(25 * 60);
+    jdbc.update("UPDATE fund_tx SET updated_at=? WHERE id=?", utcNow(), id);
+    AtomicBoolean reachedRecheck = new AtomicBoolean();
+    service.beforeRecheckForTest(() -> reachedRecheck.set(true));
+    try {
+      assertThat(service.sendPayout(id)).isFalse();
+    } finally {
+      service.beforeRecheckForTest(null);
+    }
+    assertThat(reachedRecheck).as("抢占这一层就拦下，没走到发前核对").isFalse();
+    assertThat(TOPUP.requests).isEmpty();
+    Map<String, Object> r = row(id);
+    assertThat(r.get("status")).isEqualTo("PAYING");
+    assertThat(r.get("dispatch_at_utc")).isNull();
+    assertThat(r.get("payout_attempt")).isNull();
+  }
+
+  @Test
+  @DisplayName("③ 发前核对：抢占时还不到 23 小时，抢占之后、发 HTTP 之前变成超过 23 小时（钩子把进付款中时刻改到 25 小时前）→ 核对不过、不发，抢占清掉")
+  void layer3RecheckRefusesOver23h() {
+    long id = paying(5);
+    service.beforeRecheckForTest(() -> jdbc.update("UPDATE fund_tx SET paying_since_utc=? WHERE id=?", utcNow().minusHours(25), id));
+    try {
+      assertThat(service.sendPayout(id)).isFalse();
+    } finally {
+      service.beforeRecheckForTest(null);
+    }
+    assertThat(TOPUP.requests).isEmpty();
+    assertThat(row(id).get("dispatch_at_utc")).isNull();
+    assertThat(row(id).get("status")).isEqualTo("PAYING");
+  }
+
+  @Test
+  @DisplayName("④ 转人工（#276 复审 🟡3）：挂起中的超龄单不转状态不明（和补发扫描同一口径），TopUP 没请求；解除挂起后下一轮才转")
+  void layer4SuspendedNotExpired() {
+    long id = paying(25 * 60);
+    jdbc.update("INSERT INTO payout_suspend (fund_tx_id, reason, added_at_utc) VALUES (?, 'RISK', UTC_TIMESTAMP(3))", id);
+    try {
+      assertThat(service.expireUndispatched(utcNow().truncatedTo(java.time.temporal.ChronoUnit.MILLIS))).as("直接调转人工这一层").isZero();
+      assertThat(service.redispatchRound()).isZero();
+      assertThat(row(id).get("status")).isEqualTo("PAYING");
+      assertThat(TOPUP.requests).isEmpty();
+    } finally {
+      jdbc.update("DELETE FROM payout_suspend WHERE fund_tx_id=?", id);
+    }
+    assertThat(service.expireUndispatched(utcNow().truncatedTo(java.time.temporal.ChronoUnit.MILLIS))).isEqualTo(1);
+    assertThat(row(id).get("status")).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(TOPUP.requests).isEmpty();
+  }
+
+  @Test
+  @DisplayName("#276 复审 🟡4：超龄单上别的 UPDATE 刚改过 updated_at（恢复转换、调账这类）——年龄只认进付款中的时刻，照样不补发、转人工，TopUP 没请求")
+  void updatedAtTouchedDoesNotResetAge() {
+    long id = paying(25 * 60);
+    jdbc.update("UPDATE fund_tx SET updated_at=? WHERE id=?", utcNow(), id);
+    assertThat(service.sendPayout(id)).isFalse();
+    assertThat(service.redispatchRound()).isZero();
+    assertThat(row(id).get("status")).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(TOPUP.requests).isEmpty();
+  }
+
+  @Test
+  @DisplayName("#276 复审 🟡4：进付款中的时刻为空（某条路径进付款中没记）→ 不知道多久了就不自动发：不补、直接调也不发，转人工")
+  void payingSinceMissingNotSent() {
+    long id = paying(5);
+    jdbc.update("UPDATE fund_tx SET paying_since_utc=NULL WHERE id=?", id);
+    assertThat(service.sendPayout(id)).isFalse();
+    assertThat(service.redispatchRound()).isZero();
+    assertThat(row(id).get("status")).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(TOPUP.requests).isEmpty();
+  }
+
+  @Test
+  @DisplayName("#276 复审 🟡4：进付款中的时刻只在从别的状态进付款中时写（待付款 → 付款中记当时）；付款中 → 付款中不重记；离开再回来重记")
+  void payingSinceWrittenOnEntryOnly() {
+    long id = paying(5);
+    jdbc.update("UPDATE fund_tx SET status='WAIT_PAYMENT', paying_since_utc=NULL WHERE id=?", id);
+    LocalDateTime before = utcNow().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+    funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "测试：进付款中");
+    LocalDateTime first = since(id);
+    assertThat(first).isNotNull().isAfterOrEqualTo(before);
+
+    LocalDateTime old = before.minusHours(30);
+    jdbc.update("UPDATE fund_tx SET paying_since_utc=? WHERE id=?", old, id);
+    funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "测试：付款中 → 付款中");
+    assertThat(since(id)).as("付款中 → 付款中不重记").isEqualTo(old);
+
+    funds.transition(id, FundTxStatus.WAIT_PAYMENT, Audit.Actor.system(), "测试：转待付款");
+    assertThat(since(id)).as("离开付款中不清（只在付款中时用）").isEqualTo(old);
+    funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "测试：再进付款中");
+    assertThat(since(id)).as("再进付款中重记").isAfterOrEqualTo(before);
+  }
+
+  LocalDateTime since(long id) {
+    return jdbc.queryForObject("SELECT paying_since_utc FROM fund_tx WHERE id=?", LocalDateTime.class, id);
   }
 }
