@@ -7,7 +7,7 @@
 //   ① 两张表各声明一次，参数只许是字符串字面量（常量、拼接、方法调用一律报——看不出内容就不知道有没有变多）；基线里不许重复；
 //   ② PENDING 的键和 BASELINE 完全一样（B1 核对 🟡3：修好的两边一起删；只删 PENDING 不删基线，以后就能从 PENDING 加回来；Java 测试运行时也查一遍）；
 //   ③ 和 --base-ref 上同一个文件的 BASELINE 比：只能变少，多一行（含改字，等于删一行加一行）就报。要加须按底线 6 报 Amos。
-//      base 上还没有这个文件或这张表（第一次引入）就只查 ①②，并打印出来。--base-ref 必须给、取不到这个 ref 直接失败。
+//      base 上还没有这个文件（第一次引入）就只查 ①②，并打印出来；base 上有文件却读不出 BASELINE / PENDING 直接报（crm-a-batch#3#5）。--base-ref 必须给、取不到这个 ref 直接失败。
 // 怎么读 Java：手写词法（node 里没有可用的 Java 解析器）：认得 // 和 /* */ 注释、字符串、文本块、字符字面量，注释和字符串里的字不当代码；
 //   只看 "BASELINE = Set.of(" 和 "PENDING = Map.of(" 这两串词。不用正则。
 // **这个检查自己能被怎么骗**：
@@ -157,10 +157,8 @@ export function checkBaseline(headSrc, baseSrc) {
     return { problems, notes };
   }
   const base = readTables(baseSrc, 'base');
-  if (base.problems.some((x) => x.includes('找不到 BASELINE'))) {
-    notes.push('base 上还没有 BASELINE：第一次引入，只查当前文件');
-    return { problems, notes };
-  }
+  // crm-a-batch#3#5（#291 复审 🟡2 同类）：base 上有这个文件却找不到 BASELINE（被改名、删掉、换了写法）不再当第一次引入，直接报——
+  // 否则先一个 PR 把 BASELINE 改掉合进去，下一个 PR 就能加回更长的。BASELINE 早就在 staging 上了，"base 上还没有 BASELINE"的过渡情形已经不存在
   problems.push(...base.problems);
   const before = new Set(base.baseline);
   for (const x of head.baseline) if (!before.has(x)) problems.push(`BASELINE 比 base 多了一行（只许删不许加；要加须按底线 6 报 Amos）：${x}`);
