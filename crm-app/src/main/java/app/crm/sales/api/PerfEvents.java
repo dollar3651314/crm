@@ -5,7 +5,7 @@ import java.time.Instant;
 
 /**
  * 业绩事件（技术方案 7.7、03-数据模型-5 的 {@code perf_event}；第 3 批 B3-3 登记）：每个事件一行、只增不改，唯一 {@code (event_type, source_id)}。
- * 表归 sales（技术方案 1.4），别的模块（回调入账、以后的返佣引擎）只经这里写。{@code server_day} 按事件时刻算服务器日，{@code created_at} 用注入的时钟。
+ * 表归 sales（技术方案 1.4），别的模块（回调入账、以后的返佣引擎）只经这里写。{@code server_day} 按事件时刻算服务器日，{@code created_at} 用 crm 时钟（经 {@code EffectiveTime#forEvent}）。
  */
 public interface PerfEvents {
   /** 入金：source_id = 入金单号 */
@@ -44,8 +44,22 @@ public interface PerfEvents {
    *
    * @param eventType 事件类型（{@link #DEPOSIT}、{@link #FIRST_DEPOSIT} …，最多 24 字）
    * @param sourceId 不可重复的来源（入金单号等，最多 64 字）
-   * @param eventAt 事件时刻（入金 = 到账时刻），写 {@code event_mt5_utc}，并按它算 {@code server_day}
+   * @param eventAt 事件时刻，<b>已经是 MT5 时钟或外部来源的时刻</b>（平仓 = MT5 成交时刻；事后补单的入金 = TopUP 到账时刻），写 {@code event_mt5_utc}，
+   *     并按它算 {@code server_day}。"现在"发生的事件用 {@link #recordNow}，crm 时钟记下的过去时刻用 {@link #recordAtCrmTime}（crm-a-batch#2#4）
    * @param amount 金额（入金 = 实付入账金额，到分；冲正两类、出金是负数；平仓是手数；首个真实账号是 1）
    */
   boolean record(String eventType, String sourceId, long customerId, Instant eventAt, BigDecimal amount);
+
+  /**
+   * 事件就发生在"现在"（入金回调入账、入金冲正、出金完成、恢复核对补记出金……；crm-a-batch#2#4，#294 审查 🟡4）：时刻由这里按 MT5 时钟取
+   * （{@code EffectiveTime#forEvent}，和销售分配段起止同一把时钟、同样取整到秒），调用方不传时间、不用自己的 crm 时钟。
+   * 换销售那一刻之后发生的记给新销售，之前的记给原销售，边界按同一把时钟判。其余同 {@link #record}。
+   */
+  boolean recordNow(String eventType, String sourceId, long customerId, BigDecimal amount);
+
+  /**
+   * 事件发生在过去、那一刻是 crm 时钟记下的（例：开户请求发出时刻 {@code mt_open_order.sent_at}）：这里换成 MT5 时钟（{@code EffectiveTime#mt5Of}）再找段。
+   * 只有"事件时刻本来就是外部时钟"（MT5 成交时刻、TopUP 到账时刻的事后补单）才用 {@link #record} 直接传。
+   */
+  boolean recordAtCrmTime(String eventType, String sourceId, long customerId, Instant crmAt, BigDecimal amount);
 }

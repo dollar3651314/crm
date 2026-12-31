@@ -281,8 +281,9 @@ public class MtOpenService {
    * 调用方已在本事务第一句锁住客户行（锁顺序：客户行在前，B5-7），这里在它之后写。
    */
   private void firstAccount(long customerId, LocalDateTime openedAt) {
-    LocalDateTime at = openedAt == null ? ClockConfig.utc(clock) : openedAt;
-    perf.record(PerfEvents.FIRST_ACCOUNT, String.valueOf(customerId), customerId, at.toInstant(java.time.ZoneOffset.UTC), java.math.BigDecimal.ONE);
+    // crm-a-batch#2#4：发出时刻是 crm 时钟记的，交给 PerfEvents 换成 MT5 时钟再找段；没有发出时刻按"现在"（MT5 时钟）
+    if (openedAt == null) perf.recordNow(PerfEvents.FIRST_ACCOUNT, String.valueOf(customerId), customerId, java.math.BigDecimal.ONE);
+    else perf.recordAtCrmTime(PerfEvents.FIRST_ACCOUNT, String.valueOf(customerId), customerId, openedAt.toInstant(java.time.ZoneOffset.UTC), java.math.BigDecimal.ONE);
   }
 
   /** 开户成功后按客户的上级 IB 写当前归属段（🟡3 / 🔴D 共用段写法） */
