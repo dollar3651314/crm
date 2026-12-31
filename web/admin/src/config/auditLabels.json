@@ -195,6 +195,7 @@
     "系统": { "zh": "系统", "en": "System" }
   },
   "fields": {
+    "hiddenFields": { "zh": "其他字段", "en": "Other fields" },
     "versionId": { "zh": "版本编号", "en": "Version ID" },
     "ib": { "zh": "IB", "en": "IB" },
     "parent": { "zh": "上级", "en": "Parent IB" },
