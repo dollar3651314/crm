@@ -5308,10 +5308,11 @@ test('crm-a-batch#1#2（#288 审查）crm connlimit status 打印挂在哪块网
   assert.ok(used.has('connlimit'));
 });
 
-test('crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤）crm setup 的不接受国家：明确写 NONE 可以；留空、小写、和国家混写不行', () => {
+test('crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤）crm setup 的不接受国家：明确写 NONE（大小写都行）可以；留空、小写国家码、和国家混写不行', () => {
   const ok = (v) => spawnSync('bash', ['-c', 'source "$1"; setup_valid countries "$2"', '_', CRM, v]).status === 0;
-  for (const v of ['NONE', 'US', 'US,KP,IR']) assert.ok(ok(v), v);
-  for (const v of ['', 'none', 'NONE,US', 'US,NONE', ' NONE', 'us']) assert.ok(!ok(v), `[${v}]`);
+  // #288 复审 🟢1：小写 none、None 也认（crm-app 不分大小写）
+  for (const v of ['NONE', 'none', 'None', 'US', 'US,KP,IR']) assert.ok(ok(v), v);
+  for (const v of ['', 'NONE,US', 'US,NONE', 'none,US', ' NONE', 'us']) assert.ok(!ok(v), `[${v}]`);
   const src = readFileSync(CRM, 'utf8');
   assert.match(src, /"CRM_EXCLUDED_COUNTRIES\|[^"]*所有国家都接受就写 NONE[^"]*不能留空[^"]*\|countries"/);
   // 生产编排照旧防"忘了填"：留空 compose 就起不来
@@ -5482,4 +5483,39 @@ test('crm-a-batch#1#3 sim_call 有上限：docker exec 进 mt5-sim 卡住（模�
   assert.match(src, /timeout -k 5 "\$SIM_CALL_TIMEOUT" docker exec -i "\$cid"/);
   assert.match(src, /cid="\$\(timeout 20 docker ps -q /);
   assert.equal((src.match(/\/dev\/tcp\/127\.0\.0\.1\/8095/g) || []).length, 1, '进 mt5-sim 只有 sim_call 这一处');
+});
+
+test('crm-a-batch#1#4（#288 复审 🟡1）CRM_REAL_IP_FROM 判"有没有代理"和 compose + web/real-ip.sh 一致：空白、两种空引号、只有逗号、注释都不算代理（连接上限照装）', () => {
+  // .env 原文 → docker compose 读出来的值（Docker Compose v5.7.1 实测：`docker compose config` 看 ${CRM_REAL_IP_FROM:-}）
+  const COMPOSE = [
+    [' ', ''], ['""', ''], ["''", ''], [',', ','], ['  # 注释', '# 注释'], ['#x', '#x'], ['a#b', 'a#b'],
+    ['10.0.0.1', '10.0.0.1'], ['"10.0.0.1" # x', '10.0.0.1'], [' 10.0.0.1 , 10.0.0.2 # c', '10.0.0.1 , 10.0.0.2'], ["'1.2.3.4'", '1.2.3.4'],
+    ["'a' # c", 'a'], ['"a b"', 'a b'], ['a # b', 'a'],
+    ['10.0.0.0/8', '10.0.0.0/8'], ['10.1.0.0/16', '10.1.0.0/16'], ['2001:db8::/32', '2001:db8::/32'], ['2001:db8::1', '2001:db8::1'], ['1.2.3.4/x', '1.2.3.4/x'],
+  ];
+  const realIp = join(dirname(CRM), '..', 'web', 'real-ip.sh');
+  const home = tmp('crm-home-');
+  for (const [raw, composed] of COMPOSE) {
+    writeFileSync(join(home, '.env'), `CRM_REAL_IP_FROM=${raw}\n`);
+    const r = spawnSync('bash', ['-c', 'source "$1"; printf "%s\\n" "$(env_value_compose CRM_REAL_IP_FROM)"; real_ip_from_set && echo yes || echo no', '_', CRM], {
+      env: { ...process.env, CRM_HOME: home }, encoding: 'utf8',
+    });
+    const [got, proxy] = r.stdout.split('\n');
+    assert.equal(got, composed, `env_value_compose 和 compose 读法不一样：<${raw}>`);
+    // 对着真跑 web/real-ip.sh：写出 set_real_ip_from 才算有代理（为空、拒绝启动都不算）
+    const conf = join(tmp('crm-rip-'), 'x.conf');
+    spawnSync('sh', [realIp], { env: { ...process.env, CRM_REAL_IP_FROM: composed, CRM_REAL_IP_CONF: conf }, encoding: 'utf8' });
+    const webProxy = existsSync(conf) && /set_real_ip_from/.test(readFileSync(conf, 'utf8'));
+    assert.equal(proxy === 'yes', webProxy, `<${raw}>：deploy/crm 判${proxy === 'yes' ? '有' : '没有'}代理，web/real-ip.sh 判${webProxy ? '有' : '没有'}`);
+  }
+  // 审查列的 5 种写法：connlimit apply 照装（不当成有代理拒绝）
+  for (const raw of [' ', '""', "''", ',', '  # 注释']) {
+    const h = tmp('crm-home-');
+    writeFileSync(join(h, '.env'), `CRM_DEPLOY=production\nCRM_PUBLIC_IF=ens5\nCRM_REAL_IP_FROM=${raw}\n`);
+    const ipt = fakeIpt();
+    const ap = b8(['connlimit', 'apply'], { d: fakeDocker(), home: h, extra: ipt.sh });
+    assert.equal(ap.status, 0, `<${raw}> ${ap.stdout}`);
+    assert.equal(ipt.rules().length, 2, `<${raw}> 两条规则都装上`);
+    assert.doesNotMatch(ap.stdout, /前面有代理/);
+  }
 });

@@ -2528,7 +2528,7 @@ setup_valid() {
     len16) [ "${#v}" -ge 16 ] && [ "${#v}" -le 512 ] && [[ "$v" =~ ^[^[:space:]]+$ ]] ;;
     email) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] && [[ "$v" != *example.test* ]] ;;
     emails) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}(,[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,})*$ ]] && [[ "$v" != *example.test* ]] ;;
-    countries) [ "$v" = NONE ] || [[ "$v" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]] ;;
+    countries) [ "${v^^}" = NONE ] || [[ "$v" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]] ;;
     domain) valid_domain "$v" ;;
     agepub) [[ "$v" =~ $AGE_RECIPIENT_RE ]] ;;
     destdir) backup_dest_valid "$v" ;;
@@ -2746,7 +2746,40 @@ public_if() { ip -o route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i
 connlimit_live() { [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ] && [ "$CRM_HOME" = /opt/crm ]; }
 # 读配置：设 cl_if、cl_max；不合法 → 说明原因、返回 1（不猜）
 # 前面有代理（.env 的 CRM_REAL_IP_FROM 有值：CDN、负载均衡）：所有连接都来自代理的几个地址，按来源地址限会把全站压到每个代理地址 CRM_CONN_PER_IP 个，不装（#288 审查 🟢2）
-connlimit_proxy() { [ -n "$(env_value CRM_REAL_IP_FROM)" ]; }
+# .env 里一个值按 docker compose 读 .env 的规矩取（crm-a-batch#1#4，#288 复审 🟡1；拿 Docker Compose v5.7.1 实测对过，结果表在 deploy/crm.test.mjs）：
+# 去前导空白；引号开头的取到配对的引号为止；不带引号的去掉行内注释（空格 + # 起；去掉前导空白后以 # 开头的不算注释，compose 原样保留）和末尾空白
+env_value_compose() {
+  local v
+  v="$(env_value "$1")"
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "$v" in
+    \"*\"*) v="${v:1}"; v="${v%%\"*}" ;;
+    \'*\'*) v="${v:1}"; v="${v%%\'*}" ;;
+    *) v="${v%% #*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf '%s' "$v"
+}
+# 和 web/real-ip.sh 同一条判空规则（那边：list=$(… | tr ',' ' ')；去掉空格后为空就不认任何 X-Forwarded-For）；deploy/crm.test.mjs 拿同一组写法对着真跑 real-ip.sh 核对两边一致
+# 有没有代理 = web/real-ip.sh 会不会真写出 set_real_ip_from（逐条照抄那边的判断）：逗号当空白、去掉空白后为空就不认任何头；
+# 有一项不是 IP / 网段、网段比 /16（IPv6 /48）宽，real-ip.sh 拒绝启动（web 起不来）。这几种都按"没有代理"，连接上限照装（起不来的 web 另有健康检查告警）。
+# deploy/crm.test.mjs 拿同一组写法对着真跑 web/real-ip.sh 核对两边一致
+real_ip_from_set() {
+  local list a bits min max n=0
+  list="$(env_value_compose CRM_REAL_IP_FROM | tr ',' ' ')"
+  for a in $list; do
+    case "$a" in *[!0-9A-Fa-f:./]* | */*/* | /*) return 1 ;; esac
+    case "$a" in
+      */*)
+        bits=${a#*/}
+        case "$bits" in "" | *[!0-9]*) return 1 ;; esac
+        case "$a" in *:*) min=48; max=128 ;; *) min=16; max=32 ;; esac
+        [ "$bits" -le "$max" ] && [ "$bits" -ge "$min" ] || return 1 ;;
+    esac
+    n=$((n + 1))
+  done
+  [ "$n" -gt 0 ]
+}
+connlimit_proxy() { real_ip_from_set; }
 connlimit_conf() {
   if connlimit_proxy; then say "前面有代理（.env 的 CRM_REAL_IP_FROM 有值）：连接都来自代理的几个地址，按来源地址限会把全站压到每个代理地址几十个连接，不装连接上限"; return 3; fi
   cl_max="$(env_value CRM_CONN_PER_IP)"; cl_max="${cl_max:-32}"
