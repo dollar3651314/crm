@@ -21,6 +21,10 @@
 #   crm rollback [提交号] --operator <姓名> [--confirm]
 #                             换回上一个（或指定提交号的）版本并暂停自动更新（技术方案 13.2）：执行人核对同 reset-2fa；不带 --confirm 只打印计划（新旧版本、迁移号）；
 #                             迁移只进不退；和 update、restore 共用一把部署锁
+#   crm update-compose --check | --diff | --operator <姓名> [--overwrite-local] [--confirm]
+#                             编排文件（$CRM_HOME/compose.yml）跟上正在跑的镜像（crm-a-batch#3#7）：镜像标签里带着同一个提交的编排文件和校验值（测试、生产各一份），
+#                             crm update 每分钟比对，不一样就告警一次（类别 compose）；--check 只看、--diff 看差别；更新先核校验值、能被 compose 解析，再备份旧文件、替换；
+#                             本机改过的（和装的时候那一版不一样）不覆盖，要 --overwrite-local；执行人核对同 rollback；不带 --confirm 只打印计划。不会自动替换
 #   crm operators list | add-temp <登录名> <姓名> <SHA256:指纹> | remove-temp
 #                             允许名单（技术方案 13.4）：list 只读（root）；add-temp、remove-temp 只许控制台 root（应急：Amos 的 SSH 钥匙坏了），
 #                             临时那一行 1 小时后自动失效；加、删都记高危审计 + 高级提醒；没删的临时行 crm update 每小时提醒一次
@@ -725,6 +729,7 @@ cmd_install() {
     run cp "$SRC/compose.yml" "$CRM_HOME/compose.yml"
   fi
   run cp "$SRC/compose.public.yml" "$CRM_HOME/compose.public.yml"
+  compose_record
   # 证书验证文件（certbot --webroot 写）、crm 这一张证书的副本（crm reload-web 写，私钥 600）
   run mkdir -p "$CRM_HOME/certbot" "$CRM_HOME/tls"
   run chmod 700 "$CRM_HOME/tls"
@@ -932,6 +937,7 @@ cmd_update() {
   fi
   say "更新完成，健康检查通过"
   tool_version_check
+  compose_check
   web_watch
   if [ -n "$cert_expiring" ]; then cert_mail "$domain"; fi
   disk_check
@@ -2129,27 +2135,65 @@ deploy_lock() {
 # crm-app 没在跑（健康检查没过、还没起来）、或回滚到了没有这两个接口的旧版本时，记录留着，下一次报得进去再报；最多留 100 行（满了丢最旧的告警；服务器命令的审计不丢）
 OPS_QUEUE_MAX=100
 utc_now() { date -u +%Y-%m-%dT%H:%M:%S; }
-# 队列文件的读改写都拿 .ops-queue.lock（crm-a-batch#1#7，#300 审查 🔴1）：ops_queue_add 和 ops_flush 的开头取快照、收尾合并都在锁里，
+# 队列文件的读改写都拿 .ops-queue.lock（crm-a-batch#1#7，#300 审查 🔴1）：合并待记、ops_flush 的开头取快照、收尾合并都在锁里，
 # 锁只拿一瞬间（不在报 crm-app 的几秒里拿着）；写文件用各自独有的临时文件（mkstemp）再改名，谁也不会删掉别人的临时文件。
-# 等锁最多 10 秒，等不到就不动（ops_queue_add 只打印提醒；ops_flush 收尾等不到 = 这一轮报过的下次会再报一遍，宁可重复不丢）
+# 等锁最多 10 秒。crm-a-batch#1#8（#300 复审 🟡1）：ops_queue_add 先把这一行落盘成独立的待记文件（.ops-pend.<纳秒>.<随机>，写完再改名，
+# 出现就是完整的），再拿锁合进队列；等不到锁只是暂时没合，下一次谁拿到锁（下一条 ops_queue_add、ops_flush 开头）就合进来，审计一条不丢。
+# ops_flush 收尾等不到锁 = 这一轮报过的下次会再报一遍（宁可重复不丢）。
+# 锁文件（#300 复审 🟡2）：先在 umask 077 下建好、再改成 600，才拿去重定向——重定向在外层 shell 执行，子 shell 里的 umask 管不到它，
+# 以前建出来是 644，别的用户能打开拿锁、一直占着（压住审计合并、让告警永远报不出去）。600 之后只有 root 打得开。
 OPS_QUEUE_LOCK_WAIT=10
-ops_queue_locked() { ( umask 077; flock -w "$OPS_QUEUE_LOCK_WAIT" 7 || { say "提醒：等不到告警队列的锁（$CRM_HOME/.ops-queue.lock）"; exit 1; }; "$@" ) 7>>"$CRM_HOME/.ops-queue.lock"; }
+ops_lockfile() { # $1 锁文件：不存在就在 umask 077 下建，已有的（旧版本建的 644）改成 600；不是普通文件就不用
+  [ -e "$1" ] || ( umask 077; : >> "$1" ) || return 1
+  [ -f "$1" ] && [ ! -L "$1" ] || { say "提醒：$1 不是普通文件，不用它当锁"; return 1; }
+  chmod 600 -- "$1"
+}
+ops_queue_locked() {
+  ops_lockfile "$CRM_HOME/.ops-queue.lock" || return 1
+  ( umask 077; flock -w "$OPS_QUEUE_LOCK_WAIT" 7 || { say "提醒：等不到告警队列的锁（$CRM_HOME/.ops-queue.lock）"; exit 1; }; "$@" ) 7>>"$CRM_HOME/.ops-queue.lock"
+}
 ops_queue_add() { # $1 接口路径，$2 请求体（JSON）
   local q="$CRM_HOME/.ops-queue"
-  ops_queue_locked python3 -c '
-import json, os, sys
-q, path, body, cap = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), int(sys.argv[4])
+  # 先落盘成待记文件（不要锁）：这一步成功了，这一行就不会丢
+  python3 -c '
+import json, os, sys, tempfile, time
+q, path, body = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+d = os.path.dirname(q) or "."
+fd, tmp = tempfile.mkstemp(prefix=".ops-pend-tmp.", dir=d)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"path": path, "body": body}, ensure_ascii=False) + "\n")
+    f.flush(); os.fsync(f.fileno())
+os.rename(tmp, os.path.join(d, ".ops-pend.%020d.%s" % (time.time_ns(), os.path.basename(tmp)[-8:])))' "$q" "$1" "$2" \
+    || { say "提醒：没记进 $q（python3 出错）"; return 0; }
+  ops_queue_locked ops_queue_merge "$q" || say "提醒：这条先存成 $CRM_HOME/.ops-pend.* 待记文件，下次拿到锁再合进 $q（不会丢）"
+}
+# 把待记文件按先后合进队列（在队列锁里调）：同类告警同一 UTC 小时只留一条；超过上限只丢最旧的告警，审计不丢。
+# 先写好新队列（临时文件改名），再删合进去的待记文件；中途被杀最多重复一条，不丢
+ops_queue_merge() { # $1 队列文件
+  python3 -c '
+import glob, json, os, sys, tempfile
+q, cap = sys.argv[1], int(sys.argv[2])
+d = os.path.dirname(q) or "."
+pend = sorted(glob.glob(os.path.join(glob.escape(d), ".ops-pend.*")))
+if not pend: sys.exit(0)
 lines = []
 if os.path.exists(q):
     with open(q, encoding="utf-8") as f: lines = [l for l in f.read().splitlines() if l.strip()]
-# 同一类告警同一 UTC 小时只留一条（crm update 每分钟跑一次，告警一直在就一直报；crm-app 那边也按小时去重）
-if path == "/internal/ops/deploy-alerts":
-    k, h = body["alerts"][0]["kind"], body["alerts"][0]["atUtc"][:13]
-    for l in lines:
+def same_hour(x, k, h):
+    try:
+        o = json.loads(x)
+        return o.get("path") == "/internal/ops/deploy-alerts" and o["body"]["alerts"][0]["kind"] == k and o["body"]["alerts"][0]["atUtc"][:13] == h
+    except Exception: return False
+for p in pend:
+    with open(p, encoding="utf-8") as f: new = [l for l in f.read().splitlines() if l.strip()]
+    for l in new:
         try: o = json.loads(l)
         except Exception: continue
-        if o.get("path") == path and o["body"]["alerts"][0]["kind"] == k and o["body"]["alerts"][0]["atUtc"][:13] == h: sys.exit(0)
-lines.append(json.dumps({"path": path, "body": body}, ensure_ascii=False))
+        # 同一类告警同一 UTC 小时只留一条（crm update 每分钟跑一次，告警一直在就一直报；crm-app 那边也按小时去重）
+        if o.get("path") == "/internal/ops/deploy-alerts":
+            k, h = o["body"]["alerts"][0]["kind"], o["body"]["alerts"][0]["atUtc"][:13]
+            if any(same_hour(x, k, h) for x in lines): continue
+        lines.append(l)
 # 超过上限只丢最旧的告警，服务器命令的审计一行都不丢（#163 审查 🟡7：审计是"谁在服务器上做了什么"的唯一记录）
 def is_audit(l):
     try: return json.loads(l).get("path") == "/internal/ops/server-audit"
@@ -2158,11 +2202,11 @@ while len(lines) > cap:
     i = next((k for k, l in enumerate(lines) if not is_audit(l)), None)
     if i is None: break
     del lines[i]
-import tempfile
-fd, tmp = tempfile.mkstemp(prefix=".ops-queue.", suffix=".tmp", dir=os.path.dirname(q) or ".")
+fd, tmp = tempfile.mkstemp(prefix=".ops-queue.", suffix=".tmp", dir=d)
 with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
 os.chmod(tmp, 0o600)
-os.replace(tmp, q)' "$q" "$1" "$2" "$OPS_QUEUE_MAX" || say "提醒：没记进 $q（python3 出错或等不到锁）"
+os.replace(tmp, q)
+for p in pend: os.remove(p)' "$1" "$OPS_QUEUE_MAX"
 }
 # 告警：照旧打印 + 写系统日志；生产配置下另记进队列、之后发邮件给 Amos（测试服上别的项目轮流用机器是常态，不发）
 # 等健康失败时告警的正文（crm-prod-first-start#1 ②）：写实际等了几秒，分清"等满上限"和"没等满就失败"（compose --wait 看到容器
@@ -2202,22 +2246,27 @@ curl_cfg_quote() { local v=${1//\\/\\\\}; printf '"%s"' "${v//\"/\\\"}"; }
 # 读队列，挑出超过 $2 秒还没报进去的告警，写成一封信（RFC 5322，UTF-8）到 $3；没有就不写、退出码 1。$1 队列，$4 发件人，$5 收件人（逗号分隔），$6 主机名
 direct_mail_build() {
   python3 -c '
-import json, sys, datetime
+import glob, json, os, sys, datetime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 q, after, out, frm, to, host = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
 now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 alerts, audits = [], 0
-with open(q, encoding="utf-8") as f:
-    for l in f:
-        try: o = json.loads(l)
+def rows():
+    # 队列 + 等锁时还没合进去的待记文件（crm-a-batch#1#8）
+    for p in [q] + sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(q) or "."), ".ops-pend.*"))):
+        try:
+            with open(p, encoding="utf-8") as f: yield from f.read().splitlines()
+        except OSError: continue
+for l in rows():
+    try: o = json.loads(l)
+    except Exception: continue
+    if o.get("path") == "/internal/ops/server-audit": audits += 1; continue
+    if o.get("path") != "/internal/ops/deploy-alerts": continue
+    for a in o["body"].get("alerts") or []:
+        try: at = datetime.datetime.strptime(a["atUtc"], "%Y-%m-%dT%H:%M:%S")
         except Exception: continue
-        if o.get("path") == "/internal/ops/server-audit": audits += 1; continue
-        if o.get("path") != "/internal/ops/deploy-alerts": continue
-        for a in o["body"].get("alerts") or []:
-            try: at = datetime.datetime.strptime(a["atUtc"], "%Y-%m-%dT%H:%M:%S")
-            except Exception: continue
-            alerts.append((at, a.get("kind", "?"), " ".join(str(a.get("detail", "")).split())))
+        alerts.append((at, a.get("kind", "?"), " ".join(str(a.get("detail", "")).split())))
 if not alerts or (now - min(a[0] for a in alerts)).total_seconds() < after: sys.exit(1)
 alerts.sort()
 m = EmailMessage()
@@ -2235,7 +2284,8 @@ with open(out, "wb") as f: f.write(bytes(m))
 direct_mail_check() {
   [ "$(deploy_mode)" = production ] || return 0
   local q="$CRM_HOME/.ops-queue" mark="$CRM_HOME/.direct-mail" now last=0 st="" wait_s host port user pass from to url msg r rc
-  [ -s "$q" ] || { rm -f -- "$mark"; return 0; }
+  # 等锁时还没合进队列的待记文件也算（crm-a-batch#1#8：锁被一直占着时，告警只在待记文件里，照样要直发）
+  [ -s "$q" ] || compgen -G "$CRM_HOME/.ops-pend.*" >/dev/null || { rm -f -- "$mark"; return 0; }
   now="$(date -u +%s)"
   if [ -f "$mark" ]; then read -r last st < "$mark" || true; fi
   [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -2293,14 +2343,16 @@ server_audit_queue() {
 #     "报进去的 + 挪走的"那几行（按内容逐行减），中间新加的、被 ops_queue_add 按上限挤掉的都照当时的队列算，不会丢。
 OPS_REJECTED_MAX=200
 ops_flush() {
-  [ -s "$CRM_HOME/.ops-queue" ] || return 0
+  [ -s "$CRM_HOME/.ops-queue" ] || compgen -G "$CRM_HOME/.ops-pend.*" >/dev/null || return 0
+  ops_lockfile "$CRM_HOME/.ops-flush.lock" || return 0
   ( umask 077; flock -n 6 || { say "另一个 crm 正在把告警报进 crm-app，这次跳过"; exit 0; }; ops_flush_one ) 6>>"$CRM_HOME/.ops-flush.lock"
 }
 ops_flush_one() {
   local q="$CRM_HOME/.ops-queue" snap fin line path body out code="" stop=0 rej=0 rejmsg="" left
   snap="$(umask 077; mktemp "$CRM_HOME/.ops-flush.XXXXXX")" || return 0
   fin="$(umask 077; mktemp "$CRM_HOME/.ops-flush.XXXXXX")" || { rm -f -- "$snap"; return 0; }
-  if ! ops_queue_locked sh -c '[ ! -f "$1" ] || cat -- "$1" > "$2"' _ "$q" "$snap"; then rm -f -- "$snap" "$fin"; return 0; fi
+  # 开头先把等锁时没合进去的待记文件合进来，再拷快照（#300 复审 🟡1）
+  if ! ops_queue_locked ops_flush_snapshot "$q" "$snap"; then rm -f -- "$snap" "$fin"; return 0; fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     path="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["path"])' "$line" 2>/dev/null)" || path=""
@@ -2310,8 +2362,10 @@ ops_flush_one() {
     code="$(printf '%s\n' "$out" | sed -n 1p)"
     case "$code" in
       200) printf '%s\n' "$line" >> "$fin" ;;
-      400) printf '%s\n' "$line" >> "$fin"; rej=$((rej + 1)); rejmsg="$(printf '%s\n' "$out" | sed -n 2p | tr -d '\r' | cut -c1-80)"
-           ops_queue_locked ops_rejected_add "$q.rejected" "$line" ;;
+      # 挪进 rejected 成功了才算处理完（#300 复审 🟢1）：等不到锁就留在队列里，下次再挪，不会"已处理"却哪儿都没有
+      400) rejmsg="$(printf '%s\n' "$out" | sed -n 2p | tr -d '\r' | cut -c1-80)"
+           if ops_queue_locked ops_rejected_add "$q.rejected" "$line"; then printf '%s\n' "$line" >> "$fin"; rej=$((rej + 1))
+           else say "提醒：这条 crm-app 不收的没挪进 $q.rejected（等不到锁），留在队列里下次再挪"; fi ;;
       *) stop=1; break ;;
     esac
   done < "$snap"
@@ -2341,6 +2395,7 @@ print(len(out))' "$q" "$fin")" || left=""
   fi
   if [ "$stop" = 1 ] && [ -n "$left" ] && [ "$left" != 0 ]; then say "提醒：还有 $left 条告警 / 审计没报进 crm-app（回 ${code:-无响应}），留在 $q，下次再报"; fi
 }
+ops_flush_snapshot() { ops_queue_merge "$1" && { [ ! -f "$1" ] || cat -- "$1" > "$2"; }; }
 # 往 .ops-queue.rejected 追加一行（在队列锁里调）；超过 OPS_REJECTED_MAX 行先丢最旧的告警，服务器命令的审计一行不丢（和队列同一条规则，#300 审查 🟢2）
 ops_rejected_add() {
   python3 -c '
@@ -2397,6 +2452,180 @@ tool_version_check() {
   say "  更新步骤（在服务器上由 Amos 执行；下载后先核对校验值，对上了才替换）："
   say "    t=\$(mktemp -d); curl -fsSL https://raw.githubusercontent.com/dollar3651314/crm/$rev/deploy/crm -o \"\$t/crm\""
   say "    echo \"$want  \$t/crm\" | sha256sum -c && sudo install -m 755 \"\$t/crm\" $CRM_HOME/crm"
+}
+# ---- 编排文件跟上镜像（crm-a-batch#3#7，遗留 crm-sim-restore-topup#1 第 1 条）----
+# crm install 只复制一次编排文件（测试 compose.yml / 生产 compose.prod.yml → $CRM_HOME/compose.yml），crm update 只换镜像：以后改了编排（新卷、新变量、
+# 账号授权、资源上限），服务器上还按装机时那份跑（测试服已出过一次：12-25 装的没有 #220 加的 crm-mt5-sim 卷）。做法照工具版本：CI 打 crm-app 镜像时
+# 把同一个提交的两份编排写进标签——app.crm.deploy-compose.sha256 / .gzb64（测试）、app.crm.deploy-compose-prod.sha256 / .gzb64（生产；gzip 再 base64 的全文）。
+# crm update 拿正在跑的 crm-app 的标签和本机 compose.yml 比，按 .env 的 CRM_DEPLOY 选哪一份；不一样就告警（类别 compose，同一对"本机 / 应为"只发一次），
+# 给出 crm update-compose 命令（只提示，不自动替换：生产机换编排是上线操作，执行人是 Amos）。
+# 本机改过的不悄悄覆盖：install、update-compose 把写进去的那一版校验值记在 .compose.sha256；本机和它也不一样 = 运维手工改过，要 --overwrite-local；
+# 没有这个记录（这个功能之前装的）= 不知道装的是哪一版，同样要 --overwrite-local。镜像没有这些标签（老镜像、本机构建的）就不比
+COMPOSE_TAG_TEST=app.crm.deploy-compose
+COMPOSE_TAG_PROD=app.crm.deploy-compose-prod
+compose_tag() { if [ "$(deploy_mode)" = production ]; then printf '%s' "$COMPOSE_TAG_PROD"; else printf '%s' "$COMPOSE_TAG_TEST"; fi; }
+compose_which() { if [ "$(deploy_mode)" = production ]; then printf '生产编排（deploy/compose.prod.yml）'; else printf '测试编排（deploy/compose.yml）'; fi; }
+compose_record_path() { printf '%s/.compose.sha256' "$CRM_HOME"; }
+compose_alerted_path() { printf '%s/.compose-alerted' "$CRM_HOME"; }
+# 记下现在 $CRM_HOME/compose.yml 是哪一版（install、update-compose 写进去以后调）
+compose_record() {
+  [ "$DRY" = 0 ] || return 0
+  [ -f "$CRM_HOME/compose.yml" ] || return 0
+  sha256sum "$CRM_HOME/compose.yml" | cut -d' ' -f1 > "$(compose_record_path)"
+}
+compose_app_cid() { docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null | sed -n 1p; }
+# 设 cs_state：same 一致 / old 旧了（本机还是装的那一版）/ local 本机改过 / unknown 不知道装的哪一版 / nofile 没有 compose.yml / nolabel 不比；
+# 以及 cs_want（镜像里的）、cs_have（本机的）、cs_rec（记下的）、cs_rev（镜像版本号）、cs_cid
+compose_state() {
+  local tag v
+  cs_state=nolabel cs_want="" cs_have="" cs_rec="" cs_rev="" cs_cid=""
+  cs_cid="$(compose_app_cid)"
+  [ -n "$cs_cid" ] || return 0
+  tag="$(compose_tag)"
+  v="$(docker container inspect -f "{{index .Config.Labels \"$tag.sha256\"}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}" "$cs_cid" 2>/dev/null)" || return 0
+  cs_want="${v%% *}"; cs_rev="${v#* }"
+  [[ "$cs_want" =~ ^[0-9a-f]{64}$ ]] || { cs_want=""; return 0; }
+  [[ "$cs_rev" =~ ^[0-9a-f]{7,40}$ ]] || cs_rev=未知
+  if [ ! -f "$CRM_HOME/compose.yml" ]; then cs_state=nofile; return 0; fi
+  cs_have="$(sha256sum "$CRM_HOME/compose.yml" | cut -d' ' -f1)"
+  cs_rec="$(sed -n 1p "$(compose_record_path)" 2>/dev/null || true)"
+  [[ "$cs_rec" =~ ^[0-9a-f]{64}$ ]] || cs_rec=""
+  if [ "$cs_have" = "$cs_want" ]; then cs_state=same
+  elif [ -z "$cs_rec" ]; then cs_state=unknown
+  elif [ "$cs_have" = "$cs_rec" ]; then cs_state=old
+  else cs_state=local
+  fi
+}
+# 不一致时的一句话（先调 compose_state）
+compose_problem() {
+  local base
+  base="编排文件旧：$CRM_HOME/compose.yml 和正在跑的镜像（版本 ${cs_rev:0:12}）配套的$(compose_which)不一样（本机 ${cs_have:0:12}…，应为 ${cs_want:0:12}…）"
+  case "$cs_state" in
+    old) printf '%s。更新：sudo crm update-compose --operator <姓名>（先打印计划，加 --confirm 才换；先备份、核对能被 compose 解析再替换；不会自动替换）' "$base" ;;
+    local) printf '%s；本机这份还被手工改过（和装的时候那一版 %s… 也不一样），不会被覆盖。先看差别：sudo crm update-compose --diff；本机改的不要了再加 --overwrite-local' "$base" "${cs_rec:0:12}" ;;
+    unknown) printf '%s；不知道本机装的是哪一版（装机时还没有记录），可能手工改过。先看差别：sudo crm update-compose --diff；确认后加 --overwrite-local' "$base" ;;
+    nofile) printf '编排文件旧：没有 %s/compose.yml（应为 %s…，重跑 crm install 或 sudo crm update-compose --operator <姓名>）' "$CRM_HOME" "${cs_want:0:12}" ;;
+  esac
+}
+# 比对结果记在 .compose-state（一行：状态 本机 应为 记下的 版本号 时刻），给 harden-check 读（它不调 docker）
+compose_state_path() { printf '%s/.compose-state' "$CRM_HOME"; }
+compose_state_save() {
+  [ "$DRY" = 0 ] || return 0
+  printf '%s %s %s %s %s %s\n' "$cs_state" "${cs_have:--}" "${cs_want:--}" "${cs_rec:--}" "${cs_rev:--}" "$(utc_now)" > "$(compose_state_path)"
+}
+compose_state_load() {
+  local line
+  line="$(sed -n 1p "$(compose_state_path)" 2>/dev/null || true)"
+  [ -n "$line" ] || return 1
+  read -r cs_state cs_have cs_want cs_rec cs_rev cs_at <<< "$line"
+  case "$cs_state" in same | old | local | unknown | nofile | nolabel) ;; *) return 1 ;; esac
+  [ "$cs_have" != - ] || cs_have=""; [ "$cs_want" != - ] || cs_want=""; [ "$cs_rec" != - ] || cs_rec=""; [ "$cs_rev" != - ] || cs_rev=""
+  return 0
+}
+# crm update 每分钟调：不一致就告警（同一对"本机 / 应为"只发一次）；一致就补记录、清掉"告警过"
+compose_check() {
+  local pair
+  compose_state
+  compose_state_save
+  case "$cs_state" in
+    nolabel) return 0 ;;
+    same)
+      [ "$cs_rec" = "$cs_have" ] || compose_record
+      [ "$DRY" = 1 ] || rm -f "$(compose_alerted_path)"
+      return 0 ;;
+  esac
+  pair="$cs_state $cs_have $cs_want"
+  if [ "$(cat "$(compose_alerted_path)" 2>/dev/null || true)" = "$pair" ]; then
+    say "提醒（已告警过，不再重复发）：！！！$(compose_problem)"
+    return 0
+  fi
+  alert_mail compose "！！！$(compose_problem)"
+  [ "$DRY" = 1 ] || printf '%s\n' "$pair" > "$(compose_alerted_path)"
+}
+# 把正在跑的镜像里的编排文件取到 $1（标签里 gzip + base64 的全文），核对校验值等于 cs_want。不对返回 1
+compose_extract() {
+  local tag
+  tag="$(compose_tag)"
+  docker container inspect -f "{{index .Config.Labels \"$tag.gzb64\"}}" "$cs_cid" 2>/dev/null | base64 -d 2>/dev/null | gunzip -c > "$1" 2>/dev/null || return 1
+  [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$cs_want" ]
+}
+UPDATE_COMPOSE_USAGE="用法：sudo crm update-compose --check | --diff | --operator <姓名> [--overwrite-local] [--confirm]"
+cmd_update_compose() {
+  pin_crm_home update-compose
+  local op="" confirm=0 overwrite=0 mode="" new verdict public=0 bak have
+  UC_NEW=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --check) mode="check"; shift ;;
+      --diff) mode="diff"; shift ;;
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --overwrite-local) overwrite=1; shift ;;
+      --confirm) confirm=1; shift ;;
+      *) say "$UPDATE_COMPOSE_USAGE"; exit 2 ;;
+    esac
+  done
+  if [ -n "$mode" ]; then
+    [ -z "$op" ] && [ "$confirm" = 0 ] && [ "$overwrite" = 0 ] || { say "$UPDATE_COMPOSE_USAGE"; exit 2; }
+    [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm update-compose --$mode）"; exit 2; }
+    compose_state
+    if [ "$cs_state" = nolabel ]; then say "不比：crm-app 没在跑，或正在跑的镜像没带编排文件校验值（老镜像、本机构建的）"; exit 2; fi
+    if [ "$mode" = check ]; then
+      if [ "$cs_state" = same ]; then say "✓ 编排文件 $CRM_HOME/compose.yml 和正在跑的镜像（版本 ${cs_rev:0:12}）配套的$(compose_which)一致"; exit 0; fi
+      say "$(compose_problem)"; exit 1
+    fi
+    new="$(mktemp "$CRM_HOME/.compose.new.XXXXXX")"
+    if ! compose_extract "$new"; then rm -f "$new"; say "取不出镜像里的编排文件，或取出来的校验值不对（应为 ${cs_want:0:12}…）"; exit 1; fi
+    diff -u --label "本机 $CRM_HOME/compose.yml" --label "镜像 ${cs_rev:0:12} 里的$(compose_which)" "$CRM_HOME/compose.yml" "$new" || true
+    rm -f "$new"; exit 0
+  fi
+  check_operator update-compose "$op"
+  guard_paths
+  compose_state
+  case "$cs_state" in
+    nolabel) refuse update-compose "$op" "crm-app 没在跑，或正在跑的镜像没带编排文件（老镜像、本机构建的）：没有可换的版本" ;;
+    same) say "编排文件已经和正在跑的镜像（版本 ${cs_rev:0:12}）配套，不用换"; exit 0 ;;
+    local | unknown) [ "$overwrite" = 1 ] || refuse update-compose "$op" "$(compose_problem)" ;;
+  esac
+  deploy_lock || refuse update-compose "$op" "部署锁被占（crm update / rollback / restore 正在执行；$LOCK_BUSY_HINT），稍后再执行"
+  new="$(mktemp "$CRM_HOME/.compose.new.XXXXXX")"
+  # 下面任何一步失败都删掉临时文件；原来的 compose.yml 到替换那一步之前一个字节都不动（trap 里用全局变量：exit 时函数的局部变量不一定还在）
+  UC_NEW=$new
+  trap 'if [ -n "$UC_NEW" ]; then rm -f "$UC_NEW"; fi' EXIT
+  compose_extract "$new" || refuse update-compose "$op" "取不出镜像里的编排文件，或取出来的校验值不对（应为 ${cs_want:0:12}…）：没有替换，原文件没动"
+  # 和 crm update 一样按 compose 解析后的结果核对（叠同样的 compose.public.yml、同样的 .env），不过就不换
+  [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && public=1
+  if ! verdict="$(DC_MAIN="$new" crm_dc config -q 2>&1)"; then
+    refuse update-compose "$op" "新编排文件 docker compose 解析失败（$(printf '%s' "${verdict:-没有输出}" | tr '\n' ' ' | cut -c1-300)）：没有替换，原文件没动"
+  fi
+  verdict="$(DC_MAIN="$new" crm_dc config --format json 2>/dev/null | check_resolved "$public" "$(deploy_mode)")" || true
+  case "$verdict" in
+    OK*) ;;
+    *) refuse update-compose "$op" "新编排文件核对没通过（${verdict:-读不到核对结果}）：没有替换，原文件没动" ;;
+  esac
+  have="$cs_have"
+  say "编排文件更新计划：$CRM_HOME/compose.yml ${have:+${have:0:12}… }→ ${cs_want:0:12}…（镜像版本 ${cs_rev:0:12} 里的$(compose_which)，解析、核对通过）"
+  [ "$cs_state" = old ] || [ "$cs_state" = nofile ] || say "  注意：会覆盖本机的手工改动（--overwrite-local）；改了什么先看 sudo crm update-compose --diff"
+  say "  换完后下一轮 crm update（每分钟）按新编排重建配置有变化的应用容器；mysql、redis 不会自动重建（crm update 对它们用 --no-recreate），它们的改动按运维手册处理"
+  [ "$confirm" = 1 ] || { say "确认就加 --confirm 再执行一次"; exit 2; }
+  bak=""
+  if [ -f "$CRM_HOME/compose.yml" ]; then
+    bak="$CRM_HOME/compose.yml.bak-$(date -u '+%Y%m%dT%H%M%SZ')"
+    cp -p "$CRM_HOME/compose.yml" "$bak"
+    chmod --reference="$CRM_HOME/compose.yml" "$new"
+  else
+    chmod 644 "$new"
+  fi
+  mv -f "$new" "$CRM_HOME/compose.yml"
+  UC_NEW=""
+  trap - EXIT
+  compose_record
+  rm -f "$(compose_alerted_path)"
+  local note=""
+  [ "$overwrite" = 1 ] && [ "$cs_state" != old ] && note="，覆盖了本机改动"
+  # harden-check 读的比对结果马上改成"一致"（不等下一轮 crm update）
+  cs_state=same; cs_have="$cs_want"; cs_rec="$cs_want"; compose_state_save
+  say "✓ 已更新编排文件（${cs_want:0:12}…）${bak:+；旧文件备份为 $bak}"
+  server_audit update-compose "$op" "编排文件 ${have:0:12} → ${cs_want:0:12}（镜像版本 ${cs_rev:0:12}${bak:+，旧文件备份 ${bak##*/}}${note}）"
 }
 service_image_ref() {
   local cid img ref
@@ -2806,6 +3035,19 @@ harden_report() {
   # crm-a-batch#1#7（#300 审查 🟢1）：crm-app 不收、挪到一边的告警 / 审计
   v="$(ops_rejected_count)"
   if [ "$v" != 0 ]; then say "  提醒：rejected 有 $v 条：告警 / 审计 crm-app 不收（回 400），留在 $CRM_HOME/.ops-queue.rejected，人工补看见运维手册第 6 节"; n=$((n + 1)); fi
+  # 编排文件跟没跟上正在跑的镜像（crm-a-batch#3#7）：读 crm update 每分钟记下的比对结果（不调 docker），现场比对用 sudo crm update-compose --check
+  if compose_state_load; then
+    case "$cs_state" in
+      same) say "  ✓ 编排文件 $CRM_HOME/compose.yml 和正在跑的镜像（版本 ${cs_rev:0:12}）配套（crm update ${cs_at} UTC 比对）" ;;
+      nolabel) say "  （crm-app 没在跑，或镜像没带编排文件校验值：不查编排文件）" ;;
+      *) say "  提醒：$(compose_problem)（crm update ${cs_at} UTC 比对）"; n=$((n + 1)) ;;
+    esac
+    if [ "$cs_state" != nolabel ] && [ -f "$CRM_HOME/compose.yml" ] && [ "$(sha256sum "$CRM_HOME/compose.yml" | cut -d' ' -f1)" != "$cs_have" ]; then
+      say "  注意：本机编排文件在那次比对之后改过，下一轮 crm update 重新比对（现场看：sudo crm update-compose --check）"
+    fi
+  else
+    say "  （crm update 还没比对过编排文件：现场看 sudo crm update-compose --check）"
+  fi
   authorized_keys_report
   if [ "$n" = 0 ]; then say "加固检查：全部通过"; else say "加固检查：$n 条提醒（不挡安装和启动）"; fi
 }
@@ -3094,6 +3336,8 @@ crm_dc() {
     # 和 crm update 叠同样的文件（第 8 批 B8-1；也是 B7-1 ⑨ 的一半）：对公网开时叠 compose.public.yml（会话 Cookie 一律 Secure、后台地址没填按域名），
     # 回滚后（crm rollback 写的 compose.rollback.yml 在）叠它，这样 restore / rollback 起的容器和 update 起的是同一份配置、不会被下一次 update 重建
     local files=(-f "$CRM_HOME/compose.yml")
+    # DC_MAIN：crm update-compose 先拿新编排文件代替 compose.yml 解析一遍（不是环境变量，不会被上面清掉，也不会传给 compose）
+    if [ -n "${DC_MAIN:-}" ]; then files=(-f "$DC_MAIN"); fi
     if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && [ -f "$CRM_HOME/compose.public.yml" ]; then
       files+=(-f "$CRM_HOME/compose.public.yml")
       [ -n "$(env_value CRM_ADMIN_URL)" ] || export CRM_ADMIN_URL="https://$(env_value CRM_DOMAIN)/admin"
@@ -4188,6 +4432,7 @@ main() {
     update) shift; cmd_update "$@" ;;
     setup) shift; cmd_setup "$@" ;;
     rollback) shift; cmd_rollback "$@" ;;
+    update-compose) shift; cmd_update_compose "$@" ;;
     operators) shift; cmd_operators "$@" ;;
     harden-check) shift; cmd_harden_check "$@" ;;
     connlimit) shift; cmd_connlimit "$@" ;;
