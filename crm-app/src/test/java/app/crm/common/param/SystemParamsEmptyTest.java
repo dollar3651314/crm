@@ -14,9 +14,30 @@ import org.springframework.mock.env.MockEnvironment;
  */
 class SystemParamsEmptyTest {
   static SystemParams withProfiles(String... profiles) {
+    return withEnv("US", profiles);
+  }
+
+  static SystemParams withEnv(String countries, String... profiles) {
     MockEnvironment env = new MockEnvironment();
     env.setActiveProfiles(profiles);
-    return new SystemParams(null, null, null, "US", 30, false, env);
+    return new SystemParams(null, null, null, countries, 30, false, env);
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#1#2（Amos 2026-12-31 定：所有国家都能注册，由审核人员人工过滤）：生产 .env 写 NONE = 空名单，任何国家都能注册；后台也允许设成空")
+  void 生产写NONE() {
+    for (String v : new String[] {"NONE", " none "}) {
+      SystemParams prod = withEnv(v, "prod");
+      assertThat(prod.excludedCountries()).as(v).isEmpty();
+      assertThat(prod.allowEmptyCountries()).as(v).isTrue();
+      var ex = new app.crm.common.guard.ExcludedCountries(prod);
+      for (String c : new String[] {"US", "KP", "IR", "CN", "DE"}) assertThat(ex.contains(c)).as(c).isFalse();
+      assertThat(ex.codes()).doesNotContain("NONE");
+    }
+    // 没写 NONE 的生产照旧：有名单、后台不许空
+    SystemParams listed = withEnv("US,KP", "prod");
+    assertThat(listed.excludedCountries()).containsExactly("KP", "US");
+    assertThat(listed.allowEmptyCountries()).isFalse();
   }
 
   @Test
