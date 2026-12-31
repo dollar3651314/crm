@@ -56,6 +56,7 @@ import ts from 'typescript';
  *   动态拼出来的名字（globalThis['Reg' + 'Exp']、str['mat' + 'ch']）；登记的理由写得不实（靠审查）。
  */
 export const HAND_SCAN = {
+  'check-revert-proof.mjs': '读的是 git diff 的文本（按行）和 PR 正文 Markdown（按行找一节）；SQL 在 Java 字符串里、node 里没有可用的 Java 解析器，正则只用来认 FOR UPDATE / FOR SHARE / status 条件 / UPDATE / LockOrder 这几个词，宁可多报（误报写"不适用（原因）"）',
   'check-checks.mjs': '测试文件的白名单检查是早于本条的手写词法（lex）+ 正则，规则只认一种写法、宁可误报；ci.yml 已用 yaml 解析器、认正则用 typescript。lex 部分改成 TypeScript 编译器 API 记在项目索引第 9 节待办（PR #21 第 2 轮复审 🟢4）',
   'company-report.mjs': '不读源码：只用一个正则去掉 GITHUB_API_URL 末尾的斜杠，读的是环境变量里的网址',
   'check-coverage.mjs': '对照表是 JSON（JSON.parse）、报告是 JUnit XML；正则只用来认用例名里的 AC 编号、按行扫 Java / Kotlin / TS 测试源码里的跳过写法做静态兜底，真正的"跑过并通过"按测试报告核对',
