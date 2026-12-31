@@ -152,6 +152,13 @@ class SystemParamsTest extends AdminTestSupport {
     assertThat(params.largeAmount()).isEqualByComparingTo("8000.50");
     body(save(SystemParams.LARGE_TIER, "30000.00", "每档调高", c).andExpect(status().isOk()));
     assertThat(params.largeTier()).isEqualByComparingTo("30000");
+    // crm-a-batch#1#9（#304 审查 🟡1）：注册按地址的两个上限，测试配置 .env 是 1000 / 1000；先调小每小时的、再调小每天的（每小时不能大于每天），读的地方马上是新值
+    assertThat(item(l, SystemParams.REGISTER_IP_PER_HOUR).get("source").asString()).isEqualTo("ENV");
+    assertThat(item(l, SystemParams.REGISTER_IP_PER_HOUR).get("value").asString()).isEqualTo("1000");
+    body(save(SystemParams.REGISTER_IP_PER_HOUR, "25", "推介会现场共用一个出口", c).andExpect(status().isOk()));
+    assertThat(params.registerIpPerHour()).isEqualTo(25);
+    body(save(SystemParams.REGISTER_IP_PER_DAY, "80", "推介会当天", c).andExpect(status().isOk()));
+    assertThat(params.registerIpPerDay()).isEqualTo(80);
 
     JsonNode after = body(getAs(BASE, IP, c).andExpect(status().isOk()));
     assertThat(item(after, SystemParams.LARGE_AMOUNT).get("value").asString()).isEqualTo("8000.50");
@@ -159,7 +166,7 @@ class SystemParamsTest extends AdminTestSupport {
     for (JsonNode i : after.get("items")) assertThat(i.get("source").asString()).as(i.get("key").asString()).isEqualTo("ADMIN");
 
     List<Map<String, Object>> rows = audits("改系统参数");
-    assertThat(rows).hasSize(5);
+    assertThat(rows).hasSize(7);
     Map<String, Object> first = rows.get(0);
     assertThat(first.get("object_type")).isEqualTo("sys_param");
     assertThat(first.get("object_id")).isEqualTo(SystemParams.ACCOUNT_LIMIT);
@@ -309,12 +316,14 @@ class SystemParamsTest extends AdminTestSupport {
     Cookie c = login(sa, IP);
     body(save(SystemParams.ACCOUNT_LIMIT, "7", "导入前先改", c).andExpect(status().isOk()));
     List<String> done = params.importFromEnv();
-    assertThat(done).containsExactly(SystemParams.EXCLUDED_COUNTRIES, SystemParams.LARGE_AMOUNT, SystemParams.LARGE_TIER, SystemParams.CLAIM_MINUTES);
+    assertThat(done).containsExactly(SystemParams.EXCLUDED_COUNTRIES, SystemParams.LARGE_AMOUNT, SystemParams.LARGE_TIER, SystemParams.CLAIM_MINUTES,
+        SystemParams.REGISTER_IP_PER_HOUR, SystemParams.REGISTER_IP_PER_DAY);
+    assertThat(row(SystemParams.REGISTER_IP_PER_HOUR)).as("注册上限从 .env 导入").isEqualTo("1000");
     assertThat(params.accountLimit()).as("后台改过的不被盖掉").isEqualTo(7);
     assertThat(jdbc.queryForObject("SELECT param_value FROM sys_param WHERE param_key = ?", String.class, SystemParams.CLAIM_MINUTES)).isEqualTo("30");
     assertThat(jdbc.queryForObject("SELECT param_value FROM sys_param WHERE param_key = ?", String.class, SystemParams.EXCLUDED_COUNTRIES)).contains("FR").startsWith("AT,");
     List<Map<String, Object>> rows = audits("导入系统参数");
-    assertThat(rows).hasSize(4);
+    assertThat(rows).hasSize(6);
     List<String> sources = new ArrayList<>();
     for (Map<String, Object> r : rows) {
       assertThat(r.get("actor_type")).isEqualTo("SYSTEM");
@@ -326,7 +335,7 @@ class SystemParamsTest extends AdminTestSupport {
     assertThat(sources.get(1)).contains("DEFAULT");
     for (SystemParams.Item i : params.list()) assertThat(i.source()).as(i.key()).isEqualTo(SystemParams.Source.ADMIN);
     assertThat(params.importFromEnv()).isEmpty();
-    assertThat(audits("导入系统参数")).hasSize(4);
+    assertThat(audits("导入系统参数")).hasSize(6);
   }
 
   @Test
@@ -443,5 +452,52 @@ class SystemParamsTest extends AdminTestSupport {
     assertThat(body).contains("FJ,US").contains("不排除任何国家");
     body(save(SystemParams.EXCLUDED_COUNTRIES, "KP", "再填回去", c).andExpect(status().isOk()));
     assertThat(excluded.codes()).containsExactly("KP");
+  }
+
+  @Test
+  @DisplayName("crm-a-batch#1#9（#304 审查 🟡1）注册按地址上限：每小时的不能大于每天的（改哪一个都按另一个现在的值核）、范围 1～10000 / 1～100000，被拒 400、值不变、不记审计；只有超管能改")
+  void 注册上限() throws Exception {
+    Staff sa = staff("sa", "参数超管戊");
+    Cookie c = login(sa, IP);
+    // .env 是 1000 / 1000：先把每天调成 30 不行（每小时 1000 比它大），要先调每小时
+    long n0 = auditCount();
+    JsonNode first = body(save(SystemParams.REGISTER_IP_PER_DAY, "30", "每天 30", c).andExpect(status().isBadRequest()));
+    assertThat(first.get("reason").asString()).isEqualTo(SystemParams.HOUR_OVER_DAY);
+    assertThat(row(SystemParams.REGISTER_IP_PER_DAY)).isEqualTo("-");
+    assertThat(auditCount()).as("被拒不记审计").isEqualTo(n0);
+    body(save(SystemParams.REGISTER_IP_PER_HOUR, "10", "每小时 10", c).andExpect(status().isOk()));
+    body(save(SystemParams.REGISTER_IP_PER_DAY, "30", "每天 30", c).andExpect(status().isOk()));
+    long n = auditCount();
+    JsonNode over = body(save(SystemParams.REGISTER_IP_PER_HOUR, "31", "每小时比每天还多", c).andExpect(status().isBadRequest()));
+    assertThat(over.get("code").asString()).isEqualTo("PARAM_INVALID");
+    assertThat(over.get("reason").asString()).isEqualTo(SystemParams.HOUR_OVER_DAY);
+    assertThat(over.get("hour").asInt()).isEqualTo(31);
+    assertThat(over.get("day").asInt()).isEqualTo(30);
+    assertThat(row(SystemParams.REGISTER_IP_PER_HOUR)).isEqualTo("10");
+    assertThat(auditCount()).as("被拒不记审计").isEqualTo(n);
+    body(save(SystemParams.REGISTER_IP_PER_HOUR, "30", "等于每天的可以", c).andExpect(status().isOk()));
+    JsonNode under = body(save(SystemParams.REGISTER_IP_PER_DAY, "29", "每天比每小时还少", c).andExpect(status().isBadRequest()));
+    assertThat(under.get("reason").asString()).isEqualTo(SystemParams.HOUR_OVER_DAY);
+    assertThat(row(SystemParams.REGISTER_IP_PER_DAY)).isEqualTo("30");
+    for (String[] bad : new String[][] {{SystemParams.REGISTER_IP_PER_HOUR, "0"}, {SystemParams.REGISTER_IP_PER_HOUR, "10001"}, {SystemParams.REGISTER_IP_PER_HOUR, "-1"},
+        {SystemParams.REGISTER_IP_PER_HOUR, "2.5"}, {SystemParams.REGISTER_IP_PER_DAY, "0"}, {SystemParams.REGISTER_IP_PER_DAY, "100001"}, {SystemParams.REGISTER_IP_PER_DAY, "abc"}}) {
+      JsonNode b = body(save(bad[0], bad[1], "越界", c).andExpect(status().isBadRequest()));
+      assertThat(b.get("code").asString()).as(bad[0] + "=" + bad[1]).isEqualTo("PARAM_INVALID");
+    }
+    assertThat(row(SystemParams.REGISTER_IP_PER_HOUR)).isEqualTo("30");
+    assertThat(row(SystemParams.REGISTER_IP_PER_DAY)).isEqualTo("30");
+    assertThat(auditCount()).as("越界都不记审计").isEqualTo(n + 1);
+    // 手工 SQL 把每天写得比每小时小：读的时候每天按每小时的算（不会出现"每天的上限比每小时还紧"）
+    jdbc.update("UPDATE sys_param SET param_value = '5' WHERE param_key = ?", SystemParams.REGISTER_IP_PER_DAY);
+    params.refresh();
+    assertThat(params.registerIpPerHour()).isEqualTo(30);
+    assertThat(params.registerIpPerDay()).isEqualTo(30);
+    // 非超管：403（权限和别的系统参数一样）
+    Staff ops = staff("op", "参数运营己");
+    Cookie oc = login(ops, IP);
+    long n5 = auditCount();
+    save(SystemParams.REGISTER_IP_PER_HOUR, "5", "运营想改", oc).andExpect(status().isForbidden());
+    assertThat(auditCount()).isEqualTo(n5);
+    assertThat(row(SystemParams.REGISTER_IP_PER_HOUR)).isEqualTo("30");
   }
 }

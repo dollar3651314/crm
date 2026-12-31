@@ -67,7 +67,9 @@ class SystemParamsController {
     superOnly(AdminContext.of(req), "GET /api/admin/settings/params");
     return Map.of("items", params.list().stream().map(SystemParamsController::item).toList(),
         "limits", Map.of("accountMin", SystemParams.ACCOUNT_LIMIT_MIN, "accountMax", SystemParams.ACCOUNT_LIMIT_MAX,
-            "claimMin", SystemParams.CLAIM_MINUTES_MIN, "claimMax", SystemParams.CLAIM_MINUTES_MAX, "allowEmptyCountries", params.allowEmptyCountries()));
+            "claimMin", SystemParams.CLAIM_MINUTES_MIN, "claimMax", SystemParams.CLAIM_MINUTES_MAX, "allowEmptyCountries", params.allowEmptyCountries(),
+            // crm-a-batch#1#9：注册按地址上限的范围（每小时的不能大于每天的，后端另核）
+            "regMin", SystemParams.REGISTER_IP_MIN, "regHourMax", SystemParams.REGISTER_IP_HOUR_MAX, "regDayMax", SystemParams.REGISTER_IP_DAY_MAX));
   }
 
   @PutMapping("/api/admin/settings/params/{key}")
