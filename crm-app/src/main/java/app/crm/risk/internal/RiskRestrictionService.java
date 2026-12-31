@@ -529,7 +529,7 @@ public class RiskRestrictionService implements Restrictions {
     m.put("customerId", rs.getLong("customer_id"));
     m.put("type", rs.getString("type"));
     m.put("status", rs.getString("status"));
-    m.put("reason", rs.getString("reason"));
+    m.put("reason", app.crm.common.text.WalletMask.mask(rs.getString("reason"))); // LB-11（crm-scope-fix#2）
     m.put("addedByType", rs.getString("added_by_type"));
     m.put("addedById", rs.getObject("added_by_id"));
     m.put("addedByName", rs.getString("added_by_name"));
@@ -555,7 +555,7 @@ public class RiskRestrictionService implements Restrictions {
     m.put("customerId", r.customerId());
     m.put("type", r.type());
     m.put("status", r.status());
-    m.put("reason", r.reason());
+    m.put("reason", app.crm.common.text.WalletMask.mask(r.reason())); // LB-11（crm-scope-fix#2）
     m.put("addedByType", r.addedByType());
     m.put("addedById", r.addedById());
     m.put("addedByName", r.addedByName());
