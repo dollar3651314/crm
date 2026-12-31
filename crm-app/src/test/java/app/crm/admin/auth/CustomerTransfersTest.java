@@ -69,6 +69,14 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     return id;
   }
 
+  /** 路径原样发（已编码的 %23 不再编码一次；浏览器里前端用 encodeURIComponent 拼出来就是这样） */
+  MockHttpServletResponse rawUri(String path, Who by) throws Exception {
+    return mvc.perform(get(java.net.URI.create(path)).with(r -> {
+      r.setRemoteAddr(OFFICE_IP);
+      return r;
+    }).cookie(by.c())).andReturn().getResponse();
+  }
+
   MockHttpServletResponse raw(String path, Who by) throws Exception {
     return mvc.perform(get(path).with(r -> {
       r.setRemoteAddr(OFFICE_IP);
@@ -179,6 +187,17 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     assertThat(raw("/api/admin/customers/" + c + "/transfers/no/" + theirNo, cs).getStatus()).isEqualTo(404);
     assertThat(raw("/api/admin/customers/" + c + "/transfers/no/NOPE", cs).getStatus()).isEqualTo(404);
     assertThat(denials(cs)).as("范围内别的客户的单号、不存在的单号：只 404 不记越权").isEqualTo(d2);
+    // #294 审查 🟡5（crm-a-batch#2#5）：按单号看详情和列表关键字同一口径，认 CRM#单号、#单号（不分大小写、前后空白）
+    for (String k : List.of("CRM%23" + leg1No, "crm%23" + parentNo, "%23" + parentNo, "%20CRM%23%20" + leg1No + "%20")) {
+      MockHttpServletResponse r = rawUri("/api/admin/customers/" + c + "/transfers/no/" + k, cs);
+      assertThat(r.getStatus()).as("按单号 %s 看详情", k).isEqualTo(200);
+      assertThat(AdminTestSupport.JSON.readTree(r.getContentAsString()).get("id").asLong()).isEqualTo(parent);
+    }
+    assertThat(customerTransfers.detailByNo(kh0, c, " CRM#" + leg1No + " ").get("id")).as("服务层同样认").isEqualTo(parent);
+    long d3 = denials(cs);
+    assertThat(rawUri("/api/admin/customers/" + c + "/transfers/no/CRM%23" + theirNo, cs).getStatus()).as("去掉前缀后是别的客户的单：照样 404").isEqualTo(404);
+    assertThat(rawUri("/api/admin/customers/" + c + "/transfers/no/CRM%23", cs).getStatus()).as("只有前缀没有单号：404").isEqualTo(404);
+    assertThat(denials(cs)).isEqualTo(d3);
     // ② 人工处理人和原因：读审计里最近一次标完成 / 标失败（后一次为准），原因里的地址打码
     jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, reason, high_risk)"
         + " VALUES ('STAFF', ?, '财务甲', ?, '资金', 'fund_tx', ?, '资金单标完成', '先标完成', 1)", cs.id(), Timestamp.valueOf(now.minusMinutes(9)), String.valueOf(recent.get(0)));
@@ -223,6 +242,23 @@ class CustomerTransfersTest extends ApprovalTestSupport {
       Map<String, Object> row = customerTransfers.list(kh, c, 10, null, "all", null, null, "TRANSFER_PARENT", null, null).items().get(0);
       assertThat((BigDecimal) row.get("debtRepaid")).isEqualByComparingTo("40.00");
       assertThat(customerTransfers.detail(kh, c, recent.get(1))).as("别的状态不放").doesNotContainKey("debtRepaid");
+      // #294 审查 🟡6（crm-a-batch#2#5）：一页一次批量查，几张"部分完成·已归还欠款"的父单各算各的；没有流水的是 0
+      long p2 = tx(c, "TRANSFER_PARENT", "PARTIAL_DEBT_REPAID", 5100288L, 5100231L, null, null, "80.00", now.minusMinutes(30));
+      long p2leg1 = tx(c, "TRANSFER_CHILD", "DONE", 5100288L, null, p2, 1, "80.00", now.minusMinutes(30));
+      long p3 = tx(c, "TRANSFER_PARENT", "PARTIAL_DEBT_REPAID", 5100288L, 5100231L, null, null, "60.00", now.minusMinutes(20));
+      tx(c, "TRANSFER_CHILD", "DONE", 5100288L, null, p3, 1, "60.00", now.minusMinutes(20));
+      jdbc.update("INSERT INTO wallet_ledger (wallet_id, fund_tx_id, kind, before_balance, delta, after_balance, before_frozen, after_frozen, before_debt, after_debt, at_utc)"
+          + " VALUES (?, ?, 'REPAY', 80, -12.5, 67.5, 0, 0, 12.5, 0, ?), (?, ?, 'REPAY', 0, 0, 0, 0, 0, 3, 1, ?)",
+          wallet, p2leg1, Timestamp.valueOf(now), wallet, p2leg1, Timestamp.valueOf(now));
+      Map<Long, BigDecimal> got = new java.util.HashMap<>();
+      for (Map<String, Object> m : customerTransfers.list(kh, c, 10, null, "all", null, null, "TRANSFER_PARENT", null, null).items()) {
+        got.put(((Number) m.get("id")).longValue(), (BigDecimal) m.get("debtRepaid"));
+      }
+      assertThat(got).hasSize(3);
+      assertThat(got.get(parent)).isEqualByComparingTo("40.00");
+      assertThat(got.get(p2)).as("12.5 + 2").isEqualByComparingTo("14.50");
+      assertThat(got.get(p3)).as("没有流水记 0").isEqualByComparingTo("0");
+      assertThat((BigDecimal) customerTransfers.detail(kh, c, p2).get("debtRepaid")).as("详情和列表同一个数").isEqualByComparingTo("14.50");
       st.setRollbackOnly();
     });
   }
