@@ -2,6 +2,7 @@
 # 生产机主流程演示（第 8 批 B8-1，C166）：在 CI 的一次性 Ubuntu 虚拟机上，照 Amos 在空机器上的顺序真跑一遍
 #   ① sudo crm install --production → ② sudo crm setup（中文向导，隐藏输入）→ ③ 定时器的 crm update 拉镜像、第一次启动
 #   → ④ sudo crm operators list → ⑤ 再发一版、定时器换上 → ⑥ sudo crm rollback --confirm 回到上一版 → ⑦ sudo crm update --resume 回到最新版
+#   → ⑦b 编排文件跟上镜像：发一版编排改过的 → 告警一次、update-compose --check 报旧 → sudo crm update-compose --confirm 换上（crm-a-batch#3#7）
 #   → ⑧ sudo crm admin-ip → ⑨ sudo crm loadtest seed / run（上线前压测）→ crm admin-init 建首位超管 → 之后压测按已上线拒
 # 只在 CI 里跑（会写 /opt/crm、/etc/systemd、开 crm 的定时器、装 auditd 锁 loginuid、占 80 / 443），本机和服务器上都不要跑。
 #
@@ -12,7 +13,7 @@
 #   - 外部密钥：setup 里输的全是假值（.invalid 域名、写明 fake 的字符串），不连真 MT5、TopUP、Resend、Healthchecks；
 #     发信服务器另外改成 smtp.mainflow.invalid（CRM_SMTP_HOST，不是 setup 的项），免得拿假钥匙去连 Resend
 #   - 执行人核对：CI 的虚拟机既不是 SSH 登录、也不是控制台终端，真核对一定拒绝（deploy/crm.test.mjs 测了每条路）。
-#     rollback、update --resume 这两步 source 装好的 /opt/crm/crm、只把 check_operator 换成放行再调 main，别的逻辑原样执行
+#     rollback、update --resume、update-compose 这几步 source 装好的 /opt/crm/crm、只把 check_operator 换成放行再调 main，别的逻辑原样执行
 #   - 证书：没有 Let's Encrypt，web 的 80 只回答证书验证、别的回 503（健康检查照常通过），443 不验
 #   - 对外端口（crm-ci-443#1）：runner 上 80 / 443 被别的进程占着时（#172、#177 见过 outbound-proxy 占 443），crm update 按约定不替别人停、
 #     不启动。这里先探 80 / 443，被占就打印占用进程，挑一对空闲高端口，只改装好的 /opt/crm/compose.public.yml 两行映射（改成 127.0.0.1:<高端口>，过得了 B8-5 的对外端口核对）和 /opt/crm/crm 里
@@ -30,11 +31,18 @@ step() { printf '\n==== %s\n' "$*"; }
 fail() { printf '主流程失败：%s\n' "$*"; exit 1; }
 
 # 推一版：每个应用镜像加一层带版本号标签的镜像（record_release 从 org.opencontainers.image.revision 读版本号），推成 production 标签
+# 编排文件标签同 ci.yml 的 image job（crm-a-batch#3#7，只在 crm-app 上）：生产那一份默认取仓库里的 deploy/compose.prod.yml，COMPOSE_PROD_SRC 可换成改过的一份
+compose_label_lines() {
+  local prod="${COMPOSE_PROD_SRC:-deploy/compose.prod.yml}"
+  printf 'LABEL app.crm.deploy-compose.sha256="%s" app.crm.deploy-compose.gzb64="%s"\n' "$(sha256sum deploy/compose.yml | cut -d' ' -f1)" "$(gzip -9nc deploy/compose.yml | base64 -w0)"
+  printf 'LABEL app.crm.deploy-compose-prod.sha256="%s" app.crm.deploy-compose-prod.gzb64="%s"\n' "$(sha256sum "$prod" | cut -d' ' -f1)" "$(gzip -9nc "$prod" | base64 -w0)"
+}
 publish() { # $1 版本号（7 位十六进制）
   local s
   for s in crm-app crm-mt-gateway crm-web; do
     # 工具校验值标签同 ci.yml 的 image job（crm update 拿它比对 /opt/crm/crm）
-    printf 'FROM %s:local\nLABEL org.opencontainers.image.revision=%s app.crm.deploy-tool.sha256=%s\n' "$s" "$1" "$(sha256sum deploy/crm | cut -d' ' -f1)" | docker build -q -t "$REG/$s:production" - >/dev/null
+    { printf 'FROM %s:local\nLABEL org.opencontainers.image.revision=%s app.crm.deploy-tool.sha256=%s\n' "$s" "$1" "$(sha256sum deploy/crm | cut -d' ' -f1)"
+      if [ "$s" = crm-app ]; then compose_label_lines; fi; } | docker build -q -t "$REG/$s:production" - >/dev/null
     docker push -q "$REG/$s:production" >/dev/null
   done
   echo "已推 $1 → $REG/crm-*:production"
@@ -267,6 +275,34 @@ app_healthy || fail "恢复后 crm-app 不健康"
 sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加文件还在"
 queue_empty
 echo "✓ 恢复自动更新的审计已报进 crm-app"
+
+step "⑦b 编排文件跟上镜像（crm-a-batch#3#7）：装好时一致 → 发一版编排改过的 → 告警只发一次、--check 报旧 → update-compose 先计划再 --confirm → 一致"
+out=$(lock_retry $CRM update-compose --check) || fail "装好后编排文件应和镜像里的生产编排一致：$out"
+echo "$out"
+cmp_dir=$(mktemp -d)
+cp deploy/compose.prod.yml "$cmp_dir/compose.prod.yml"
+printf '\n# 主流程 ⑦b：编排改过一版（crm-a-batch#3#7；只多一行注释，容器配置不变）\n' >> "$cmp_dir/compose.prod.yml"
+t7b="$(date '+%Y-%m-%d %H:%M:%S')"
+COMPOSE_PROD_SRC="$cmp_dir/compose.prod.yml" publish 3333333
+wait_for 600 "换上第三版" rev_is 3333333
+set +e; out=$(lock_retry $CRM update-compose --check); rc=$?; set -e
+[ "$rc" = 1 ] && grep -q '编排文件旧' <<<"$out" || fail "换上编排改过的一版后 --check 应报编排文件旧、退出码 1（实际 $rc）：$out"
+# 再过两轮定时更新，告警还是只有一条（同一对"本机 / 应为"只发一次）
+sleep 130
+n=$(sudo journalctl -u crm-deploy.service --since "$t7b" --no-pager -o cat | grep -c '告警：！！！编排文件旧' || true)
+[ "$n" = 1 ] || { sudo journalctl -u crm-deploy.service --since "$t7b" --no-pager -o cat | grep -E '编排文件旧' || true; fail "编排文件旧的告警应只发 1 次（实际 $n 次）"; }
+grep -q '已告警过，不再重复发' <<<"$(sudo journalctl -u crm-deploy.service --since "$t7b" --no-pager -o cat)" || fail "后面几轮没有\"已告警过\"的提醒"
+set +e; lock_retry as_operator update-compose --operator CI; rc=$?; set -e
+[ "$rc" = 2 ] || fail "不带 --confirm 应只打印计划、退出码 2（实际 $rc）"
+sudo cmp -s deploy/compose.prod.yml "$HOME_DIR/compose.yml" || fail "只打印计划时编排文件被动了"
+lock_retry as_operator update-compose --operator CI --confirm || fail "update-compose 没成功"
+sudo cmp -s "$cmp_dir/compose.prod.yml" "$HOME_DIR/compose.yml" || fail "换上的编排文件不是镜像里那一份"
+bak=$(sudo sh -c "ls $HOME_DIR/compose.yml.bak-* 2>/dev/null | tail -n 1")
+[ -n "$bak" ] && sudo cmp -s deploy/compose.prod.yml "$bak" || fail "旧编排文件没备份（$bak）"
+lock_retry $CRM update-compose --check || fail "换完后 --check 应报一致"
+app_healthy || fail "换完编排文件后 crm-app 不健康"
+queue_empty
+echo "✓ 编排文件告警只发一次、update-compose 换上后一致，告警和审计已报进 crm-app"
 
 step "⑧ sudo crm admin-ip（prod-blockers#1）：生产白名单空表拒登 → add 后能过白名单 → 删最后一行要 --allow-empty"
 # 在 crm-app 容器里直接发后台登录（来源 127.0.0.1，不经 web）。不经 web 的原因：生产模板开了 CRM_WEB_PUBLIC=1，CI 没证书时 web 的 80 只回答证书验证、
