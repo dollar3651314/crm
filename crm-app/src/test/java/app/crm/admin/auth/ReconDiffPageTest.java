@@ -324,8 +324,12 @@ class ReconDiffPageTest extends ApprovalTestSupport {
         .andExpect(jsonPath("$.code").value("DIFF_NO_AMOUNT"));
     assertThat(allAudits()).isEqualTo(a1);
     assertThat(balance(ib, Wallets.COMMISSION)).isEqualByComparingTo("10.00");
-    post(BASE + "/" + up + "/close", f1, Map.of("reason", "成交量变大，IB 没多拿")).andExpect(status().isOk());
+    // 处理原因里的钱包地址：差异页上只留前 6 后 4（LB-11，crm-scope-fix#3，#283 审查 🟡2），库里原文不动
+    String why = "成交量变大，IB 没多拿；IB 报的地址 0x52908400098527886E0F7030069857D2E4169EE7";
+    post(BASE + "/" + up + "/close", f1, Map.of("reason", why)).andExpect(status().isOk());
     assertThat(diffStatus(up)).isEqualTo("DONE");
+    assertThat(list(f1, upRef).get("items").get(0).get("handleReason").asString()).isEqualTo("成交量变大，IB 没多拿；IB 报的地址 0x5290…9EE7");
+    assertThat(jdbc.queryForObject("SELECT handle_reason FROM recon_diff WHERE id = ?", String.class, up)).isEqualTo(why);
   }
 
   @Test

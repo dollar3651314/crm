@@ -325,8 +325,8 @@ public class IbMoveService {
       // 方案没有生效版本：没有上限
     }
     out.put("chains", chainsView(o.draft().chains(), caps));
-    out.put("reason", o.reason());
-    out.put("rejectReason", o.rejectReason());
+    out.put("reason", app.crm.common.text.WalletMask.mask(o.reason())); // LB-11（crm-scope-fix#3）
+    out.put("rejectReason", app.crm.common.text.WalletMask.mask(o.rejectReason()));
     out.put("initiator", jdbc.queryForList("SELECT name FROM staff WHERE id = ?", String.class, o.initiatorStaffId()).stream().findFirst().orElse(null));
     out.put("createdAt", o.createdAt().toString().replace('T', ' '));
     out.put("effectiveServer", o.effectiveServer() == null ? null : o.effectiveServer().toString().replace('T', ' '));

@@ -449,8 +449,8 @@ public class IbApplyService {
     out.put("customer", Map.of("no", c.no(), "name", c.name() == null ? "" : c.name()));
     boolean verified = customers.kycVerified(a.customerId());
     out.put("verified", verified);
-    out.put("reason", a.reason());
-    out.put("rejectReason", a.rejectReason());
+    out.put("reason", app.crm.common.text.WalletMask.mask(a.reason())); // LB-11（crm-scope-fix#3）
+    out.put("rejectReason", app.crm.common.text.WalletMask.mask(a.rejectReason()));
     Long defaultNode = defaultParentNode(c.parentIbId());
     out.put("defaultParent", ibView(defaultNode));
     out.put("parent", ibView(a.parentIbId()));
@@ -492,7 +492,7 @@ public class IbApplyService {
       if (r.no().equals(a.no())) continue;
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("no", r.no());
-      m.put("reason", r.rejectReason());
+      m.put("reason", app.crm.common.text.WalletMask.mask(r.rejectReason())); // LB-11（crm-scope-fix#3）
       m.put("at", r.finishedAt() == null ? null : r.finishedAt().toString().replace('T', ' '));
       Map<String, Object> ra = approvalByNo(r.no());
       m.put("by", ra == null ? null : ra.get("finishedByName"));

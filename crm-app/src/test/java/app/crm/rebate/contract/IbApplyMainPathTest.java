@@ -175,8 +175,8 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
   void nonAdminSelfIbApplyRefused() {
     Front f = new Front();
     Reviewer li = staff("销售运营李四", "KH-14", "SP-08");
-    String no = (String) apply.submit(ctx(li, "ALL"), new SubmitReq(f.rina, f.cNo(), null, f.rows("1.00", "3.00", "4.00", "2.00"), "做得好",
-        UUID.randomUUID().toString())).get("no");
+    String no = (String) apply.submit(ctx(li, "ALL"), new SubmitReq(f.rina, f.cNo(), null, f.rows("1.00", "3.00", "4.00", "2.00"),
+        "客户钱包 0x52908400098527886E0F7030069857D2E4169EE7", UUID.randomUUID().toString())).get("no");
     long id = approvalId(no);
     int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
     int alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class);
@@ -191,7 +191,22 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
     // 收尾：别人退回，放开在审登记（不挡后面的用例）
     tx(() -> center.claim(f.o1, id));
     tx(() -> {
-      center.reject(f.o1, id, "用例收尾");
+      center.reject(f.o1, id, "用例收尾，入金地址 Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv 对不上");
+      return null;
+    });
+    // 原因里带钱包地址（LB-11，crm-scope-fix#3 遗留 ④）：申请详情的发起原因、驳回原因，再次申请时的历次驳回记录都只留前 6 后 4
+    AdminContext o1 = ctx(f.o1, "ALL");
+    Map<String, Object> d = apply.detail(o1, no);
+    assertThat(d.get("reason")).isEqualTo("客户钱包 0x5290…9EE7");
+    assertThat(d.get("rejectReason")).isEqualTo("用例收尾，入金地址 Tvd9ER…eSZv 对不上");
+    String again = f.submit(f.rows("1.00", "3.00", "4.00", "2.00"));
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> before = (List<Map<String, Object>>) apply.detail(o1, again).get("rejectedBefore");
+    assertThat(before).extracting(m -> m.get("reason")).containsExactly("用例收尾，入金地址 Tvd9ER…eSZv 对不上");
+    long id2 = approvalId(again);
+    tx(() -> center.claim(f.o1, id2));
+    tx(() -> {
+      center.reject(f.o1, id2, "用例收尾");
       return null;
     });
   }

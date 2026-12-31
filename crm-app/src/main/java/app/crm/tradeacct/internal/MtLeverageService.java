@@ -448,12 +448,12 @@ public class MtLeverageService {
     m.put("from", rs.getInt(4));
     m.put("to", rs.getInt(5));
     m.put("status", rs.getString(6));
-    m.put("reason", rs.getString(7));
+    m.put("reason", app.crm.common.text.WalletMask.mask(rs.getString(7))); // LB-11（crm-scope-fix#3）
     m.put("error", rs.getString(8));
     m.put("createdAt", rs.getTimestamp(9).toLocalDateTime());
     m.put("finishedAt", rs.getTimestamp(10) == null ? null : rs.getTimestamp(10).toLocalDateTime());
     m.put("approvalStatus", rs.getString(13));
-    m.put("rejectReason", rs.getString(14));
+    m.put("rejectReason", app.crm.common.text.WalletMask.mask(rs.getString(14)));
     if (admin) {
       m.put("customerId", rs.getLong(15));
       m.put("customerNo", rs.getString(11));
@@ -476,12 +476,12 @@ public class MtLeverageService {
       m.put("from", rs.getInt(4));
       m.put("to", rs.getInt(5));
       m.put("status", rs.getString(6));
-      m.put("reason", rs.getString(7));
+      m.put("reason", app.crm.common.text.WalletMask.mask(rs.getString(7))); // LB-11（crm-scope-fix#3）
       m.put("error", rs.getString(8));
       m.put("createdAt", rs.getTimestamp(9).toLocalDateTime());
       m.put("finishedAt", rs.getTimestamp(10) == null ? null : rs.getTimestamp(10).toLocalDateTime());
       m.put("approvalStatus", rs.getString(13));
-      m.put("rejectReason", rs.getString(14));
+      m.put("rejectReason", app.crm.common.text.WalletMask.mask(rs.getString(14)));
       if (admin) {
         m.put("customerNo", rs.getString(11));
         m.put("customerName", rs.getString(12));

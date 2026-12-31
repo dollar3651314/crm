@@ -400,10 +400,15 @@ class IbMoveDbTest extends RebateTestSupport {
     World w = tree();
     Reviewer sa = superAdmin("超管 SA");
     Reviewer o3 = staff("运营 O3（有 IB-03）", "IB-03"); // 有审核权限点，才走到"不能审自己发起的单"这一步
-    String o1No = (String) move.submit(ctx(o3), req(w.b, w.d, true, chain(w, w.b, "1.00", "2.00", "7.00"), chain(w, w.c, "1.00", "1.00", "3.00", "5.00")))
-        .get("no");
+    // 原因里带钱包地址（LB-11，crm-scope-fix#3 遗留 ④）：详情的发起原因、驳回原因只留前 6 后 4
+    SubmitReq r0 = req(w.b, w.d, true, chain(w, w.b, "1.00", "2.00", "7.00"), chain(w, w.c, "1.00", "1.00", "3.00", "5.00"));
+    String o1No = (String) move.submit(ctx(o3), new SubmitReq(r0.ib(), r0.parent(), r0.withSubtree(), r0.chains(),
+        "客户说佣金打到 0x5290 8400 0985 2788 6E0F 7030 0698 57D2 E416 9EE7", r0.requestId())).get("no");
     assertSelfRefused(o3, o1No);
-    reject(staff("运营 O2", "IB-03"), o1No, "先不换");
+    reject(staff("运营 O2", "IB-03"), o1No, "先不换 Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv");
+    Map<String, Object> d = move.detail(o1No);
+    assertThat(d.get("reason")).isEqualTo("客户说佣金打到 0x5290…9EE7");
+    assertThat(d.get("rejectReason")).isEqualTo("先不换 Tvd9ER…eSZv");
     String no = (String) move.submit(ctx(sa), req(w.b, w.d, true, chain(w, w.b, "1.00", "2.00", "7.00"), chain(w, w.c, "1.00", "1.00", "3.00", "5.00")))
         .get("no");
     approve(sa, no);
