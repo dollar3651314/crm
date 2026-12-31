@@ -87,26 +87,36 @@ systemctl is-active --quiet crm-connlimit.service || { sudo systemctl status crm
 sudo "$HOME_DIR/crm" connlimit status || fail "连接上限规则不在"
 sudo iptables -L DOCKER-USER -n --line-numbers | grep -F '/* crm-connlimit */'
 [ "$(sudo iptables -L DOCKER-USER -n | grep -cF '/* crm-connlimit */')" = 2 ] || fail "DOCKER-USER 里 crm-connlimit 规则不是 2 条（80、443 各一条）"
-# 同一份规则文本在真内核上真的按来源地址限住：用 crm 脚本生成的规则（只换网卡、端口、上限）挡一个临时服务，
-# 从 docker0 上的客户端容器经宿主机映射端口连 20 次、每个都不关：前 8 个连上、后面的被 RST；删掉规则后又都连得上
+# 同一份规则文本在真内核上真的按来源地址限住：用 crm 脚本生成的规则（只换网卡、端口、上限）挡一个临时服务。
+# 客户端放在宿主机上一个单独的网络命名空间里，经一对 veth 从"外面"进来（同公网客户：PREROUTING 做 DNAT → FORWARD → DOCKER-USER）。
+# 不用容器当客户端（CI 第 2 次）：从 docker0 / 别的 Docker 网络连宿主机映射端口，nat 表 DOCKER 链里有"-i <网桥> -j RETURN"，
+# 不做 DNAT、走 docker-proxy（INPUT），根本不经过 DOCKER-USER，有没有规则都连上 20 个。
+# 连 20 次、每个都不关：有规则时前 8 个连上、后面的被 RST；删掉规则后又都连得上
 step "  连接上限真生效（临时服务 + 同一份规则：一个来源地址最多 8 个）"
-CL_PORT=18447
+CL_PORT=18447 CL_NS=crm-cl-ns CL_IF=crm-cl-h CL_HOST=10.199.0.1
+cl_cleanup() { sudo ip netns del "$CL_NS" 2>/dev/null || true; docker rm -f crm-cl-srv >/dev/null 2>&1 || true; docker network rm crm-cl-test >/dev/null 2>&1 || true; }
 docker network create crm-cl-test >/dev/null
 docker run -d --name crm-cl-srv --network crm-cl-test -p "0.0.0.0:$CL_PORT:5000" "$REGISTRY_IMAGE" >/dev/null
 for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:$CL_PORT/v2/" >/dev/null 2>&1 && break; sleep 1; done
-DOCKER0_IP="$(ip -4 -o addr show docker0 | awk '{ split($4, a, "/"); print a[1]; exit }')"
-[ -n "$DOCKER0_IP" ] || fail "读不到 docker0 的地址"
-mapfile -t CL_RULE < <(bash -c 'source "$1"; connlimit_rule docker0 "$2" 8' _ "$HOME_DIR/crm" "$CL_PORT" | sed 's/^crm-connlimit$/crm-connlimit-test/')
-cl_count() { # 客户端容器里开 20 个连接都不关，数连上了几个
-  # crm-app 镜像的 ENTRYPOINT 是 java，要换成 bash（CI 第 1 次没换：docker run 失败、set -e 悄悄退出）
-  docker run --rm --network bridge --entrypoint bash crm-app:local -c 'n=0; for i in $(seq 1 20); do if exec {fd}<>"/dev/tcp/$1/$2"; then n=$((n + 1)); fi 2>/dev/null; done; echo "$n"' _ "$DOCKER0_IP" "$CL_PORT"
+sudo ip netns add "$CL_NS"
+sudo ip link add "$CL_IF" type veth peer name crm-cl-c
+sudo ip link set crm-cl-c netns "$CL_NS"
+sudo ip addr add "$CL_HOST/24" dev "$CL_IF"
+sudo ip link set "$CL_IF" up
+sudo ip netns exec "$CL_NS" ip addr add 10.199.0.2/24 dev crm-cl-c
+sudo ip netns exec "$CL_NS" ip link set crm-cl-c up
+sudo ip netns exec "$CL_NS" ip link set lo up
+sudo ip netns exec "$CL_NS" ip route add default via "$CL_HOST"
+mapfile -t CL_RULE < <(bash -c 'source "$1"; connlimit_rule "$2" "$3" 8' _ "$HOME_DIR/crm" "$CL_IF" "$CL_PORT" | sed 's/^crm-connlimit$/crm-connlimit-test/')
+cl_count() { # 命名空间里开 20 个连接都不关，数连上了几个（被挡的是 RST，当场失败、不等；整体最多 60 秒）
+  sudo ip netns exec "$CL_NS" timeout 60 bash -c 'n=0; for i in $(seq 1 20); do if exec {fd}<>"/dev/tcp/$1/$2"; then n=$((n + 1)); fi 2>/dev/null; done; echo "$n"' _ "$CL_HOST" "$CL_PORT"
 }
-before="$(cl_count)" || fail "客户端容器没跑起来（没规则那次）"
+before="$(cl_count)" || { cl_cleanup; fail "命名空间里的客户端没跑起来（没规则那次）"; }
 sudo iptables -I DOCKER-USER "${CL_RULE[@]}"
-limited="$(cl_count)" || { sudo iptables -D DOCKER-USER "${CL_RULE[@]}" || true; fail "客户端容器没跑起来（有规则那次）"; }
+limited="$(cl_count)" || limited="出错"
 sudo iptables -D DOCKER-USER "${CL_RULE[@]}"
-after="$(cl_count)" || fail "客户端容器没跑起来（删掉规则那次）"
-docker rm -f crm-cl-srv >/dev/null; docker network rm crm-cl-test >/dev/null
+after="$(cl_count)" || after="出错"
+cl_cleanup
 echo "没规则 $before 个、有规则 $limited 个、删掉规则 $after 个（每次 20 个连接）"
 [ "$before" = 20 ] || fail "没规则时应连上 20 个，实际 $before"
 [ "$limited" = 8 ] || fail "规则（每个来源地址最多 8 个）下应连上 8 个，实际 $limited"
