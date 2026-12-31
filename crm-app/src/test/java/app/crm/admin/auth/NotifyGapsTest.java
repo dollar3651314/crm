@@ -212,7 +212,7 @@ class NotifyGapsTest extends ApprovalTestSupport {
     Who op = who("op", "运营 E03");
     Who cs = who("cs", "客服 E03");
     long cid = customer("新客户", null, null);
-    assertThat(salesRules.firstSegment(cid, sales.id(), "TH")).isEqualTo(sales.id());
+    assertThat(salesRules.firstSegment(cid, sales.id(), "TH", java.time.LocalDateTime.of(2026, 12, 1, 3, 0))).isEqualTo(sales.id());
     List<JsonNode> got = staffNotices(sales.id(), "E-03");
     assertThat(got).hasSize(1);
     assertThat(got.get(0).get("customerNo").asString()).isEqualTo(customerNo(cid));
@@ -221,7 +221,7 @@ class NotifyGapsTest extends ApprovalTestSupport {
     // 进池：国家没有规则、没有默认销售 → 销售为空，没有任何 E-03
     long before = pool();
     long pooled = customer("池里的", null, null);
-    assertThat(salesRules.firstSegment(pooled, null, "ZZ")).isNull();
+    assertThat(salesRules.firstSegment(pooled, null, "ZZ", java.time.LocalDateTime.of(2026, 12, 1, 3, 0))).isNull();
     assertThat(count("SELECT COUNT(*) FROM staff_notice WHERE event_code = 'E-03' AND object_id = ?", String.valueOf(pooled))).isZero();
     assertThat(pool()).isEqualTo(before + 1);
     List<JsonNode> todo = todosOf(todos(op), "SALES_POOL");
@@ -232,7 +232,7 @@ class NotifyGapsTest extends ApprovalTestSupport {
     assertThat(todosOf(todos(cs), "SALES_POOL")).as("客服没有 XS-04：看不到").isEmpty();
     // 禁用的客户不算
     long gone = customer("禁用的", null, null);
-    salesRules.firstSegment(gone, null, "ZZ");
+    salesRules.firstSegment(gone, null, "ZZ", java.time.LocalDateTime.of(2026, 12, 1, 3, 0));
     jdbc.update("UPDATE customer SET status = 'DISABLED' WHERE id = ?", gone);
     assertThat(todosOf(todos(op), "SALES_POOL").get(0).get("titleZh").asString()).isEqualTo("待分配池有 " + (before + 1) + " 个客户还没分销售");
     // 分掉（E-33 也发给新销售）→ 待办消失
