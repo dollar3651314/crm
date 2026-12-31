@@ -205,6 +205,13 @@ jobs:
           # PR 正文（"## 名单调高（Amos 批准）"一节）只经环境变量传，不插进 run 脚本（防注入）；push 事件为空
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/check-shrink-only.mjs --base-ref origin/$BASE_REF
+      - name: 碰到并发 / 状态代码（FOR UPDATE / FOR SHARE、带 status 条件的 UPDATE、LockOrder）的 PR 正文要有"## 回退验证"（回退哪一处 → 哪个用例红；"撤掉修复测试照样过"第 3 次，C165 ③，crm-revert-check#1）
+        env:
+          # 基准 = PR 的目标分支；push 事件和所在分支比（同上）；push / 手动运行没有正文，脚本按 GITHUB_EVENT_NAME 不查
+          BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+          # PR 正文只经环境变量传，不插进 run 脚本（防注入）；改正文（edited）会触发新一轮
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node scripts/check-revert-proof.mjs --base-ref origin/$BASE_REF
       - name: 测试里按 actor_id / initiator_id 找行要带类型列（客户 id 和员工 id 两套自增会撞号，同类第 3 次，C165 ③）
         run: node scripts/check-test-sql-type.mjs
       - name: 测试 SQL 给关联号 ref_no 排序要转成数字（"成交号:IB id"按字符串排时 IB id 跨位数顺序会乱；ReconMt5Test 同类第 2 次，C165 ③）
