@@ -105,7 +105,6 @@ public class SimControlController {
         lev == null ? null : lev.intValue(), null, str(b, "comment"), "manager"));
   }
 
-  /** 登记异常：{path, mode, delayMs?, status?, times?}，见 Faults。 */
   /** crm-a-batch#3：模拟 MT5 后台直接删账号 {logins: [..]} → {deleted: [..]}；/admin/users/undelete 原样放回 */
   @PostMapping("/admin/users/delete")
   public Map<String, Object> deleteUsers(@RequestBody Map<String, Object> b) {
@@ -121,6 +120,7 @@ public class SimControlController {
     return ((java.util.List<?>) b.get("logins")).stream().map(x -> Long.parseLong(String.valueOf(x))).toList();
   }
 
+  /** 登记异常：{path, mode, delayMs?, status?, times?}，见 Faults。 */
   @PostMapping("/faults")
   public Map<String, Object> addFault(@RequestBody Map<String, Object> b) {
     faults.add(Faults.fromJson(b));

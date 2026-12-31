@@ -101,7 +101,8 @@ public class WithdrawalSuspendRepo {
 
   /** 撤一个原因；没挂着返回 false。调用方已经锁过 active 行。 */
   public boolean remove(long fundTxId, String reason, LocalDateTime now) {
-    return jdbc.update("UPDATE payout_suspend SET removed_at_utc=? WHERE fund_tx_id=? AND reason=? AND removed_at_utc IS NULL",
+    // 和锁 active 行的路径走同一个索引（crm-a-batch#3#3：scripts/check-lock-index.mjs 也查 UPDATE）
+    return jdbc.update("UPDATE payout_suspend FORCE INDEX (idx_payout_suspend_active) SET removed_at_utc=? WHERE fund_tx_id=? AND reason=? AND removed_at_utc IS NULL",
         now, fundTxId, reason) == 1;
   }
 

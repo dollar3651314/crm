@@ -528,7 +528,6 @@ public class Mt5Sim {
     return (gs == null ? new Catalog.GroupSymbol() : gs).toJson(group, symbol);
   }
 
-  /** 按组掩码取登录号（升序）。 */
   /** MT5 后台直接删掉的账号（{@link #deleteUsers}），{@link #undeleteUsers} 原样放回 */
   private final Map<Long, Model.User> deleted = new LinkedHashMap<>();
 
@@ -561,6 +560,7 @@ public class Mt5Sim {
     return out;
   }
 
+  /** 按组掩码取登录号（升序）。 */
   public synchronized List<Long> userLogins(String mask) {
     if (mask == null || mask.isBlank()) throw new Mt5Error(Mt5Error.PARAMS, "group 必填");
     List<Long> out = new ArrayList<>();

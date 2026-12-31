@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
-  EXEMPT, baseExemptFrom, exemptProblems, fingerprint, lockedTables, main, problemsOf, risk, scanFile, scanRepo, schemaFrom,
+  EXEMPT, EXEMPT_DML, baseExemptFrom, dmlTables, exemptProblems, fingerprint, isDml, lockedTables, main, problemsOf, risk, scanFile, scanRepo, schemaFrom,
 } from './check-lock-index.mjs';
 
 // #223 的表：两个能用的二级索引（唯一键 (category, email) 的首列也是 category）
@@ -194,4 +194,68 @@ test('本仓库：现在的例外名单每条都有理由，crm-app 里没有没
   const findings = scanRepo();
   assert.ok(findings.length > 50, `扫到 ${findings.length} 条加锁读，太少说明解析坏了`);
   assert.deepEqual([...problemsOf(findings, EXEMPT), ...exemptProblems(findings, EXEMPT, null)], []);
+});
+
+// ---------------------------------------------------------------- UPDATE / DELETE（crm-a-batch#3#3，#291 审查 🟡1）
+
+test('#291 的原写法：UPDATE 按走不上索引的列找行（扫全表、锁全表），拦下；带上唯一键 / 按主键 / 走索引的不报', () => {
+  // note 只有 idx_note_customer：按 kind 找行走不上索引
+  assert.equal(bad('jdbc.update("UPDATE note SET kind=? WHERE kind=? AND id > 0 AND customer_id IS NULL OR kind = ?", a);'), 0, 'id 是主键第一列，算走得上');
+  assert.equal(bad('jdbc.update("UPDATE note SET kind=? WHERE kind=?", a, b);'), 1);
+  assert.match(all('jdbc.update("UPDATE note SET kind=? WHERE kind=?", a, b);')[0].problem, /UPDATE note 找行走不上索引：条件列（kind）/);
+  assert.equal(bad('jdbc.update("UPDATE note SET kind=? WHERE id=?", a, b);'), 0);
+  assert.equal(bad('jdbc.update("UPDATE note SET kind=? WHERE customer_id=? AND kind=?", a, b, c);'), 0);
+  assert.equal(bad('jdbc.update("UPDATE customer SET status=? WHERE email_lc=?", a, b);'), 0);
+  assert.equal(bad('jdbc.update("DELETE FROM note WHERE kind=?", a);'), 1);
+  assert.equal(bad('jdbc.update("DELETE FROM note WHERE customer_id=?", a);'), 0);
+});
+
+test('绕过：SET 里的"列 = ?"不算找行条件；没有 WHERE、大写小写、反引号、AS 别名、多表 UPDATE / DELETE 都认得出', () => {
+  assert.equal(bad('jdbc.update("UPDATE note SET customer_id=?, id=id WHERE kind=?", a, b);'), 1, 'SET 里的 customer_id / id 不算');
+  assert.equal(bad('jdbc.update("UPDATE note SET kind=?", a);'), 1, '没有 WHERE');
+  assert.equal(bad('jdbc.update("DELETE FROM note", a);'), 1);
+  assert.equal(bad('jdbc.update("update `note` as n set n.kind=? where n.kind=?", a, b);'), 1);
+  assert.equal(bad('jdbc.update("UPDATE LOW_PRIORITY IGNORE note n SET n.kind=? WHERE n.kind=?", a, b);'), 1);
+  assert.equal(bad('jdbc.update("UPDATE note n JOIN customer c ON c.status = n.kind SET n.kind=? WHERE n.kind=?", a);'), 2, '两张表都走不上索引');
+  assert.equal(bad('jdbc.update("UPDATE note n JOIN customer c ON c.id = n.customer_id SET n.kind=? WHERE c.status=?", a, b);'), 0, 'JOIN 条件走主键、外键索引的不报');
+  assert.equal(bad('jdbc.update("DELETE n FROM note n JOIN customer c ON c.status = n.kind WHERE n.kind=?", a);'), 2, '多表 DELETE：FROM 里的表都算');
+  assert.equal(bad('static final String W = " WHERE kind=?"; void u() { jdbc.update("UPDATE note SET kind=?" + W, a, b); }'), 1, '条件在同文件常量里');
+});
+
+test('绕过：UPDATE 也按"两个以上能用的二级索引要钉死"报；USE INDEX 不算，FORCE INDEX 算', () => {
+  assert.equal(bad('jdbc.update("UPDATE alert_recipient SET email=? WHERE category=?", a, b);'), 1);
+  assert.match(all('jdbc.update("UPDATE alert_recipient SET email=? WHERE category=?", a, b);')[0].problem, /^改 alert_recipient 按非唯一列/);
+  assert.equal(bad('jdbc.update("UPDATE alert_recipient USE INDEX (idx_alert_recipient_cat) SET email=? WHERE category=?", a, b);'), 1);
+  assert.equal(bad('jdbc.update("UPDATE alert_recipient FORCE INDEX (idx_alert_recipient_cat) SET email=? WHERE category=?", a, b);'), 0);
+  assert.equal(bad('jdbc.update("UPDATE alert_recipient SET email=? WHERE category=? AND email=?", a, b, c);'), 0, '唯一键');
+});
+
+test('不当 SQL 的：不到 3 个词的字符串（命令行参数、权限名）；INSERT … ON DUPLICATE KEY UPDATE 不归这里', () => {
+  assert.equal(isDml('update --resume'), false);
+  assert.equal(isDml('UPDATE'), false);
+  assert.equal(isDml('UPDATE note SET kind=?'), true);
+  assert.equal(all('run("update --resume"); grant("DELETE");').length, 0);
+  assert.equal(bad('jdbc.update("INSERT INTO note (customer_id, kind) VALUES (?, ?) ON DUPLICATE KEY UPDATE kind = VALUES(kind)", a, b);'), 0);
+  assert.deepEqual(dmlTables('UPDATE note SET kind=? WHERE kind=?', SCHEMA).map((t) => [...t.used]), [['kind']]);
+});
+
+test('EXEMPT_DML：base 上还没有这张名单 = 第一次引入；之后只许变短；条目不命中要删', () => {
+  assert.equal(baseExemptFrom('export const EXEMPT = {};', 'EXEMPT_DML'), null);
+  assert.deepEqual(baseExemptFrom("export const EXEMPT = {};\nexport const EXEMPT_DML = { 'a#t#1': '理由理由理由理由理由' };", 'EXEMPT_DML'), { 'a#t#1': '理由理由理由理由理由' });
+  const java = 'class X { void t() { jdbc.update("UPDATE note SET kind=? WHERE kind=?", a, b); } }';
+  const f = scanFile('X.java', java, SCHEMA);
+  const key = f[0].key;
+  assert.deepEqual(problemsOf(f.map((x) => ({ file: 'X.java', ...x })), {}, { [key]: '品种表几百行、只有同步写' }), []);
+  assert.match(exemptProblems(f, { 'Y.java#note#000000000000': '理由理由理由理由理由' }, null)[0], /不命中/);
+  assert.match(exemptProblems(f, { [key]: '理由理由理由理由理由' }, {})[0], /只许变短/);
+  // 临时仓库：base 带了 EXEMPT_DML 的旧写法，现在这份加一条 → 报
+  const dir = fixtureRepo(java);
+  assert.equal(main(['--base-ref', 'HEAD'], dir).problems.length, 1);
+});
+
+test('本仓库：UPDATE / DELETE 都扫到了，EXEMPT_DML 每条都有理由、都还命中', () => {
+  for (const [k, why] of Object.entries(EXEMPT_DML)) assert.ok([...why].length >= 10, k);
+  const dml = scanRepo().filter((f) => f.dml);
+  assert.ok(dml.length > 100, `扫到 ${dml.length} 条 UPDATE / DELETE，太少说明解析坏了`);
+  assert.deepEqual(exemptProblems(dml, EXEMPT_DML, null), []);
 });

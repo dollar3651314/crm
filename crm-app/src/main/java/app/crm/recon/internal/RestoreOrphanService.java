@@ -175,9 +175,9 @@ public class RestoreOrphanService implements RestoreOrphans {
         boolean isNew = diffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
             r.withdrawalNo(), customerId, null, r.amount(), r.amount(), r.amountRaw(), detail));
         setPartyStatus(r, ctx.staffId());
-        // 首次记下这条的人（#161 复审：导入人不能标已处理 / 发起扣回）
-        jdbc.update("UPDATE recon_diff SET recorded_by=? WHERE party=? AND diff_type=? AND ref_no=? AND recorded_by IS NULL", ctx.staffId(),
-            ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo());
+        // 首次记下这条的人（#161 复审：导入人不能标已处理 / 发起扣回）。按唯一键 uk_recon_diff 找行（带上记差异用的同一个 server_day），
+        // 只锁这一行（crm-a-batch#3#3，#291 审查 🟡1：以前没带 server_day，走不上索引，导入事务把整张对账差异表锁到提交）
+        jdbc.update(RECORDED_BY_SQL, ctx.staffId(), ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo());
         if (isNew) {
           counts[0]++;
           newRefs.add(r.withdrawalNo());
@@ -320,11 +320,16 @@ public class RestoreOrphanService implements RestoreOrphans {
     return out;
   }
 
+  /** 首次记下这条差异的人：按唯一键 uk_recon_diff (server_day, party, diff_type, ref_no) 找行 */
+  static final String RECORDED_BY_SQL = "UPDATE recon_diff SET recorded_by=? WHERE server_day=? AND party=? AND diff_type=? AND ref_no=? AND recorded_by IS NULL";
+  /** TopUP 状态：同样按唯一键找行（crm-a-batch#3#3，#291 审查 🟡1：只锁这一行，不锁整张表） */
+  static final String PARTY_STATUS_SQL = "UPDATE recon_diff SET party_status_by = IF(party_status <=> ?, party_status_by, ?), party_status = ?"
+      + " WHERE server_day=? AND party=? AND diff_type=? AND ref_no=? AND status<>?";
+
   /** 写 TopUP 状态（没处理完的那条）；状态真的变了才记"最后改状态的人"（SET 从左往右算，先算改的人） */
   private void setPartyStatus(PayoutRow r, long staffId) {
-    jdbc.update("UPDATE recon_diff SET party_status_by = IF(party_status <=> ?, party_status_by, ?), party_status = ?"
-            + " WHERE party=? AND diff_type=? AND ref_no=? AND status<>?",
-        r.status(), staffId, r.status(), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
+    jdbc.update(PARTY_STATUS_SQL, r.status(), staffId, r.status(), ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
+        r.withdrawalNo(), ReconDiffs.DONE);
   }
 
   /** 认出来的客户（空 = 认不出）；why：认不出的原因，或认出了但要扣回前人工确认的提示（没有为空） */

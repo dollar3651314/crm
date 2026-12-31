@@ -338,6 +338,9 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     assertThat(again.get("orphansSeen").asInt()).isEqualTo(1);
     long d = diffId(x.no);
     assertThat(jdbc.queryForObject("SELECT seen_count FROM recon_diff WHERE id = ?", Integer.class, d)).isEqualTo(2);
+    // crm-a-batch#3#3：记导入人、写 TopUP 状态按唯一键找到的是这一行（server_day 带对了）
+    assertThat(jdbc.queryForMap("SELECT recorded_by, party_status_by FROM recon_diff WHERE id = ?", d).values().stream().map(v -> ((Number) v).longValue()).toList())
+        .containsExactly(imp.id(), imp.id());
     assertThat(count("SELECT COUNT(*) FROM restore_orphan_import")).isEqualTo(imports0 + 2);
     assertThat(jdbc.queryForObject("SELECT customer_id FROM recon_diff WHERE id = ?", Long.class, d)).isNull();
     assertThat(orphans.unsettled()).containsExactly(d);
