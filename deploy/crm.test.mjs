@@ -5417,12 +5417,89 @@ test('crm-a-batch#1 PR-2 告警直发不发的情况：最旧的告警不到 10 
   assert.ok(c.args().includes('smtp://smtp.resend.com:587'), '不是 465 就用 smtp:// + --ssl-reqd（STARTTLS）');
   assert.ok(c.args().includes('--ssl-reqd'));
   assert.equal(c.cfg(), 'user = "resend:a\\"b\\\\c"\n', 'curl 配置文件里的双引号、反斜杠转义');
-  assert.match(r.stdout, /直接发邮件也失败了（smtp:\/\/smtp\.resend\.com:587，10 分钟后再试）/);
+  assert.match(r.stdout, /直接发邮件也失败了（smtp:\/\/smtp\.resend\.com:587，curl 退出码 7，10 分钟后再试）/, 'crm-a-batch#1#5（#289 审查 🟢1）：带上 curl 退出码');
   run(home, c);
   assert.equal(c.n(), 1, '10 分钟内不重试');
   writeFileSync(join(home, '.direct-mail'), `${Math.floor(Date.now() / 1000) - 601} fail\n`);
   run(home, c);
   assert.equal(c.n(), 2, '过了 10 分钟再试');
+});
+
+/** crm-a-batch#1#5：source deploy/crm，换掉 ops_call（按接口路径回 codes 里的状态码，没写的回 200；调用的路径一行一个记进 calls），跑 ops_flush */
+function flushWith(home, codes = {}, pre = '') {
+  const calls = join(tmp('crm-flush-'), 'calls');
+  const stub = `ops_call() { cat >/dev/null; echo "$1" >> '${calls}'; case "$1" in ${Object.entries(codes).map(([p, c]) => `'${p}') printf 'HTTP/1.1 ${c} \\r\\n\\r\\n{"code":"BAD_COMMAND","message":"不认识的服务器命令"}' ;;`).join(' ')} *) printf 'HTTP/1.1 200 \\r\\n\\r\\n{}' ;; esac; }`;
+  const r = spawnSync('bash', ['-c', `source "$1"; set +e; ${pre} ${stub}; ops_flush`, '_', CRM], { env: { ...process.env, CRM_HOME: home }, encoding: 'utf8' });
+  return { ...r, calls: existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(Boolean) : [] };
+}
+const qSetup = () => JSON.stringify({ path: '/internal/ops/server-audit', body: { command: 'setup', operator: 'Amos', detail: '改了 CRM_SMTP_PASSWORD', atUtc: isoAgo(30), identity: {} } });
+
+test('crm-a-batch#1#5（#289 审查 🟡1）ops_flush：某一行 crm-app 回 400（旧版不认 setup 审计）→ 挪进 .ops-queue.rejected 留原文、后面的照常报、记一条 config 告警；回别的（404、没响应）照旧停下全留着', () => {
+  const home = prodHome();
+  const q = join(home, '.ops-queue');
+  const a1 = qAlert('health', '甲', 40), a2 = qAlert('memory', '乙', 20), au = qSetup();
+  writeFileSync(q, [a1, au, a2].join('\n') + '\n');
+  let r = flushWith(home, { '/internal/ops/server-audit': 400 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.calls, ['/internal/ops/deploy-alerts', '/internal/ops/server-audit', '/internal/ops/deploy-alerts'], '400 那行后面的告警也报了');
+  assert.equal(readFileSync(q + '.rejected', 'utf8'), au + '\n', '原文留底');
+  assert.equal(statSync(q + '.rejected').mode & 0o777, 0o600);
+  const left = readFileSync(q, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(left.length, 1, '队列里只剩新记的那条告警');
+  assert.equal(left[0].body.alerts[0].kind, 'config', 'config 所有版本的 crm-app 都认');
+  assert.match(left[0].body.alerts[0].detail, /有 1 条告警 \/ 审计 crm-app 不收（回 400：不认识的服务器命令/);
+  assert.match(r.stdout, /告警：有 1 条告警 \/ 审计 crm-app 不收/);
+  // 下一分钟：config 告警报进去，队列清空；不重复挪
+  r = flushWith(home, { '/internal/ops/server-audit': 400 });
+  assert.deepEqual(r.calls, ['/internal/ops/deploy-alerts']);
+  assert.equal(existsSync(q), false);
+  assert.equal(readFileSync(q + '.rejected', 'utf8'), au + '\n');
+  // 400 之后有一行回 500：从那行起停下、全留着（含新记的 config 告警）
+  writeFileSync(q, [a1, au, a2].join('\n') + '\n');
+  r = flushWith(home, { '/internal/ops/server-audit': 400, '/internal/ops/deploy-alerts': 500 });
+  assert.deepEqual(r.calls, ['/internal/ops/deploy-alerts'], '第一行就 500：停下，不往下报');
+  assert.equal(readFileSync(q, 'utf8'), [a1, au, a2].join('\n') + '\n', '原样留着');
+  assert.match(r.stdout, /还有 3 条告警 \/ 审计没报进 crm-app（回 500）/);
+  // 404（回滚到更旧的、没有这个接口的版本）不是 400：照旧停下
+  writeFileSync(q, [au, a1].join('\n') + '\n');
+  r = flushWith(home, { '/internal/ops/server-audit': 404 });
+  assert.deepEqual(r.calls, ['/internal/ops/server-audit']);
+  assert.equal(readFileSync(q, 'utf8'), [au, a1].join('\n') + '\n');
+  assert.equal(readFileSync(q + '.rejected', 'utf8'), au + '\n', '没多挪');
+  // .ops-queue.rejected 只留最近 OPS_REJECTED_MAX 行
+  writeFileSync(q + '.rejected', ['r1', 'r2', 'r3', 'r4'].join('\n') + '\n');
+  writeFileSync(q, au + '\n');
+  flushWith(home, { '/internal/ops/server-audit': 400 }, 'OPS_REJECTED_MAX=3;');
+  assert.equal(readFileSync(q + '.rejected', 'utf8'), ['r3', 'r4', au].join('\n') + '\n');
+  // 测试环境：一样挪走、往下报，告警只打印不进队列
+  const sh = homeWithEnv({});
+  writeFileSync(join(sh, '.ops-queue'), [au, a1].join('\n') + '\n');
+  r = flushWith(sh, { '/internal/ops/server-audit': 400 });
+  assert.deepEqual(r.calls, ['/internal/ops/server-audit', '/internal/ops/deploy-alerts']);
+  assert.equal(existsSync(join(sh, '.ops-queue')), false);
+  assert.match(r.stdout, /告警：有 1 条告警 \/ 审计 crm-app 不收/);
+});
+
+test('crm-a-batch#1#5（#289 审查 🟢2）队列报空了就删 .direct-mail：上一封直发后 1 小时内又出新故障，不用等满 1 小时；没报空不删', () => {
+  const home = prodHome();
+  const q = join(home, '.ops-queue'), mark = join(home, '.direct-mail');
+  writeFileSync(mark, `${Math.floor(Date.now() / 1000) - 60} ok\n`);
+  writeFileSync(q, qAlert('health', '甲', 30) + '\n');
+  flushWith(home, { '/internal/ops/deploy-alerts': 404 });
+  assert.ok(existsSync(mark), '没报空：节流照旧');
+  flushWith(home);
+  assert.equal(existsSync(q), false);
+  assert.equal(existsSync(mark), false, '报空了：删掉');
+  // 新故障来了、10 分钟没报进去 → 马上能直发（不用等上一封的 1 小时）
+  writeFileSync(q, qAlert('memory', '乙', 11) + '\n');
+  writeFileSync(join(home, '.paused'), 'x\n');
+  const c = fakeCurl();
+  b8(['update'], { d: fakeDocker(), home, extra: c.sh });
+  assert.equal(c.n(), 1);
+  // 队列被别处清空（比如人工删了）也一样：直发检查看到队列空就删
+  rmSync(q);
+  b8(['update'], { d: fakeDocker(), home, extra: c.sh });
+  assert.equal(existsSync(mark), false);
 });
 
 test('crm-a-batch#1 PR-2 crm setup 改了值就记一条服务器命令审计（只写变量名、不写值），只进 .ops-queue、不碰容器；一项都没改不记', () => {

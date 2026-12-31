@@ -2221,8 +2221,8 @@ with open(out, "wb") as f: f.write(bytes(m))
 }
 direct_mail_check() {
   [ "$(deploy_mode)" = production ] || return 0
-  local q="$CRM_HOME/.ops-queue" mark="$CRM_HOME/.direct-mail" now last=0 st="" wait_s host port user pass from to url msg r
-  [ -s "$q" ] || return 0
+  local q="$CRM_HOME/.ops-queue" mark="$CRM_HOME/.direct-mail" now last=0 st="" wait_s host port user pass from to url msg r rc
+  [ -s "$q" ] || { rm -f -- "$mark"; return 0; }
   now="$(date -u +%s)"
   if [ -f "$mark" ]; then read -r last st < "$mark" || true; fi
   [[ "$last" =~ ^[0-9]+$ ]] || last=0
@@ -2255,8 +2255,9 @@ direct_mail_check() {
     pass=""; rm -f -- "$msg"; printf '%s ok\n' "$now" > "$mark"
     alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app：已绕过 crm-app 直接发邮件给 SECURITY_ALERT_EMAILS（1 小时内不再直发）"
   else
-    pass=""; rm -f -- "$msg"; printf '%s fail\n' "$now" > "$mark"
-    alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app，直接发邮件也失败了（$url，10 分钟后再试）"
+    rc=$?; pass=""; rm -f -- "$msg"; printf '%s fail\n' "$now" > "$mark"
+    # curl 退出码只是一个数字、不含密码（#289 审查 🟢1）：6 解析不了主机名、7 连不上、28 超时、35 TLS 握手失败、67 登录被拒（密码不对）、55/56 收发中断
+    alert "有告警超过 $((DIRECT_MAIL_AFTER_S / 60)) 分钟没报进 crm-app，直接发邮件也失败了（$url，curl 退出码 $rc，10 分钟后再试）"
   fi
   return 0
 }
@@ -2270,21 +2271,34 @@ server_audit_queue() {
   ops_queue_add /internal/ops/server-audit "$(python3 -c 'import json, sys; print(json.dumps({"command": sys.argv[1], "operator": sys.argv[2], "detail": sys.argv[3], "atUtc": sys.argv[4], "identity": json.loads(sys.argv[5])}, ensure_ascii=False))' "$1" "$2" "$3" "$(utc_now)" "$(identity_json)")"
 }
 # 按顺序报队列里的每一行；有一行没报进去（crm-app 没在跑、回的不是 200）就停，剩下的留着下次
+# crm-a-batch#1#5（#289 审查 🟡1）：回 400 的那一行（crm-app 版本旧、不认这个审计命令 / 告警类别 / 字段，BAD_COMMAND、BAD_AT、BAD_KIND……）
+# 重报也不会过，不能堵住后面的：挪进 .ops-queue.rejected（留原文，最多 OPS_REJECTED_MAX 行），接着往下报，并记一条 config 告警
+# （所有版本的 crm-app 都认 config，同一小时只一条）。队列报空了顺手删 .direct-mail（#289 审查 🟢2）：下一次故障不用等上一封直发的 1 小时
+OPS_REJECTED_MAX=200
 ops_flush() {
-  local q="$CRM_HOME/.ops-queue" line path body out code sent=0 left
+  local q="$CRM_HOME/.ops-queue" line path body out code="" stop=0 rej=0 rejmsg="" left
   [ -s "$q" ] || return 0
+  ( umask 077; : > "$q.tmp" ) || return 0
   while IFS= read -r line; do
     [ -n "$line" ] || continue
+    if [ "$stop" = 1 ]; then printf '%s\n' "$line" >> "$q.tmp"; continue; fi
     path="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["path"])' "$line" 2>/dev/null)" || path=""
     body="$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1])["body"], ensure_ascii=False))' "$line" 2>/dev/null)" || body=""
-    case "$path" in /internal/ops/deploy-alerts | /internal/ops/server-audit) ;; *) sent=$((sent + 1)); continue ;; esac
-    out="$(ops_call "$path" "$body" 2>/dev/null | ops_result | sed -n 1p)" || out=""
-    code=$out
-    [ "$code" = 200 ] || break
-    sent=$((sent + 1))
+    case "$path" in /internal/ops/deploy-alerts | /internal/ops/server-audit) ;; *) continue ;; esac
+    out="$(ops_call "$path" "$body" </dev/null 2>/dev/null | ops_result)" || out=""  # </dev/null：别让里面的命令吃掉正在读的队列
+    code="$(printf '%s\n' "$out" | sed -n 1p)"
+    case "$code" in
+      200) ;;
+      400) ( umask 077; printf '%s\n' "$line" >> "$q.rejected" ); rej=$((rej + 1)); rejmsg="$(printf '%s\n' "$out" | sed -n 2p | tr -d '\r' | cut -c1-80)" ;;
+      *) stop=1; printf '%s\n' "$line" >> "$q.tmp" ;;
+    esac
   done < "$q"
-  left="$(tail -n +$((sent + 1)) "$q")"
-  if [ -z "$left" ]; then rm -f -- "$q"; else ( umask 077; printf '%s\n' "$left" > "$q.tmp" ) && mv -f -- "$q.tmp" "$q"; fi
+  left="$(cat -- "$q.tmp")"
+  if [ -z "$left" ]; then rm -f -- "$q" "$q.tmp" "$CRM_HOME/.direct-mail"; else mv -f -- "$q.tmp" "$q"; fi
+  if [ "$rej" -gt 0 ]; then
+    if [ "$(wc -l < "$q.rejected")" -gt "$OPS_REJECTED_MAX" ]; then ( umask 077; tail -n "$OPS_REJECTED_MAX" -- "$q.rejected" > "$q.rejected.tmp" ) && mv -f -- "$q.rejected.tmp" "$q.rejected"; fi
+    alert_mail config "有 $rej 条告警 / 审计 crm-app 不收（回 400${rejmsg:+：$rejmsg}，多半是工具比 crm-app 新），已挪到 $q.rejected 留底、后面的照常报；换上配套的 crm-app 镜像后可以人工补看"
+  fi
   if [ -n "$left" ]; then say "提醒：还有 $(printf '%s\n' "$left" | wc -l) 条告警 / 审计没报进 crm-app（回 ${code:-无响应}），留在 $q，下次再报"; fi
 }
 
