@@ -169,6 +169,11 @@ crm:
     # 第 5 批 B5-5："未配返佣"类中级提醒的汇总信（RebateAlertMailJob）：每轮间隔、启动后多久跑第一轮（毫秒，默认都是 5 分钟）
     alert-digest-ms: ${CRM_MT_ALERT_DIGEST_MS:300000}
     alert-digest-initial-delay-ms: ${CRM_MT_ALERT_DIGEST_INITIAL_DELAY_MS:300000}
+    # crm-proto-gap-2 新 15：没确认的提醒每天再提醒（AlertReminderJob）：每轮间隔（默认 1 小时）、启动后多久跑第一轮（默认 10 分钟）
+    alert-remind-ms: ${CRM_MT_ALERT_REMIND_MS:3600000}
+    alert-remind-initial-delay-ms: ${CRM_MT_ALERT_REMIND_INITIAL_DELAY_MS:600000}
+    # 每天（UTC）再提醒最多发几封（#271 审查：防止一下子积压很多类时轰炸收件人），超了当天不再发、记告警日志，第二天接着发
+    alert-remind-daily-max: ${CRM_MT_ALERT_REMIND_DAILY_MAX:20}
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}
