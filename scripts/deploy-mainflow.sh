@@ -82,6 +82,35 @@ if sudo grep -qE '^  mt5-sim:' "$HOME_DIR/compose.yml"; then fail "生产编排�
 systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
 systemctl is-active --quiet crm-backup.timer || fail "crm-backup.timer 没开"
 command -v age >/dev/null || fail "install --production 没装 age"
+# crm-a-batch#1 PR-1：80 / 443 按来源地址的连接上限（iptables DOCKER-USER）真装上了，单元在跑
+systemctl is-active --quiet crm-connlimit.service || { sudo systemctl status crm-connlimit.service --no-pager || true; fail "crm-connlimit.service 没在跑"; }
+sudo "$HOME_DIR/crm" connlimit status || fail "连接上限规则不在"
+sudo iptables -L DOCKER-USER -n --line-numbers | grep -F '/* crm-connlimit */'
+[ "$(sudo iptables -L DOCKER-USER -n | grep -cF '/* crm-connlimit */')" = 2 ] || fail "DOCKER-USER 里 crm-connlimit 规则不是 2 条（80、443 各一条）"
+# 同一份规则文本在真内核上真的按来源地址限住：用 crm 脚本生成的规则（只换网卡、端口、上限）挡一个临时服务，
+# 从 docker0 上的客户端容器经宿主机映射端口连 20 次、每个都不关：前 8 个连上、后面的被 RST；删掉规则后又都连得上
+step "  连接上限真生效（临时服务 + 同一份规则：一个来源地址最多 8 个）"
+CL_PORT=18447
+docker network create crm-cl-test >/dev/null
+docker run -d --name crm-cl-srv --network crm-cl-test -p "0.0.0.0:$CL_PORT:5000" "$REGISTRY_IMAGE" >/dev/null
+for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:$CL_PORT/v2/" >/dev/null 2>&1 && break; sleep 1; done
+DOCKER0_IP="$(ip -4 -o addr show docker0 | awk '{ split($4, a, "/"); print a[1]; exit }')"
+[ -n "$DOCKER0_IP" ] || fail "读不到 docker0 的地址"
+mapfile -t CL_RULE < <(bash -c 'source "$1"; connlimit_rule docker0 "$2" 8' _ "$HOME_DIR/crm" "$CL_PORT" | sed 's/^crm-connlimit$/crm-connlimit-test/')
+cl_count() { # 客户端容器里开 20 个连接都不关，数连上了几个
+  docker run --rm --network bridge crm-app:local bash -c 'n=0; for i in $(seq 1 20); do if exec {fd}<>"/dev/tcp/$1/$2"; then n=$((n + 1)); fi 2>/dev/null; done; echo "$n"' _ "$DOCKER0_IP" "$CL_PORT" 2>/dev/null
+}
+before="$(cl_count)"
+sudo iptables -I DOCKER-USER "${CL_RULE[@]}"
+limited="$(cl_count)"
+sudo iptables -D DOCKER-USER "${CL_RULE[@]}"
+after="$(cl_count)"
+docker rm -f crm-cl-srv >/dev/null; docker network rm crm-cl-test >/dev/null
+echo "没规则 $before 个、有规则 $limited 个、删掉规则 $after 个（每次 20 个连接）"
+[ "$before" = 20 ] || fail "没规则时应连上 20 个，实际 $before"
+[ "$limited" = 8 ] || fail "规则（每个来源地址最多 8 个）下应连上 8 个，实际 $limited"
+[ "$after" = 20 ] || fail "删掉规则后应又连上 20 个，实际 $after"
+echo "✓ 连接上限按来源地址生效（同一份规则文本，DOCKER-USER + --ctorigdstport + connlimit）"
 # CI 专用（见开头）：镜像改指本机仓库，发信服务器改成不存在的地址
 sudo sed -i -E "s#^(CRM_[A-Z_]+_IMAGE)=ghcr\.io/dollar3651314/(crm-[a-z-]+):production\$#\1=$REG/\2:production#" "$HOME_DIR/.env"
 echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/null
@@ -324,4 +353,4 @@ step "加固检查（只读）"
 $CRM harden-check || true
 
 echo
-echo "主流程通过：install --production → setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume → admin-ip → 上线前压测 → 首位超管"
+echo "主流程通过：install --production（含连接上限）→ setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume → admin-ip → 上线前压测 → 首位超管"

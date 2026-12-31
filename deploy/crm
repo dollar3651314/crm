@@ -25,6 +25,9 @@
 #                             允许名单（技术方案 13.4）：list 只读（root）；add-temp、remove-temp 只许控制台 root（应急：Amos 的 SSH 钥匙坏了），
 #                             临时那一行 1 小时后自动失效；加、删都记高危审计 + 高级提醒；没删的临时行 crm update 每小时提醒一次
 #   crm harden-check          加固检查（只读，不改任何系统配置，技术方案 13.5）：sshd 只许密钥、不许 root；防火墙只开 SSH、80、443；自动安全更新；loginuid 锁定；列出 root 和每个能登录的用户名下的 SSH 公钥指纹（Amos 核对只有自己的）
+#   crm connlimit apply | remove | status
+#                             80 / 443 按来源地址限并发连接（crm-a-batch#1，只在生产机装）：宿主机 iptables 的 DOCKER-USER 链，从公网网卡进来的同一个地址同时最多
+#                             CRM_CONN_PER_IP 个（默认 32），多的直接断开；install --production 装 crm-connlimit.service，crm update 每分钟核、不在就补并告警。root
 #   crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…
 #                             日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条；生产机没有 node，和 scripts/scan-log-leaks.mjs 同一套规则的 python3 版）：
 #                             读 crm 各容器的 docker logs，按 .env 里的内部密钥（两个数据库密码、2FA 钥匙、证件密钥、盲索引密钥、网关令牌；--env 可再加）和给的证件号样子搜；
@@ -730,12 +733,17 @@ cmd_install() {
   if [ "$prod" = 1 ]; then write_env_prod; else write_env; fi
   write_timer
   write_nightly_timer
-  if [ "$prod" = 1 ]; then write_backup_timer; fi
+  if [ "$prod" = 1 ]; then write_backup_timer; write_connlimit_unit; fi
   if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
     if [ "$prod" = 1 ]; then install_backup_tools; fi
     run systemctl daemon-reload
     run systemctl enable --now crm-deploy.timer crm-nightly.timer
-    if [ "$prod" = 1 ]; then run systemctl enable --now crm-backup.timer; fi
+    if [ "$prod" = 1 ]; then
+      run systemctl enable --now crm-backup.timer
+      # 连接上限装不上（认不出网卡等）不挡安装：crm update 每分钟会再试、装不上就告警；harden-check 也列出来
+      run systemctl enable crm-connlimit.service
+      if [ "$DRY" = 0 ] && ! systemctl restart crm-connlimit.service; then say "提醒：连接上限没装上（sudo $CRM_HOME/crm connlimit status 看原因）"; fi
+    fi
   else
     say "（测试安装到 $CRM_SYSTEMD_DIR：不开定时器）"
   fi
@@ -809,6 +817,8 @@ cmd_update() {
     *) say "不认识的参数 $1（定时器调 crm update 不带参数；回滚后恢复用 crm update --resume --operator <姓名>）"; exit 2 ;;
   esac
   guard_paths
+  # 生产机：80 / 443 的按来源地址连接上限还在不在（crm-a-batch#1 PR-1），不在就补上并告警。放在最前：恢复中、暂停、配置没填齐时 web 也可能开着
+  connlimit_ensure
   # 恢复数据进行中（crm restore 建的记号）：不拉起任何容器，免得导入到一半 crm-app 被拉起来（B7-1）
   if [ -e "$CRM_HOME/.restoring" ]; then say "跳过：正在恢复数据（$CRM_HOME/.restoring 在；恢复失败时看 crm restore 的输出）"; return 0; fi
   # 演练模式（B7-6 crm restore --verify-only）：不换回普通模式、不拉起 mt-gateway；退出演练 = 演练机整台销毁，或在测试机上重新执行一次普通的 crm restore
@@ -2615,8 +2625,104 @@ harden_report() {
   d="$(auto_upgrades_conf)"
   if grep -Eq 'APT::Periodic::Unattended-Upgrade[[:space:]]+"1"' <<< "$d"; then say "  ✓ 自动安装安全更新开着"; else say "  提醒：自动安全更新没开（/etc/apt/apt.conf.d/20auto-upgrades 里要有 APT::Periodic::Unattended-Upgrade \"1\"）"; n=$((n + 1)); fi
   if loginuid_locked; then say "  ✓ loginuid 已锁定"; else say "  提醒：loginuid 没锁定（crm install --production 默认开 --harden-loginuid；刚开的要重启一次才生效）"; n=$((n + 1)); fi
+  # 按来源地址的连接上限（crm-a-batch#1 PR-1）：只读，不改
+  if ! connlimit_live; then say "  （不是装在 /opt/crm 的机器：不查连接上限）"
+  elif v="$(connlimit_status 2>&1)"; then say "  ✓ ${v}"; else say "  提醒：${v}"; n=$((n + 1)); fi
   authorized_keys_report
   if [ "$n" = 0 ]; then say "加固检查：全部通过"; else say "加固检查：$n 条提醒（不挡安装和启动）"; fi
+}
+# ---- 按来源地址限并发连接（crm-a-batch#1 PR-1；PR #29 第 3 轮 🟡2、第 4 轮 🟡2 留下的，遗留"一个地址开 128 个半连接就能占满网站"）----
+# web 一共只有 2 × 64 = 128 个连接（16 MB 内存的代价），请求头没发完的连接 Nginx 的 limit_conn 管不到：一个地址就能把 128 个占满、别人连不上。
+# 这一层只能在 Nginx 前面挡：宿主机 iptables 的 DOCKER-USER 链，按来源地址数 80 / 443 上"已经建立、还没关"的连接，超过上限的新连接直接 RST。
+#   - Docker 映射出去的端口走 FORWARD → DOCKER-USER，不走 INPUT（ufw 默认规则管不到）；DOCKER-USER 里看到的是转换后的容器端口，所以按 --ctorigdstport 认原来的 80 / 443
+#   - 只管从公网网卡进来的（-i <网卡>）：不加的话容器自己往外连 80 / 443 也会被数进去
+#   - 规则带注释 crm-connlimit，只增删带这个注释的，别的项目、Docker 自己的规则不碰
+#   - 持久化：生产机装 crm-connlimit.service（docker.service 之后执行、docker 重启跟着重来），crm update 每分钟核一遍，不在就补上并告警
+# 上限 CRM_CONN_PER_IP（默认 32，Amos 定；办公室共用一个出口地址时可能要调大：HTTP/2 下一个浏览器开一个连接），网卡 CRM_PUBLIC_IF（默认按到 1.1.1.1 的路由自动认）。
+# 限度：只挡"一个地址"；5 个地址照样能占满 128 个（要更多得放宽 web 的内存上限，遗留"网站同时最多约 120 个连接"）。只管 IPv4（Docker 默认没开 IPv6 映射）。
+CONNLIMIT_TAG=crm-connlimit
+CONNLIMIT_PORTS=(80 443)
+ipt() { iptables -w 5 "$@"; }
+public_if() { ip -o route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
+# 真装好的生产机才动 iptables（装在 /opt/crm、定时器写在 /etc/systemd/system）；测试用临时目录时一律不碰本机的防火墙
+connlimit_live() { [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ] && [ "$CRM_HOME" = /opt/crm ]; }
+# 读配置：设 cl_if、cl_max；不合法 → 说明原因、返回 1（不猜）
+connlimit_conf() {
+  cl_max="$(env_value CRM_CONN_PER_IP)"; cl_max="${cl_max:-32}"
+  cl_if="$(env_value CRM_PUBLIC_IF)"; [ -n "$cl_if" ] || cl_if="$(public_if)"
+  if ! [[ "$cl_max" =~ ^[0-9]+$ ]] || [ "$cl_max" -lt 8 ] || [ "$cl_max" -gt 4096 ]; then say "CRM_CONN_PER_IP 要是 8～4096 的整数（现在是 ${cl_max}）"; return 1; fi
+  if ! [[ "$cl_if" =~ ^[A-Za-z0-9_.@-]{1,15}$ ]]; then say "认不出公网网卡（${cl_if:-空}）：在 .env 里写 CRM_PUBLIC_IF=<网卡名>（ip route get 1.1.1.1 里 dev 后面那个）"; return 1; fi
+}
+# 一个端口的规则（不含链名、-I / -C / -D），一个参数一行
+connlimit_rule() { # $1 网卡，$2 端口，$3 上限
+  printf '%s\n' -i "$1" -p tcp -m conntrack --ctstate NEW --ctorigdstport "$2" -m connlimit --connlimit-above "$3" --connlimit-mask 32 -m comment --comment "$CONNLIMIT_TAG" -j REJECT --reject-with tcp-reset
+}
+# 链里带 crm-connlimit 注释的规则编号（从大到小，删的时候编号不乱）
+connlimit_numbers() { ipt -L DOCKER-USER -n --line-numbers 2>/dev/null | awk -v t="/* $CONNLIMIT_TAG */" 'index($0, t) { print $1 }' | sort -rn; }
+# 规则都在、而且只有这几条：返回 0
+connlimit_ok() {
+  local p r n
+  for p in "${CONNLIMIT_PORTS[@]}"; do
+    mapfile -t r < <(connlimit_rule "$cl_if" "$p" "$cl_max")
+    ipt -C DOCKER-USER "${r[@]}" 2>/dev/null || return 1
+  done
+  n="$(connlimit_numbers | wc -l)"
+  [ "$n" = "${#CONNLIMIT_PORTS[@]}" ]
+}
+connlimit_remove() { local k; for k in $(connlimit_numbers); do ipt -D DOCKER-USER "$k" || return 1; done; }
+# 装上（可以重复执行）：已经对了什么都不动；不对（没有、上限或网卡换了、多了）就先删掉 crm 自己的再按现在的配置插到链的最前面
+connlimit_apply() {
+  local p r
+  connlimit_conf || return 1
+  if ! ipt -S DOCKER-USER >/dev/null 2>&1; then say "没有 DOCKER-USER 链（Docker 没在跑？）：连接上限没装上"; return 1; fi
+  if connlimit_ok; then return 0; fi
+  connlimit_remove || { say "删旧的连接上限规则失败"; return 1; }
+  for p in "${CONNLIMIT_PORTS[@]}"; do
+    mapfile -t r < <(connlimit_rule "$cl_if" "$p" "$cl_max")
+    ipt -I DOCKER-USER "${r[@]}" || { say "加连接上限规则失败（端口 $p）"; return 1; }
+  done
+  say "已装上连接上限：从 $cl_if 进来的 80 / 443，同一个来源地址同时最多 $cl_max 个连接（多的直接断开）"
+}
+connlimit_status() {
+  connlimit_conf || return 1
+  if connlimit_ok; then say "连接上限在：从 $cl_if 进来的 80 / 443，同一个来源地址同时最多 $cl_max 个"; return 0; fi
+  say "连接上限不在或和配置不一样（应是 $cl_if、每个地址 $cl_max 个）：执行 sudo $CRM_HOME/crm connlimit apply"; return 1
+}
+write_connlimit_unit() {
+  say "写 crm-connlimit.service（docker.service 之后装上 80 / 443 的按来源地址连接上限，docker 重启跟着重来）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-connlimit.service"; return; fi
+  cat >"$CRM_SYSTEMD_DIR/crm-connlimit.service" <<UNIT
+[Unit]
+Description=crm: per-source-address connection limit on 80/443 (iptables DOCKER-USER)
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$CRM_HOME/crm connlimit apply
+ExecStop=$CRM_HOME/crm connlimit remove
+[Install]
+WantedBy=docker.service
+UNIT
+}
+# crm update 每分钟（只在生产机、真装在 /etc/systemd/system 时）：规则不在就补上并告警（有人手动清了 iptables、docker 重建了链）
+connlimit_ensure() {
+  [ "$(deploy_mode)" = production ] && connlimit_live || return 0
+  connlimit_conf >/dev/null || { alert_mail config "连接上限没装：$(connlimit_conf)"; return 0; }
+  connlimit_ok && return 0
+  local out
+  if out="$(connlimit_apply 2>&1)"; then alert_mail config "连接上限规则不在或被改过（每个来源地址 $cl_max 个），已按配置重新装上：$out"
+  else alert_mail config "连接上限规则不在，补装失败：$out（看 sudo iptables -L DOCKER-USER -n）"; fi
+}
+cmd_connlimit() {
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm connlimit …）"; exit 2; }
+  case "${1:-}" in
+    apply) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_apply || exit 1 ;;
+    remove) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_remove || exit 1; say "已删掉 crm 的连接上限规则" ;;
+    status) [ "$#" -eq 1 ] || { say "用法：sudo crm connlimit apply | remove | status"; exit 2; }; connlimit_status || exit 1 ;;
+    *) say "用法：sudo crm connlimit apply | remove | status"; exit 2 ;;
+  esac
 }
 cmd_harden_check() {
   [ "$#" -eq 0 ] || { say "用法：sudo crm harden-check"; exit 2; }
@@ -3857,6 +3963,7 @@ main() {
     rollback) shift; cmd_rollback "$@" ;;
     operators) shift; cmd_operators "$@" ;;
     harden-check) shift; cmd_harden_check "$@" ;;
+    connlimit) shift; cmd_connlimit "$@" ;;
     scan-logs) shift; cmd_scan_logs "$@" || exit $? ;;
     reset-2fa) shift; cmd_reset_2fa "$@" ;;
     admin-init) shift; cmd_admin_init "$@" ;;
