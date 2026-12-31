@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { changedLines, check, checkBody, triggers } from './check-revert-proof.mjs';
+import { changedLines, check, checkBody, hasMethod, negated, triggers } from './check-revert-proof.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-revert-proof.mjs', import.meta.url));
 const F = 'crm-app/src/main/java/app/crm/funds/XRepo.java';
@@ -29,7 +29,17 @@ const LOCK_DIFF = diffOf(F, BASE, LOCKED);
 const GOOD = '## 做了什么\n加锁\n\n## 回退验证\n- 回退 XRepo.java 的 FOR UPDATE → XConcurrencyTest.两个人同时提交只成功一个 红\n\n## 别的\nx';
 /** 假的用例索引：类名 → 文件内容 */
 const TESTS = { XConcurrencyTest: 'class XConcurrencyTest { @Test void 两个人同时提交只成功一个() {} }', XTest: 'class XTest { @Test void a() {} }' };
-const tests = (c) => TESTS[c] ?? null;
+// 同名类在两个包里（复审 🟡1：LockIndexPlanDbTest 在 6 个包里都有）：路径 → 内容
+const FILES = {
+  'crm-app/src/test/java/app/crm/kyc/LockIndexPlanDbTest.java': 'class LockIndexPlanDbTest { @Test void approved() {} }',
+  'crm-app/src/test/java/app/crm/recon/LockIndexPlanDbTest.java': 'class LockIndexPlanDbTest { @Test void reconRun() {} }',
+  'crm-app/src/test/java/app/crm/wallet/WalletMaskTest.java': 'class WalletMaskTest { @Test void apply() {} }',
+};
+const tests = (c, pkg) => {
+  const flat = TESTS[c] != null ? [TESTS[c]] : [];
+  const byPath = Object.entries(FILES).filter(([f]) => f.endsWith(`/${c}.java`) && (!pkg || f.endsWith(`/${pkg}/${c}.java`))).map(([, v]) => v);
+  return pkg ? byPath : [...flat, ...byPath];
+};
 const run = (diff, body, event = 'pull_request') => check({ diff, body, event, tests }).problems;
 
 test('主流程：碰到 FOR UPDATE 的 PR 没写"## 回退验证" → 红，列出位置和要写什么；补上一行"回退 … → … 红" → 绿', () => {
@@ -163,8 +173,8 @@ test('crm-revert-check#2（#295 审查 🟡2）绕过：用例名不存在、方
     ['## 回退验证\n- 回退 XRepo.java 的锁 → NoSuchTest 红', /NoSuchTest 在 src\/test 里找不到/],
     ['## 回退验证\n- 回退 XRepo.java 的锁 → XTest.不存在的方法 红', /XTest 里没有 不存在的方法/],
     ['## 回退验证\n- 回退 XRepo.java 的锁 → 并发用例 红', /箭头右边没写用例名/],
-    ['## 回退验证\n- 回退 别的Service.java 的锁 → XTest.a 红', /箭头左边没提到这次触发检查的文件（XRepo 之一）/],
-    ['## 回退验证\n- 回退 XRepository.java 的锁 → XTest.a 红', /箭头左边没提到/],
+    ['## 回退验证\n- 回退 别的Service.java 的锁 → XTest.a 红', /没有一行的箭头左边提到这次触发检查的文件（XRepo 之一）/],
+    ['## 回退验证\n- 回退 XRepository.java 的锁 → XTest.a 红', /没有一行的箭头左边提到/],
     ['<!--\n## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a 红\n-->', /没有"## 回退验证"一节/],
     ['## 回退验证\n<!-- - 回退 XRepo.java 的锁 → XTest.a 红 -->', /没有一行/],
     ['## 回退验证\n<!-- 没闭合的注释\n- 回退 XRepo.java 的锁 → XTest.a 红', /没有一行/],
@@ -182,5 +192,44 @@ test('crm-revert-check#2（#295 审查 🟡2）绕过：用例名不存在、方
   ]) assert.deepEqual(run(LOCK_DIFF, b), [], b);
   // 只调 checkBody、不给上下文：不核文件和用例（给 #1 的单元用例用）
   assert.equal(checkBody('## 回退验证\n- 回退 Y.java → NoSuchTest 红').ok, true);
+});
+
+test('crm-revert-check#3（#295 复审 🟡1）同名类：任何一个包里有这个方法就算有；写了包路径（点或斜杠）按路径精确查', () => {
+  const ok = (r) => `## 回退验证\n- 回退 XRepo.java 的锁 → ${r} 红`;
+  for (const r of ['LockIndexPlanDbTest.approved', 'LockIndexPlanDbTest.reconRun', 'LockIndexPlanDbTest', 'app.crm.kyc.LockIndexPlanDbTest.approved', 'kyc/LockIndexPlanDbTest.approved', 'app/crm/recon/LockIndexPlanDbTest.reconRun'])
+    assert.deepEqual(run(LOCK_DIFF, ok(r)), [], r);
+  for (const [r, want] of [
+    ['LockIndexPlanDbTest.nope', /LockIndexPlanDbTest 里没有 nope/],
+    ['app.crm.recon.LockIndexPlanDbTest.approved', /LockIndexPlanDbTest 里没有 approved/],
+    ['app.crm.funds.LockIndexPlanDbTest', /app\/crm\/funds\/LockIndexPlanDbTest 在 src\/test 里找不到/],
+  ]) assert.match(run(LOCK_DIFF, ok(r))[0], want, r);
+});
+
+test('crm-revert-check#3（#295 复审 🟡2）多行时至少一行提到触发的文件就行（别的行可以写连带回退的其他文件）；一行都没提才拦', () => {
+  assert.deepEqual(run(LOCK_DIFF, '## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a 红\n- 回退 Mt5ReconService 的对账 → XConcurrencyTest 红'), []);
+  assert.match(run(LOCK_DIFF, '## 回退验证\n- 回退 Mt5ReconService 的对账 → XTest.a 红\n- 回退 别的Service 的锁 → XTest 红')[0], /没有一行的箭头左边提到这次触发检查的文件（XRepo 之一）/);
+});
+
+test('crm-revert-check#3（#295 复审 🟡3）否定写法只看箭头右边第一个"红"之前：漏拦的补上，"红；恢复后不再红"不误拦', () => {
+  for (const r of ['XTest.a 不会再红', 'XTest.a 不会再变红', 'XTest.a 没能变红', 'XTest.a 红不了', 'XTest.a 红不起来', 'XTest.a 绿（本该红）', 'XTest.a 绿(本该红)', 'XTest.a 没红', 'XTest.a 仍绿', 'XTest.a 全绿']) {
+    assert.equal(negated(r), true, r);
+    assert.match(run(LOCK_DIFF, `## 回退验证\n- 回退 XRepo.java 的锁 → ${r}`)[0], /写的是没红/, r);
+  }
+  for (const r of ['XTest.a 红；恢复后不再红', 'XTest.a 红（恢复后转绿）', 'XTest.a 红，其余仍绿', 'XTest（原来绿）红', 'XTest.a 变红'])
+    assert.equal(negated(r), false, r);
+  assert.deepEqual(run(LOCK_DIFF, '## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a 红；恢复后不再红'), []);
+});
+
+test('crm-revert-check#3（#295 复审 🟢1 🟢2）方法名贴着"红"也认；方法名整词匹配（a 不撞 apply）；没闭合的 <!-- 在前面时提示', () => {
+  assert.deepEqual(run(LOCK_DIFF, '## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a红'), []);
+  assert.deepEqual(run(LOCK_DIFF, '## 回退验证\n- 回退 XRepo.java 的锁 → XConcurrencyTest.两个人同时提交只成功一个红'), []);
+  assert.match(run(LOCK_DIFF, '## 回退验证\n- 回退 XRepo.java 的锁 → WalletMaskTest.a 红')[0], /WalletMaskTest 里没有 a/);
+  assert.deepEqual(run(LOCK_DIFF, '## 回退验证\n- 回退 XRepo.java 的锁 → WalletMaskTest.apply 红'), []);
+  assert.equal(hasMethod('void apply() {}', 'a'), false);
+  assert.equal(hasMethod('void 两个人同时提交只成功一个() {}', '两个人同时提交只成功一个'), true);
+  assert.equal(hasMethod('void a$b() {}', 'a'), false);
+  const p = run(LOCK_DIFF, '说明 <!-- 草稿\n## 回退验证\n- 回退 XRepo.java 的锁 → XTest.a 红');
+  assert.match(p[0], /没闭合的 <!--/);
+  assert.doesNotMatch(run(LOCK_DIFF, '<!-- x -->\n## 做了什么')[0], /没闭合/);
 });
 

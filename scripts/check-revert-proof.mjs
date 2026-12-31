@@ -15,6 +15,9 @@
 //     整节不合格（撤掉修复测试不红 = 测试抓不到，先补测试；"红"字出现在否定里不能算数）；② 箭头左边要提到这次触发检查的文件之一（按文件名比，
 //     XRepo.java 或 XRepo 都行）；③ 箭头右边的用例名（XxxTest 或 XxxTest.方法）要在 crm-app / mt-gateway / mt5-sim 的 src/test 里真有
 //     （类按文件名找，写了方法的再核文件里有这个方法名）。判断前先去掉 HTML 注释 <!-- --> 里的内容（整节写在注释里不算）。
+//     crm-revert-check#3（#295 复审，这是挡合并的检查，误拦会卡正常 PR）：同名类（LockIndexPlanDbTest 有 6 个包）任何一个里有这个方法就算，写了包路径
+//     （app.crm.kyc.internal.XTest 或 kyc/internal/XTest）按路径精确查；方法名整词匹配、贴着写的"红"不算进方法名；左边提到触发的文件只要求至少一行；
+//     否定只看箭头右边第一个"红"之前（见 negated）。用 #293、#290 的真实 diff 试过合格写法都放行。
 //   - 标题写成"## 回退验证：不适用（原因）"，括号里的原因不能空（误报时用；审查看原因站不站得住）。
 // 不是 PR 的运行（GitHub Actions 里 push 到 staging / main、手动运行）：没有正文，只打印、不报（合进来之前那个 PR 已经查过）。
 // 本机（pre-push-basic）：没有 GITHUB_EVENT_NAME 时照样要正文——用 node scripts/pre-push-basic.mjs --body <正文文件> 传。
@@ -109,18 +112,39 @@ export function triggers(lines) {
 }
 
 /** PR 正文 → { ok, why }：有没有合格的"## 回退验证" */
-// 否定写法："红"字在里面但意思是没红（#295 审查 🟡1）
-const NEG = /(没有?|不|未)(会|曾|再)?(变)?红|(仍然?|还是|依然|照样|照旧)(是|全)?绿/;
-const TEST_NAME = /\b([A-Za-z_][A-Za-z0-9_]*Test)(?:\.([\p{L}\p{N}_$]+))?/gu;
+// 否定写法："红"字在里面但意思是没红（#295 审查 🟡1；crm-revert-check#3 复审 🟡3 收窄）：只看箭头右边、第一个"红"字之前那段（"红；恢复后不再红"不误拦）——
+//   ① 紧挨着"红"的前面是否定：没 / 没有 / 不 / 未 / 没能，中间可以夹 会 / 曾 / 再 / 能 和"变"（不会再红、不会再变红、没能变红）；
+//   ② 那段里有"仍绿 / 还是绿 / 依然绿 / 照样绿 / 照旧绿"或"绿（"（绿（本该红））；③ 第一个"红"后面紧跟"不了 / 不起来"（红不了）；④ 整行右边只有绿没有红。堵不完的靠审查
+const NEG_BEFORE = /(没有?|不|未|没能)(会|曾|再|能)*变?\s*$/;
+const NEG_GREEN = /(仍然?|还是|依然|照样|照旧)(是|全)?绿|绿\s*[（(]/;
+export function negated(right) {
+  const k = right.indexOf('红');
+  if (k < 0) return /绿/.test(right);
+  const pre = right.slice(0, k);
+  return NEG_BEFORE.test(pre) || NEG_GREEN.test(pre) || /^\s*不(了|起来)/.test(right.slice(k + 1));
+}
+// 用例名：可带包路径（app.crm.kyc.XTest 或 kyc/XTest），可带 .方法；方法名按标识符截，贴着写的"红"不算进方法名（复审 🟢1）
+const TEST_NAME = /((?:[a-z_][a-z0-9_]*[./])*)\b([A-Za-z_][A-Za-z0-9_]*Test)(?:\.([\p{L}\p{N}_$]+))?/gu;
+const IDENT = '[\\p{L}\\p{N}_$]';
 const escapeRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** 文件内容里有没有这个方法名（整词，不按子串：a 不会撞上 apply） */
+export function hasMethod(src, m) {
+  return new RegExp(`(^|[^\\p{L}\\p{N}_$])${escapeRe(m)}(?!${IDENT})`, 'u').test(src);
+}
 
 /**
  * PR 正文 → { ok, why }：有没有合格的"## 回退验证"。
- * ctx.files：这次触发检查的文件路径（给了就核箭头左边提到其中之一）；ctx.tests：用例类名 → 文件内容（没有这个类回 null；给了就核箭头右边的用例真有）
+ * ctx.files：这次触发检查的文件路径（给了就核至少一行的箭头左边提到其中之一）；
+ * ctx.tests(类名, 包路径)：src/test 里叫这个名字的文件内容数组（包路径是 "app/crm/kyc" 这样的，空 = 不限；没有回 [] 或 null）。
+ *   同名类在好几个包里都有（LockIndexPlanDbTest 有 6 个）时，任何一个里有这个方法就算有；写了包路径的按路径精确查（复审 🟡1）
  */
 export function checkBody(body, ctx = {}) {
   // 先去掉 HTML 注释（没闭合的算到结尾），里面的不算（#295 审查 🟡2）
-  const text = String(body ?? '').replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?(-->|$)/g, '');
+  const raw = String(body ?? '').replace(/\r\n/g, '\n');
+  const text = raw.replace(/<!--[\s\S]*?(-->|$)/g, '');
+  // 没闭合的 <!-- 会把后面全吃掉（复审 🟢2）：不合格时提示一句
+  const unclosed = /<!--(?![\s\S]*?-->)/.test(raw);
+  const fail = (why) => ({ ok: false, why: unclosed ? `${why}（正文里有没闭合的 <!--，它后面的内容都被当成注释了，检查一下）` : why });
   // 去掉代码块（``` 或 ~~~ 围起来的），里面的不算
   const lines = [];
   let fence = null;
@@ -134,7 +158,7 @@ export function checkBody(body, ctx = {}) {
     if (fence == null) lines.push(l);
   }
   const start = lines.findIndex((l) => /^##\s*回退验证/.test(l.trim()));
-  if (start < 0) return { ok: false, why: '正文里没有"## 回退验证"一节' };
+  if (start < 0) return fail('正文里没有"## 回退验证"一节');
   const head = lines[start].trim();
   const na = /^##\s*回退验证\s*[:：]\s*不适用\s*[（(](.*)[）)]\s*$/.exec(head);
   if (na) {
@@ -145,25 +169,30 @@ export function checkBody(body, ctx = {}) {
   const sec = [];
   for (let i = start + 1; i < lines.length && !/^#{1,2}\s/.test(lines[i].trim()); i++) sec.push(lines[i]);
   const claims = sec.filter((l) => /回退\s*\S.*?(→|->)/.test(l));
-  const neg = claims.find((l) => NEG.test(l.split(/→|->/).slice(1).join('→')));
-  if (neg) return { ok: false, why: `"## 回退验证"里有一行写的是没红（${neg.trim().slice(0, 80)}）：撤掉修复测试不红，说明测试抓不到，先补能变红的用例；真的不适用写"## 回退验证：不适用（原因）"` };
+  const rightOf = (l) => l.split(/→|->/).slice(1).join('→');
+  const neg = claims.find((l) => negated(rightOf(l)));
+  if (neg) return fail(`"## 回退验证"里有一行写的是没红（${neg.trim().slice(0, 80)}）：撤掉修复测试不红，说明测试抓不到，先补能变红的用例；真的不适用写"## 回退验证：不适用（原因）"`);
   const good = claims.filter((l) => /回退\s*\S.*?(→|->)\s*\S.*红/.test(l) && !/<\s*(文件|用例)/.test(l));
-  if (!good.length) return { ok: false, why: '"## 回退验证"下面没有一行"回退 <哪个文件、哪一处> → <哪个用例> 红"（模板原样照抄不算）' };
-  for (const l of good) {
-    const [left, ...rest] = l.split(/→|->/);
-    const right = rest.join('→');
-    if (ctx.files && ctx.files.length) {
-      const stems = [...new Set(ctx.files.map((f) => f.split('/').pop().replace(/\.[A-Za-z]+$/, '')))];
-      if (!stems.some((st) => new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(st)}([^A-Za-z0-9_]|$)`).test(left)))
-        return { ok: false, why: `这一行箭头左边没提到这次触发检查的文件（${stems.slice(0, 5).join('、')} 之一）：${l.trim().slice(0, 80)}` };
-    }
-    if (ctx.tests) {
-      const names = [...right.matchAll(TEST_NAME)];
-      if (!names.length) return { ok: false, why: `这一行箭头右边没写用例名（XxxTest 或 XxxTest.方法）：${l.trim().slice(0, 80)}` };
-      for (const [, cls, method] of names) {
-        const src = ctx.tests(cls);
-        if (src == null) return { ok: false, why: `用例 ${cls} 在 src/test 里找不到：${l.trim().slice(0, 80)}` };
-        if (method && !src.includes(method)) return { ok: false, why: `${cls} 里没有 ${method}：${l.trim().slice(0, 80)}` };
+  if (!good.length) return fail('"## 回退验证"下面没有一行"回退 <哪个文件、哪一处> → <哪个用例> 红"（模板原样照抄不算）');
+  // 至少一行的箭头左边提到这次触发检查的文件（复审 🟡2：别的行可以写连带回退的其他文件）
+  if (ctx.files && ctx.files.length) {
+    const stems = [...new Set(ctx.files.map((f) => f.split('/').pop().replace(/\.[A-Za-z]+$/, '')))];
+    const mentions = (l) => stems.some((st) => new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(st)}([^A-Za-z0-9_]|$)`).test(l.split(/→|->/)[0]));
+    if (!good.some(mentions)) return fail(`没有一行的箭头左边提到这次触发检查的文件（${stems.slice(0, 5).join('、')} 之一）`);
+  }
+  if (ctx.tests) {
+    for (const l of good) {
+      const names = [...rightOf(l).matchAll(TEST_NAME)];
+      if (!names.length) return fail(`这一行箭头右边没写用例名（XxxTest 或 XxxTest.方法）：${l.trim().slice(0, 80)}`);
+      for (const [, pkgRaw, cls, methodRaw] of names) {
+        const pkg = pkgRaw.replace(/[./]$/, '').replaceAll('.', '/');
+        const srcs = ctx.tests(cls, pkg) || [];
+        if (!srcs.length) return fail(`用例 ${pkg ? pkg + '/' : ''}${cls} 在 src/test 里找不到：${l.trim().slice(0, 80)}`);
+        if (methodRaw) {
+          // 方法名后面直接贴着"红"（XTest.a红）：去掉末尾的"红"再找一次
+          const cands = [methodRaw, ...(methodRaw.endsWith('红') && methodRaw.length > 1 ? [methodRaw.slice(0, -1)] : [])];
+          if (!cands.some((m) => srcs.some((src) => hasMethod(src, m)))) return fail(`${cls} 里没有 ${cands.at(-1)}：${l.trim().slice(0, 80)}`);
+        }
       }
     }
   }
@@ -208,10 +237,13 @@ function main(argv) {
     maxBuffer: 256 * 1024 * 1024,
   });
   // 用例索引：三个模块 src/test 下的文件，类名（文件名去掉扩展名）→ 路径；内容用到才读
-  const idx = new Map();
+  const idx = new Map(); // 类名 → 路径数组（同名类在好几个包里都有）
   const ls = execFileSync('git', ['ls-files', '--', 'crm-app/src/test', 'mt-gateway/src/test', 'mt5-sim/src/test'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  for (const f of ls.split('\n').filter(Boolean)) idx.set(f.split('/').pop().replace(/\.[A-Za-z]+$/, ''), f);
-  const tests = (cls) => (idx.has(cls) ? readFileSync(join(ROOT, idx.get(cls)), 'utf8') : null);
+  for (const f of ls.split('\n').filter(Boolean)) {
+    const k = f.split('/').pop().replace(/\.[A-Za-z]+$/, '');
+    idx.set(k, [...(idx.get(k) || []), f]);
+  }
+  const tests = (cls, pkg) => (idx.get(cls) || []).filter((f) => !pkg || f.replace(/\.[A-Za-z]+$/, '').endsWith(`/${pkg}/${cls}`)).map((f) => readFileSync(join(ROOT, f), 'utf8'));
   // 本机（没有 GITHUB_EVENT_NAME）当 PR 查；CI 里 push / 手动运行不查
   const r = check({ diff, body: process.env.PR_BODY ?? '', event: process.env.GITHUB_EVENT_NAME || '', tests });
   if (r.problems.length) {
