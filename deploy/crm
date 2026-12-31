@@ -2166,7 +2166,7 @@ wait_fail_text() {
     printf '%s健康检查没通过：等到第 %s 秒就失败了（上限 %s 秒，没等满），有容器中途变 unhealthy 或退出' "$1" "$2" "$3"
   fi
 }
-alert_mail() { # $1 类别（health、config、busy、memory、web、operators-temp、backup），其余是说明
+alert_mail() { # $1 类别（health、config、busy、memory、web、operators-temp、backup、connlimit），其余是说明
   local kind=$1; shift
   alert "$*"
   [ "$(deploy_mode)" = production ] || return 0
@@ -2628,6 +2628,7 @@ harden_report() {
   if loginuid_locked; then say "  ✓ loginuid 已锁定"; else say "  提醒：loginuid 没锁定（crm install --production 默认开 --harden-loginuid；刚开的要重启一次才生效）"; n=$((n + 1)); fi
   # 按来源地址的连接上限（crm-a-batch#1 PR-1）：只读，不改
   if ! connlimit_live; then say "  （不是装在 /opt/crm 的机器：不查连接上限）"
+  elif connlimit_proxy; then say "  （前面有代理，CRM_REAL_IP_FROM 有值：按设计不装连接上限）"
   elif v="$(connlimit_status 2>&1)"; then say "  ✓ ${v}"; else say "  提醒：${v}"; n=$((n + 1)); fi
   authorized_keys_report
   if [ "$n" = 0 ]; then say "加固检查：全部通过"; else say "加固检查：$n 条提醒（不挡安装和启动）"; fi
@@ -2648,7 +2649,10 @@ public_if() { ip -o route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i
 # 真装好的生产机才动 iptables（装在 /opt/crm、定时器写在 /etc/systemd/system）；测试用临时目录时一律不碰本机的防火墙
 connlimit_live() { [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ] && [ "$CRM_HOME" = /opt/crm ]; }
 # 读配置：设 cl_if、cl_max；不合法 → 说明原因、返回 1（不猜）
+# 前面有代理（.env 的 CRM_REAL_IP_FROM 有值：CDN、负载均衡）：所有连接都来自代理的几个地址，按来源地址限会把全站压到每个代理地址 CRM_CONN_PER_IP 个，不装（#288 审查 🟢2）
+connlimit_proxy() { [ -n "$(env_value CRM_REAL_IP_FROM)" ]; }
 connlimit_conf() {
+  if connlimit_proxy; then say "前面有代理（.env 的 CRM_REAL_IP_FROM 有值）：连接都来自代理的几个地址，按来源地址限会把全站压到每个代理地址几十个连接，不装连接上限"; return 3; fi
   cl_max="$(env_value CRM_CONN_PER_IP)"; cl_max="${cl_max:-32}"
   cl_if="$(env_value CRM_PUBLIC_IF)"; [ -n "$cl_if" ] || cl_if="$(public_if)"
   if ! [[ "$cl_max" =~ ^[0-9]+$ ]] || [ "$cl_max" -lt 8 ] || [ "$cl_max" -gt 4096 ]; then say "CRM_CONN_PER_IP 要是 8～4096 的整数（现在是 ${cl_max}）"; return 1; fi
@@ -2684,9 +2688,14 @@ connlimit_apply() {
   done
   say "已装上连接上限：从 $cl_if 进来的 80 / 443，同一个来源地址同时最多 $cl_max 个连接（多的直接断开）"
 }
+# 每条规则挡过几次（iptables -v 的包数：被 RST 掉的新连接尝试，客户端重试也各算一次；计数从规则装上、Docker 重启起算）。#288 审查 🟡1：规则不记日志，正常用户被挡也要看得到
+connlimit_hits() {
+  ipt -L DOCKER-USER -v -n -x 2>/dev/null | awk -v t="/* $CONNLIMIT_TAG */" 'index($0, t) { p = "?"; for (i = 1; i < NF; i++) if ($i == "ctorigdstport") p = $(i + 1); out = out (out ? "、" : "") p " 端口 " $1 " 次" } END { print out }'
+}
 connlimit_status() {
   connlimit_conf || return 1
-  if connlimit_ok; then say "连接上限在：从 $cl_if 进来的 80 / 443，同一个来源地址同时最多 $cl_max 个"; return 0; fi
+  local src="自动认的"; [ -n "$(env_value CRM_PUBLIC_IF)" ] && src=".env 的 CRM_PUBLIC_IF"
+  if connlimit_ok; then say "连接上限在：挂在网卡 $cl_if 上（$src），从它进来的 80 / 443，同一个来源地址同时最多 $cl_max 个；被挡过：$(connlimit_hits)（计数从规则装上或 Docker 重启起算）"; return 0; fi
   say "连接上限不在或和配置不一样（应是 $cl_if、每个地址 $cl_max 个）：执行 sudo $CRM_HOME/crm connlimit apply"; return 1
 }
 write_connlimit_unit() {
@@ -2710,11 +2719,17 @@ UNIT
 # crm update 每分钟（只在生产机、真装在 /etc/systemd/system 时）：规则不在就补上并告警（有人手动清了 iptables、docker 重建了链）
 connlimit_ensure() {
   [ "$(deploy_mode)" = production ] && connlimit_live || return 0
-  connlimit_conf >/dev/null || { alert_mail config "连接上限没装：$(connlimit_conf)"; return 0; }
+  # 告警单独一类 connlimit（#288 审查 🟡2：用 config 的话，一直装不上时它每小时排第一个占掉 config 这一条，同一小时别的配置告警被去重丢掉）
+  if connlimit_proxy; then
+    [ -z "$(connlimit_numbers)" ] && return 0
+    connlimit_locked connlimit_remove >/dev/null 2>&1
+    alert_mail connlimit "前面有代理（.env 的 CRM_REAL_IP_FROM 有值），已撤掉 80 / 443 的按来源地址连接上限（不撤的话全站只剩每个代理地址几十个连接）"; return 0
+  fi
+  connlimit_conf >/dev/null || { alert_mail connlimit "连接上限没装：$(connlimit_conf)"; return 0; }
   connlimit_ok && return 0
   local out
-  if out="$(connlimit_locked connlimit_apply 2>&1)"; then alert_mail config "连接上限规则不在或被改过（每个来源地址 $cl_max 个），已按配置重新装上：$out"
-  else alert_mail config "连接上限规则不在，补装失败：$out（看 sudo iptables -L DOCKER-USER -n）"; fi
+  if out="$(connlimit_locked connlimit_apply 2>&1)"; then alert_mail connlimit "连接上限规则不在或被改过（每个来源地址 $cl_max 个），已按配置重新装上：$out"
+  else alert_mail connlimit "连接上限规则不在，补装失败：$out（看 sudo iptables -L DOCKER-USER -n）"; fi
 }
 # 同一时刻只一个在改规则（crm-connlimit.service 和定时器的 crm update 可能同时跑：Docker 重启、刚装完时），两边都"先删再插"会插出两份
 connlimit_locked() { ( command -v flock >/dev/null 2>&1 && { flock -w 20 9 || { say "等不到连接上限的锁（$CRM_HOME/.connlimit.lock）"; exit 1; }; }; "$@" ) 9>"$CRM_HOME/.connlimit.lock"; }

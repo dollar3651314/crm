@@ -56,6 +56,12 @@ class DeployOpsTest extends AdminTestSupport {
       assertThat(jdbc.queryForObject("SELECT title_zh FROM mt_alert WHERE open_key = 'MON:MON_SERVER:backup@2026-12-23T11'", String.class))
           .isEqualTo("服务器告警（crm backup）：备份没做成或没传到异地");
       assertThat(openKeys()).hasSize(4);
+      // crm-a-batch#1 #288 审查 🟡2：连接上限单独一类 connlimit，和 config 同一小时各写一条（不再抢掉 config 那一条）
+      post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "connlimit", "detail", "连接上限没装：认不出公网网卡", "atUtc", "2026-12-23T11:01:00"),
+          Map.of("kind", "config", "detail", "拒绝：CRM_DOMAIN 不是合法的域名", "atUtc", "2026-12-23T11:01:00"))), ops.tokenForTests()).andExpect(jsonPath("$.raised").value(2));
+      assertThat(jdbc.queryForObject("SELECT title_zh FROM mt_alert WHERE open_key = 'MON:MON_SERVER:connlimit@2026-12-23T11'", String.class))
+          .isEqualTo("服务器告警（crm update）：80 / 443 连接上限不在或装不上");
+      assertThat(openKeys()).contains("MON:MON_SERVER:config@2026-12-23T11").hasSize(6);
       // 拒绝：什么都不写
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "rm -rf", "detail", "x", "atUtc", "2026-12-23T12:00:00"))), ops.tokenForTests()).andExpect(status().isBadRequest());
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "昨天"))), ops.tokenForTests()).andExpect(status().isBadRequest());
@@ -63,7 +69,7 @@ class DeployOpsTest extends AdminTestSupport {
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T13:00:00"))), null).andExpect(status().isNotFound());
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T13:00:00"))), "x" + ops.tokenForTests())
           .andExpect(status().isNotFound());
-      assertThat(openKeys()).as("被拒的一条都没写").hasSize(4);
+      assertThat(openKeys()).as("被拒的一条都没写").hasSize(6);
     } finally {
       clean();
     }
