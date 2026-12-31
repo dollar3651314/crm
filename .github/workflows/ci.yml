@@ -135,6 +135,8 @@ jobs:
           # 来源分支：发版 PR（staging → main）跳过、热修 PR（别的分支 → main）照查（crm-doc-split#4）；只经 env 传，不拼进 run
           HEAD_REF: ${{ github.head_ref }}
         run: node scripts/split-index.mjs --verify --base-ref origin/$BASE_REF
+      - name: 遗留标记检查（项目索引/遗留/ 下每条开头都有【档位 状态】，写法见脚本文件头；迁移已一次补齐，全量查。总表 项目索引/遗留总表.md 由主会话每天单独刷新、发版 PR 再刷一次，CI 不比总表；crm-leftover-board#3）
+        run: node scripts/check-leftover-board.mjs --check
       # 第 8 批 B8-5（07 页第 4 节第 6 条）：npm 依赖没有高危漏洞（npm 自带的 audit，0 元、不用账号；只读 package-lock.json，不装）。
       # 两个前端只管进产物的依赖（--omit=dev）：开发依赖 jsdom 25.0.1 有一条高危（经 parse5，GHSA-wp8c-jm64-5g84；只在单元测试里用），npm 给的修法是升到 31.3.0、大版本，进《待统一修复清单》；
       # e2e、scripts 全部依赖都管（现在都是 0）。Maven 依赖在 maven-osv 那个 job 查 OSV
