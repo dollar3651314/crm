@@ -167,7 +167,7 @@ services:
       # 不接受注册的国家 / 地区：默认空（Amos 2026-12-11 裁决③），空 = 不拦任何国家；生产必须按合规清单填（ProductionGuard 拦）。
       # 仓库里唯一的占位清单在 crm-app 的 application-test.yml（只给单元测试），这里不写默认值
       CRM_EXCLUDED_COUNTRIES: ${CRM_EXCLUDED_COUNTRIES:-}
-      # 注册按来源地址限数（crm-a-batch#1#6）：同一地址每小时 / 每天注册成功的账号数上限。测试编排（开发、CI、测试服）放宽：e2e 和测试服的测试人员同一出口地址要注册很多账号；要在测试服验收"注册太多被拒"时在 .env 调小（比如 3），重启 crm-app
+      # 注册按来源地址限数（crm-a-batch#1#6）：同一地址每小时 / 每天注册成功的账号数上限。测试编排（开发、CI、测试服）放宽：e2e 和测试服的测试人员同一出口地址要注册很多账号；crm-a-batch#1#9 起只在第一次启动导入后台一次，之后要在测试服验收"注册太多被拒"时在后台"设置 › 系统参数"调小（比如 3，马上生效）
       CRM_REGISTER_IP_PER_HOUR: ${CRM_REGISTER_IP_PER_HOUR:-200}
       CRM_REGISTER_IP_PER_DAY: ${CRM_REGISTER_IP_PER_DAY:-1000}
       # 证件上传的慢速保护（crm-a-batch#1#6 改成可调，默认不变；理由在 application.yml crm.kyc.upload）

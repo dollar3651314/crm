@@ -1,12 +1,13 @@
 package app.crm.identity.internal;
 
 import app.crm.common.error.BizException;
+import app.crm.common.monitor.MonitorCounts;
+import app.crm.common.param.SystemParams;
 import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.web.ClientIp;
 import java.time.Duration;
 import java.util.Map;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -16,9 +17,13 @@ import org.springframework.stereotype.Component;
  * <p>地址取 {@link ClientIp#of}：前面有代理时 Nginx 已按 {@code CRM_REAL_IP_FROM} 换成真实地址再整个覆盖 X-Forwarded-For，这里算的就是客户的真实地址。
  * <p>只数成功的（验证码错、邮箱已占用不算）：先看（{@link FixedWindowLimiter#peek}）、成功后再记一次。几个请求同时卡在上限前一起成功，
  * 会多出几个（不加锁，宁松勿卡正常客户；目的只是挡成批注册）。固定窗口（整点、UTC 零点换窗口），窗口交界处最多短时间内到两倍。
- * <p>键在 {@code vc:} 下面：e2e 的 {@code resetRateLimits} 一起清。上限在 application.yml {@code crm.portal.register}（环境变量
- * {@code CRM_REGISTER_IP_PER_HOUR} / {@code CRM_REGISTER_IP_PER_DAY}），默认值的理由写在那里。Redis 不可用：查的时候 503（和发码一样不放行），
+ * <p>键在 {@code vc:} 下面：e2e 的 {@code resetRateLimits} 一起清。Redis 不可用：查的时候 503（和发码一样不放行），
  * 记的时候只写日志（账号已经建好了，不能因为记不上回失败）。
+ * <p><b>上限是后台系统参数</b>（crm-a-batch#1#9，#304 审查 🟡1）：{@link SystemParams#registerIpPerHour} / {@link SystemParams#registerIpPerDay}，
+ * 超管在"设置 › 系统参数"改（要原因、勾确认、记高危审计），1 秒内生效、不用重启；后台没设过时用 .env 的 {@code CRM_REGISTER_IP_PER_HOUR} /
+ * {@code CRM_REGISTER_IP_PER_DAY}（默认值的理由写在 application.yml），第一次启动时导入一次。
+ * <p><b>被拒要让运维看得见</b>（同一条审查）：每拒一次按网段 / 地址记一次 {@link MonitorCounts}（只在内存里加，每分钟写库），运行监控每分钟看这一小时
+ * 被拒过的地址，每个地址每小时一条提醒（写明地址段、这一小时到发现时挡了几次、现在的上限和去哪改）。
  */
 @Component
 public class PortalRegisterIpLimit {
@@ -27,34 +32,40 @@ public class PortalRegisterIpLimit {
   private static final Duration DAY = Duration.ofDays(1);
 
   private final FixedWindowLimiter limiter;
-  private final long perHour;
-  private final long perDay;
+  private final SystemParams params;
+  private final MonitorCounts counts;
 
-  public PortalRegisterIpLimit(FixedWindowLimiter limiter, @Value("${crm.portal.register.ip-per-hour}") long perHour,
-      @Value("${crm.portal.register.ip-per-day}") long perDay) {
-    if (perHour < 1 || perDay < perHour) throw new IllegalStateException("crm.portal.register.ip-per-hour 要 ≥ 1、ip-per-day 要 ≥ ip-per-hour（现在 " + perHour + " / " + perDay + "）");
+  public PortalRegisterIpLimit(FixedWindowLimiter limiter, SystemParams params, MonitorCounts counts) {
     this.limiter = limiter;
-    this.perHour = perHour;
-    this.perDay = perDay;
+    this.params = params;
+    this.counts = counts;
   }
 
   /** 注册（和发注册验证码）之前：这个地址这一小时、这一天注册成功的数到了上限就拒 */
   public void check(String ip) {
     String k = ClientIp.rateKey(ip);
+    long perHour = params.registerIpPerHour();
+    long perDay = params.registerIpPerDay();
     try {
-      if (limiter.peek(PREFIX + "h:" + k, HOUR) >= perHour) throw limited(perHour, "hour", limiter.secondsLeft(HOUR));
-      if (limiter.peek(PREFIX + "d:" + k, DAY) >= perDay) throw limited(perDay, "day", limiter.secondsLeft(DAY));
+      if (limiter.peek(PREFIX + "h:" + k, HOUR) >= perHour) throw blocked(ip, limited(perHour, "hour", limiter.secondsLeft(HOUR)));
+      if (limiter.peek(PREFIX + "d:" + k, DAY) >= perDay) throw blocked(ip, limited(perDay, "day", limiter.secondsLeft(DAY)));
     } catch (FixedWindowLimiter.Unavailable e) {
       throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
     }
+  }
+
+  /** 被拒记一次监控计数（网段 + 限数的地址；同一网段下的地址个数有上限，见 {@link MonitorCounts#hitLaterUnder}） */
+  private BizException blocked(String ip, BizException e) {
+    if (counts != null) counts.hitLaterUnder(MonitorCounts.REG_IP_NET + ClientIp.wideKey(ip), MonitorCounts.REG_IP + ClientIp.rateKey(ip));
+    return e;
   }
 
   /** 注册成功（事务已提交）后记一次 */
   public void record(String ip) {
     String k = ClientIp.rateKey(ip);
     try {
-      limiter.hit(PREFIX + "h:" + k, perHour, HOUR);
-      limiter.hit(PREFIX + "d:" + k, perDay, DAY);
+      limiter.hit(PREFIX + "h:" + k, params.registerIpPerHour(), HOUR);
+      limiter.hit(PREFIX + "d:" + k, params.registerIpPerDay(), DAY);
     } catch (FixedWindowLimiter.Unavailable e) {
       // 原因 Unavailable 自己已经记了 WARN
       LoggerFactory.getLogger(PortalRegisterIpLimit.class).warn("注册成功了，但记不上按地址的注册数（Redis 不可用），这一个不计入上限");

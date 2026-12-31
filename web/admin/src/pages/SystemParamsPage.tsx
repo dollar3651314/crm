@@ -16,6 +16,8 @@ import { PageHead } from '../components/PageHead';
  * 出金的几项（A6）已经在"应急开关"改，这里只展示，有 XT-05 的给链接过去。
  * crm-sysparam-fix#1：保存带上读到的版本号 version，后端发现已被别人改过回 409 PARAM_STALE，弹窗红框里给"刷新"（不悄悄覆盖）；
  * 不接受的国家可以清空 = 不排除任何国家（只在非生产，limits.allowEmptyCountries），清空时弹窗里另外要勾"我确认不排除任何国家"。
+ * crm-a-batch#1#9（#304 审查 🟡1）：加"注册：同一来源地址每小时 / 每天最多注册成功几个"两行（原 .env 的 CRM_REGISTER_IP_PER_HOUR / _PER_DAY），
+ * 范围 regMin～regHourMax / regDayMax，每小时的不能大于每天的（页面先核，后端再核）；保存后马上生效、不用重启。
  */
 
 export interface ParamItem {
@@ -30,7 +32,16 @@ export interface ParamItem {
 
 interface ParamList {
   items: ParamItem[];
-  limits: { accountMin: number; accountMax: number; claimMin: number; claimMax: number; allowEmptyCountries?: boolean };
+  limits: {
+    accountMin: number;
+    accountMax: number;
+    claimMin: number;
+    claimMax: number;
+    allowEmptyCountries?: boolean;
+    regMin?: number;
+    regHourMax?: number;
+    regDayMax?: number;
+  };
 }
 
 interface Withdraw {
@@ -47,6 +58,8 @@ export const ACCOUNT_LIMIT = 'tradeacct.account-limit';
 export const LARGE_AMOUNT = 'alert.large-amount';
 export const LARGE_TIER = 'alert.large-tier';
 export const CLAIM_MINUTES = 'approval.claim-minutes';
+export const REG_HOUR = 'registration.ip-per-hour';
+export const REG_DAY = 'registration.ip-per-day';
 /** 原型的行名 → i18n 键里的短名 */
 const SHORT: Record<string, string> = {
   [COUNTRIES]: 'countries',
@@ -54,7 +67,14 @@ const SHORT: Record<string, string> = {
   [LARGE_AMOUNT]: 'large',
   [LARGE_TIER]: 'tier',
   [CLAIM_MINUTES]: 'claim',
+  [REG_HOUR]: 'regHour',
+  [REG_DAY]: 'regDay',
 };
+
+/** 注册上限两行的范围（后端没给时按后端的常量：1～10000 / 1～100000） */
+function regRange(v: ParamList, key: string): { min: number; max: number } {
+  return { min: v.limits.regMin ?? 1, max: key === REG_HOUR ? (v.limits.regHourMax ?? 10000) : (v.limits.regDayMax ?? 100000) };
+}
 
 function money(v: string | number): string {
   const n = Number(v);
@@ -118,6 +138,10 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
         return t('param.largeValue', { v: money(i.value) });
       case LARGE_TIER:
         return t('param.tierValue', { v: Number(i.value).toLocaleString('en-US') });
+      case REG_HOUR:
+        return t('param.regHourValue', { n: i.value });
+      case REG_DAY:
+        return t('param.regDayValue', { n: i.value });
       default:
         return t('param.claimValue', { n: i.value });
     }
@@ -137,6 +161,14 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
     }
     if (editing.key === CLAIM_MINUTES && !(Number.isInteger(n) && n >= v.limits.claimMin && n <= v.limits.claimMax)) {
       return t('param.claimRange', { min: v.limits.claimMin, max: v.limits.claimMax });
+    }
+    if (editing.key === REG_HOUR || editing.key === REG_DAY) {
+      const r = regRange(v, editing.key);
+      if (!(s !== '' && Number.isInteger(n) && n >= r.min && n <= r.max)) return t('param.regRange', r);
+      const other = Number(v.items.find((x) => x.key === (editing.key === REG_HOUR ? REG_DAY : REG_HOUR))?.value);
+      if (Number.isFinite(other) && (editing.key === REG_HOUR ? n > other : n < other)) {
+        return t('param.regHourOverDay', editing.key === REG_HOUR ? { hour: n, day: other } : { hour: other, day: n });
+      }
     }
     if ((editing.key === LARGE_AMOUNT || editing.key === LARGE_TIER) && !(s !== '' && n > 0)) return t('param.amountPositive');
     if (editing.key === LARGE_TIER && !Number.isInteger(n)) return t('param.tierWhole');
@@ -165,7 +197,13 @@ function ParamsList({ canSwitches }: { canSwitches: boolean }) {
     }
     const whole = editing.key !== LARGE_AMOUNT;
     const range =
-      editing.key === ACCOUNT_LIMIT ? { min: v.limits.accountMin, max: v.limits.accountMax } : editing.key === CLAIM_MINUTES ? { min: v.limits.claimMin, max: v.limits.claimMax } : {};
+      editing.key === ACCOUNT_LIMIT
+        ? { min: v.limits.accountMin, max: v.limits.accountMax }
+        : editing.key === CLAIM_MINUTES
+          ? { min: v.limits.claimMin, max: v.limits.claimMax }
+          : editing.key === REG_HOUR || editing.key === REG_DAY
+            ? regRange(v, editing.key)
+            : {};
     return (
       <label className="param-edit">
         {label}

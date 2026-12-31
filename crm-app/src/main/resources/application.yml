@@ -158,6 +158,7 @@ crm:
       max-seconds: ${CRM_KYC_UPLOAD_MAX_SECONDS:120}
       grace-seconds: ${CRM_KYC_UPLOAD_GRACE_SECONDS:10}
       min-bytes-per-second: ${CRM_KYC_UPLOAD_MIN_BYTES_PER_SECOND:10240}
+      # crm-a-batch#1#9：三个数启动时核对（KycUploadConfig.check）：总时长 2～3600 秒、宽限期 1 秒到小于总时长、速度 1 字节～100 MB / 秒，不对 crm-app 起不来
   # 注册：不接受注册的国家/地区（ISO 两位，逗号分隔；R-01-04）和默认销售（没有推广链接、国家规则也没配时用）
   # crm-proto-gap#1 第 4 项起不接受国家、审批领取分钟数在后台"设置 › 系统参数"改，后台的值为准；这里的变量只在第一次启动时导入后台一次
   # （crm.params.import-env，默认 true），后台还没有值时也退回这里
@@ -170,7 +171,10 @@ crm:
     public-url: ${CRM_PORTAL_URL:}
     # 注册按来源地址限数（crm-a-batch#1#6，PortalRegisterIpLimit）：同一地址（IPv4 一个、IPv6 一个 /64）每小时、每天注册成功的账号数上限，到了回 429。
     # 默认每小时 10 个、每天 30 个：挡成批注册（多账号占证件上传名额要 4 个以上账号）；又给"一个公司 / 一场推介会共用一个出口地址"留了余量
-    # （同一 Wi-Fi 一小时注册 10 个以上的推介会，事先把 CRM_REGISTER_IP_PER_HOUR 调高、重启 crm-app）。不合适的客户由审核人员过滤（Amos 12-31），这里不按国家。
+    # （同一 Wi-Fi 一小时注册 10 个以上的推介会，事先调高）。不合适的客户由审核人员过滤（Amos 12-31），这里不按国家。
+    # crm-a-batch#1#9 起两个上限在后台"设置 › 系统参数"改（超管，二次确认 + 高危审计），保存后马上生效、不用重启；这里的变量和上面的国家一样只在
+    # 第一次启动时导入后台一次、后台还没有值时退回这里。写成 0、负数、每小时大于每天或超范围（每小时 ≤ 10000、每天 ≤ 100000）crm-app 起不来。
+    # 被挡下的地址每小时一条中级提醒（RegisterLimitCheck，写明地址段、挡了几次、现在的上限）。
     # 测试编排 deploy/compose.yml 默认放宽（e2e 和测试服同一出口地址要注册很多账号），生产编排按这里的默认值
     register:
       ip-per-hour: ${CRM_REGISTER_IP_PER_HOUR:10}
