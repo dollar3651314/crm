@@ -237,7 +237,9 @@ function homeWithEnv(values) {
   writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
   return home;
 }
-const update = (home, d, extra = {}) => run(['update'], { CRM_HOME: home, CRM_MEMINFO: join(home, 'meminfo'), PATH: `${d.bin}:${process.env.PATH}`, ...extra });
+// crm-a-batch#3#10：update 解析前先扫编排原文件顶层（读不到就拒），假 docker 的用例家目录里要有一份 compose.yml（内容由假 docker 的解析结果代替）
+const ensureCompose = (home) => { if (!existsSync(join(home, 'compose.yml'))) writeFileSync(join(home, 'compose.yml'), 'services: {}\n'); };
+const update = (home, d, extra = {}) => { ensureCompose(home); return run(['update'], { CRM_HOME: home, CRM_MEMINFO: join(home, 'meminfo'), PATH: `${d.bin}:${process.env.PATH}`, ...extra }); };
 
 test('update：.env 的 CRM_HEARTBEAT_URL 没填 → 提醒（B6-7 外部心跳）；填了不提醒', () => {
   assert.match(update(homeWithEnv({}), fakeDocker('crm-crm-app-1\n')).stdout, /提醒：.env 的 CRM_HEARTBEAT_URL 没填/);
@@ -431,7 +433,8 @@ test('update：按 compose 解析后的配置核对 profile 白名单（这份�
     const d = fakeDocker('crm-crm-app-1\n', resolved({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt-gateway': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt5-sim': { environment: { SPRING_PROFILES_ACTIVE: sim } } }));
     assert.equal(update(homeWithEnv({}), d).status, 0, app);
     assert.match(d.calls(), /^compose/m, app);
-    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env config --format json$/m);
+    // crm-a-batch#3#10：解析加 --profile "*"（藏起来的服务也核）和 --no-env-resolution（env_file 留下来拒）
+    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env --profile \* config --format json --no-env-resolution$/m);
   }
 });
 
@@ -2197,6 +2200,57 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   assert.doesNotMatch(bad.stderr, /FAKE/, '报错里没有别的值');
 });
 
+test('crm-a-batch#3#10 门禁按真实 docker compose 解析：env_file、include（带 env_file）、被 profile 藏起来的服务、build、label_file、网络 name、extends 都挡住；顶层写法认不出（{…}、带引号的键、整份缩进、---）就拒；compose 不认 --no-env-resolution 时照"读不到"拒、不退回', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
+    return;
+  }
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CRM_|COMPOSE_|MT5_|SECURITY_)/.test(k)));
+  const verdict = (home, mode, pub, env = clean) =>
+    spawnSync('bash', ['-c', `source "$1"; CRM_HOME="$2"; resolved_verdict "$3" "$4"`, '_', CRM, home, String(pub), mode], { encoding: 'utf8', env }).stdout.trim();
+  // 宿主机上一个 root 能读的 KEY=VAL 文件（别的项目的 .env）
+  const outside = tmp('crm-other-');
+  writeFileSync(join(outside, 'host.env'), 'OTHER_SECRET=leak123\n');
+  writeFileSync(join(outside, 'ext.yml'), 'services:\n  e:\n    privileged: true\n');
+  writeFileSync(join(outside, 'inc.yml'), 'services:\n  leak:\n    image: busybox\n    environment:\n      X: "${OTHER_SECRET}"\n');
+  for (const [mode, file, mk] of [['production', 'compose.prod.yml', () => prodHome({ ...PUB, CRM_COOKIE_SECURE: 'true' })], ['staging', 'compose.yml', () => homeWithEnv({ ...PUB, CRM_COOKIE_SECURE: 'true' })]]) {
+    const home = mk();
+    writeFileSync(join(home, 'compose.yml'), readFileSync(join(dirname(CRM), file)));
+    writeFileSync(join(home, 'compose.public.yml'), readFileSync(join(dirname(CRM), 'compose.public.yml')));
+    assert.match(verdict(home, mode, 1), /^OK 合计 \d+ MB$/, `${mode} 真实编排 + compose.public.yml 通过`);
+    // 叠加文件放在 compose.rollback.yml 的位置（crm_dc 会叠它；原文件顶层也扫它）
+    const evil = [
+      [`services:\n  crm-app:\n    env_file: ${join(outside, 'host.env')}\n`, /^crm-app 用了 env_file/, '🔴1 env_file：不展开，留下来拒'],
+      [`include:\n  - path: ${join(outside, 'inc.yml')}\n    env_file: ${join(outside, 'host.env')}\n`, /第 1 行：编排里有 include/, 'include 带 env_file：解析后看不到'],
+      ['services:\n  evil:\n    image: busybox\n    privileged: true\n    mem_limit: 8m\n    memswap_limit: 8m\n    profiles: [hidden]\n', /^evil /, '被 profile 藏起来的服务也解析出来核'],
+      ['services:\n  crm-app:\n    build:\n      context: /\n', /crm-app 带了 build/, '🟡1 build'],
+      ['services:\n  crm-app:\n    pull_policy: build\n', /pull_policy 是 build/],
+      [`services:\n  crm-app:\n    label_file: ${join(outside, 'host.env')}\n`, /label_file/],
+      ['networks:\n  crm-net:\n    name: other_project_net\n', /^网络 crm-net 的 name 是 other_project_net/, '🟡2 网络 name'],
+      [`services:\n  crm-app:\n    extends:\n      file: ${join(outside, 'ext.yml')}\n      service: e\n`, /^crm-app 是特权容器/, 'extends 合并进来的内容照样核'],
+      ['x-m: &m\n  - ./crm:/hostcrm\nservices:\n  crm-app:\n    volumes: *m\n', /^crm-app 挂了宿主机路径 \S+\/crm（只许 /, '#305 审查的 x- 锚点实测'],
+      [`{include: [${join(outside, 'inc.yml')}]}\n`, /第 1 行：顶层写法认不出/, '{…} 写法'],
+      [`"include":\n  - ${join(outside, 'inc.yml')}\n`, /第 1 行：顶层写法认不出/, '带引号的键'],
+      [`  include:\n    - ${join(outside, 'inc.yml')}\n`, /第 1 行：第一行有内容的行要顶格写/, '整份缩进'],
+      [`---\ninclude:\n  - ${join(outside, 'inc.yml')}\n`, /第 1 行：顶层写法认不出/, '--- 文档开头'],
+      ['secrets:\n  s:\n    file: /etc/shadow\n', /编排顶层有不认识的项 secrets|编排里有 secrets/],
+    ];
+    for (const [yml, want, why] of evil) {
+      writeFileSync(join(home, 'compose.rollback.yml'), yml);
+      assert.match(verdict(home, mode, 1), want, `${mode}：${why ?? want}`);
+    }
+    rmSync(join(home, 'compose.rollback.yml'));
+    // 服务器上的 compose 不认 --no-env-resolution：解析失败 → 照"读不到"拒，只调一次（不退回不带参数的写法）
+    const fb = tmp('crm-fakebin-');
+    writeFileSync(join(fb, 'docker'), `#!/bin/bash\necho "$*" >> "${fb}/calls"\ncase "$*" in *--no-env-resolution*) echo "unknown flag: --no-env-resolution" >&2; exit 1 ;; esac\nexit 1\n`, { mode: 0o755 });
+    const r = verdict(home, mode, 1, { ...clean, PATH: `${fb}:${clean.PATH}` });
+    assert.match(r, /^读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --no-env-resolution/);
+    assert.equal(readFileSync(join(fb, 'calls'), 'utf8').trim().split('\n').length, 1, '只调了一次，没有退回');
+  }
+});
+
 test('crm-a-batch#3#8 check_resolved 拒绝能从容器拿到宿主机的配置：真实的两份编排（带不带 compose.public.yml）都通过；特权、cap_add、devices、pid / ipc / uts / userns / cgroup 共用宿主机、关安全配置、volumes_from、挂 docker.sock、挂 $CRM_HOME 以外的宿主机路径、不认识的卷、伪装成命名卷的宿主机目录 → 不通过', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
@@ -2294,11 +2348,56 @@ test('crm-a-batch#3#8 check_resolved 拒绝能从容器拿到宿主机的配置�
     [svc({ runtime: 'x' }), /不认识的配置项 runtime/],
     [svc({ cgroup_parent: '/' }), /不认识的配置项 cgroup_parent/],
     [svc({ deploy: { resources: { reservations: { devices: [{ capabilities: ['gpu'] }] } } } }), /不认识的配置项 deploy/],
+    // crm-a-batch#3#10（#305 复审第 2 轮）：整份配置逐层按白名单核，同类入口一次过完
+    [svc({ env_file: [{ path: '/etc/other/.env' }] }), /^crm-app 用了 env_file/, '🔴1 env_file（--no-env-resolution 留下来的样子）'],
+    [svc({ label_file: ['/etc/x'] }), /^crm-app 用了 label_file/],
+    [svc({ build: { context: '/' } }), /crm-app 带了 build/, '🟡1 build（两种模式都拒）'],
+    [svc({ build: { context: '.', dockerfile_inline: 'FROM x' } }), /带了 build/],
+    [svc({ pull_policy: 'build' }), /^crm-app 的 pull_policy 是 build/],
+    [svc({ profiles: ['hidden'] }), /^crm-app 带了 profiles/],
+    [svc({ develop: { watch: [{ path: '/etc', action: 'sync', target: '/x' }] } }), /不认识的配置项 develop/],
+    [svc({ extends: { service: 'x' } }), /不认识的配置项 extends/],
+    [svc({ container_name: 'other-project-db' }), /不认识的配置项 container_name/],
+    [svc({ external_links: ['other_db'] }), /不认识的配置项 external_links/],
+    [svc({ links: ['x'] }), /不认识的配置项 links/],
+    [svc({ sysctls: { 'net.ipv4.ip_forward': 1 } }), /不认识的配置项 sysctls/],
+    [svc({ oom_kill_disable: true }), /不认识的配置项 oom_kill_disable/],
+    [svc({ group_add: ['docker'] }), /不认识的配置项 group_add/],
+    [svc({ storage_opt: { size: '1G' } }), /不认识的配置项 storage_opt/],
+    [svc({ security_opt: ['no-new-privileges:false'] }), /security_opt no-new-privileges:false 不许/, '🟢1 只许两种精确写法'],
+    [svc({ security_opt: ['no-new-privileges-x'] }), /security_opt no-new-privileges-x 不许/],
+    [svc({ logging: { driver: 'syslog', options: { 'syslog-address': 'tcp://1.2.3.4:514' } } }), /^crm-app 的 logging.driver 是 syslog/, '🟢2'],
+    [svc({ logging: { driver: 'json-file', options: { 'max-size': { x: 1 } } } }), /logging.options.max-size 写法读不懂/],
+    [svc({ logging: { driver: 'json-file', fluentd: 1 } }), /logging 有不认识的配置项 fluentd/],
+    [svc({ healthcheck: { test: ['CMD', 'true'], evil: 1 } }), /healthcheck 有不认识的配置项 evil/],
+    [svc({ depends_on: { 'other-db': { condition: 'service_started' } } }), /依赖的 other-db 不是 crm 的服务/],
+    [svc({ depends_on: { mysql: { condition: 'service_started', x: 1 } } }), /depends_on.mysql 有不认识的配置项 x/],
+    [svc({ environment: { A: { nested: 1 } } }, 'mysql'), /^mysql 的 environment 写法读不懂/],
+    [svc({ ulimits: { nofile: { soft: 1, hard: 2, x: 3 } } }), /ulimits.nofile 写法读不懂/],
+    [svc({ networks: { 'other-net': null } }), /接的网络 other-net 不是编排里自己的网络/],
+    [(b) => JSON.stringify({ ...b, networks: { 'crm-net': {} }, services: { ...b.services, 'crm-app': { ...b.services['crm-app'], networks: { 'crm-net': { driver_opts: { x: 1 } } } } } }), /networks.crm-net 有不认识的配置项 driver_opts/],
+    [svc({ ports: [{ target: 8080, published: '8080', host_ip: '127.0.0.1', x: 1 }] }), /ports 有不认识的配置项 x/],
+    [svc({ configs: [{ source: 'nope', target: '/x', file: '/etc/shadow' }] }), /configs 有不认识的配置项 file/],
+    [mount({ type: 'bind', source: join(home, 'tls'), target: '/t', read_only: true, bind: { propagation: 'rshared' } }), /目录挂载 \S+ 有不认识的配置项 propagation/],
+    [mount({ type: 'bind', source: join(home, 'tls'), target: '/t', read_only: true, bind: { selinux: 'z' } }), /有不认识的配置项 selinux/],
+    [mount({ type: 'volume', source: 'crm-kyc', target: '/k', volume: { subpath: '../../' } }), /数据卷挂载 crm-kyc 有不认识的配置项 subpath/],
+    [mount({ type: 'volume', source: 'crm-kyc', target: '/k', bind: { create_host_path: true } }), /数据卷挂载 crm-kyc 带了 bind/],
+    [mount({ type: 'tmpfs', source: '/etc', target: '/k' }), /tmpfs 挂载带了 source/],
+    [mount({ type: 'volume', source: 'crm-kyc', target: '/k', consistency: 'x' }), /挂载 \/k 有不认识的配置项 consistency/],
+    [(b) => JSON.stringify({ ...b, networks: { 'crm-net': { name: 'other_project_net' } } }), /^网络 crm-net 的 name 是 other_project_net/, '🟡2 网络 name'],
+    [(b) => JSON.stringify({ ...b, networks: { 'crm-net': { ipam: { driver: 'evil' } } } }), /ipam.driver 只许默认/],
+    [(b) => JSON.stringify({ ...b, networks: { 'crm-net': { ipam: { options: { x: 1 } } } } }), /ipam 有不认识的配置项 options/],
+    [(b) => JSON.stringify({ ...b, networks: { 'crm-net': { evil: 1 } } }), /网络 crm-net 有不认识的配置项 evil/],
+    [topVol('crm-kyc', { name: 'crm-kyc', evil: 1 }), /数据卷 crm-kyc 有不认识的配置项 evil/],
+    [(b) => JSON.stringify({ ...b, configs: { c: { content: 'x', template_driver: 'golang' } } }), /configs 的 c 只许写 content/],
+    [(b) => JSON.stringify({ ...b, name: 'other' }), /项目名是 'other'/],
   ];
   for (const mode of ['production', 'staging']) {
     for (const [cfg, want, why] of bad) assert.match(chk(cfg(mkBase(mode)), mode, home), want, `${mode}：${why ?? want}`);
     // 正例：指向 crm 自己的服务、只读证书目录、只写 content 的 configs、no-new-privileges
-    for (const ok of [svc({ ipc: 'service:mysql' }), svc({ security_opt: ['no-new-privileges:true'] }), svc({ cgroup: 'private' }),
+    for (const ok of [svc({ ipc: 'service:mysql' }), svc({ security_opt: ['no-new-privileges:true'] }), svc({ security_opt: ['no-new-privileges'] }), svc({ cgroup: 'private' }),
+      svc({ pull_policy: 'always' }), svc({ logging: { driver: 'local', options: { 'max-size': '10m' } } }), svc({ healthcheck: { test: ['CMD', 'true'], interval: '5s' } }),
+      svc({ depends_on: { mysql: { condition: 'service_healthy', required: true } } }), svc({ 'x-note': { anything: 1 } }),
       (b) => JSON.stringify({ ...b, configs: { c: { name: 'crm_c', content: 'x' } }, services: { ...b.services, mysql: { ...b.services.mysql, configs: [{ source: 'c', target: '/x' }] } } })]) {
       assert.match(chk(ok(mkBase(mode)), mode, home), /^OK /, `${mode} 正例`);
     }
@@ -2610,6 +2709,7 @@ test('B8-1 crm operators add-temp / remove-temp（13.4 应急入口）：控制�
   assert.match(l.stdout, /临时允许名单 .*\n {2}amos Amos SHA256:\S+（还有 60 分钟）/);
   // 没删：update 每次提醒（测试环境只打印；生产另报邮件，见上一条）
   const hu = homeWithEnv({});
+  ensureCompose(hu);
   const du = fakeDocker('crm-crm-app-1\n');
   const ur = spawnSync('bash', ['-c', `source "$1"; source "$2"; shift 2; main "$@"`, '_', CRM, fake, 'update'], { env: { ...process.env, ...CLEAN_ENV, CRM_HOME: hu, CRM_MEMINFO: join(hu, 'meminfo'), PATH: `${du.bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.match(ur.stdout, /临时允许名单还有 1 行没删/);
@@ -2754,6 +2854,7 @@ test('B8-1 update 拿不到部署锁（rollback / restore 正在执行）→ 跳
 
 test('B8-1 update 成功后记下这一版（回滚用）：镜像 digest、版本号、库迁移号；和上一行一样不再记', () => {
   const home = prodHome();
+  ensureCompose(home);
   const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { counts: '62\n' });
   const extra = `service_image_ref() { echo "ghcr.io/dollar3651314/$1@sha256:${'d'.repeat(64)}"; }; docker() { case "$*" in *'image.revision'*) echo 0123456789abcdef ;; *) command docker "$@" ;; esac; };`;
   const run1 = () => b8(['update'], { d, home, extra: extra + ` crm_mysql() { cat >/dev/null; echo 62; };` });

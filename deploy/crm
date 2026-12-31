@@ -540,6 +540,49 @@ env_value() {
 #   挂载 crm 命名卷和 $CRM_HOME 以外的宿主机路径，一律不通过（两种模式都管）
 # 参数 $2 = production（生产机，第 8 批 B8-1）：profile 只能是 prod、不能有 mt5-sim、解析后任何地方都没有 mt5-sim 和 /sim/、没有 build、五个服务都在、
 #   三个应用镜像只能是 :production 标签或 digest（B8-3）
+# 编排原文件顶层（crm-a-batch#3#10）：compose 解析时会把 include 展开、删掉，解析结果里看不到；include 还能带自己的 env_file，
+# 把 root 能读的任何 KEY=VAL 文件用变量替换读进容器。所以解析之前先扫原文件：每个顶格写的行都必须是"键:"，键只许
+# name、services、networks、volumes、configs 和 x- 开头的；第一行有内容的行必须顶格（整份缩进、{…} 写法、带引号的键、? / << / & / * / ! 开头、
+# --- 多文档都拒）。参数是要叠的编排文件；通过不打印，不通过打印原因
+compose_raw_check() {
+  python3 -c '
+import re, sys
+TOP = {"name", "services", "networks", "volumes", "configs"}
+for f in sys.argv[1:]:
+    try:
+        text = open(f, encoding="utf-8").read()
+    except Exception:
+        print(f"读不到编排文件 {f}"); sys.exit(0)
+    first = True
+    for n, line in enumerate(text.split(chr(10)), 1):
+        if line.strip() == "" or line.startswith("#"): continue
+        if line[0] == " ":
+            if first: print(f"{f} 第 {n} 行：第一行有内容的行要顶格写（整份缩进的写法认不出顶层项）"); sys.exit(0)
+            continue
+        first = False
+        m = re.fullmatch(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ \t].*)?", line.rstrip(chr(13)))
+        if not m: print(f"{f} 第 {n} 行：顶层写法认不出（{line[:60]!r}；只许 键: 这种写法）"); sys.exit(0)
+        k = m.group(1)
+        if k == "include": print(f"{f} 第 {n} 行：编排里有 include（解析后看不到，还能用自己的 env_file 把宿主机文件读进容器），不许"); sys.exit(0)
+        if k not in TOP and not k.startswith("x-"): print(f"{f} 第 {n} 行：编排顶层有不认识的项 {k}"); sys.exit(0)
+' "$@"
+}
+# 门禁用的解析结论（crm update、crm update-compose 都用这个；DC_MAIN 前缀赋值时核新编排）：先扫原文件顶层，再解析核对。
+# 解析加 --no-env-resolution（env_file 不展开、留下来让 check_resolved 拒，#305 复审 🔴1）和 --profile "*"（被 profile 藏起来的服务也解析出来核）；
+# 服务器上的 compose 不认这两个参数时解析失败，照"读不到"拒绝，不退回不带参数的写法
+resolved_verdict() {
+  local raw json files=("${DC_MAIN:-$CRM_HOME/compose.yml}")
+  if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && [ -f "$CRM_HOME/compose.public.yml" ]; then files+=("$CRM_HOME/compose.public.yml"); fi
+  if [ -f "$CRM_HOME/compose.rollback.yml" ]; then files+=("$CRM_HOME/compose.rollback.yml"); fi
+  if [ -n "$RESTORE_OVERLAY" ]; then files+=("$RESTORE_OVERLAY"); fi
+  raw="$(compose_raw_check "${files[@]}")" || raw="核对不了编排原文件"
+  if [ -n "$raw" ]; then printf '%s\n' "$raw"; return 0; fi
+  if ! json="$(crm_dc --profile '*' config --format json --no-env-resolution 2>/dev/null)"; then
+    echo "读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --no-env-resolution / --profile * 时也会这样，先升级 compose）"
+    return 0
+  fi
+  printf '%s' "$json" | check_resolved "$1" "$2"
+}
 check_resolved() {
   command -v python3 >/dev/null 2>&1 || { echo "服务器上没有 python3，核对不了 compose 配置"; return 0; }
   MAX="$MEM_TOTAL_MAX_MB" PUBLIC="${1:-0}" MODE="${2:-staging}" PROD_REG="$PROD_IMAGE_REGISTRY" HOME_DIR="$CRM_HOME" python3 -c '
@@ -587,89 +630,146 @@ else:
             print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
 # 对外端口（第 8 批 B8-5，07 页第 4 节第 2 条）：只有 web 能听非本机地址，而且只能是 80、443；mt-gateway、MySQL、Redis、crm-app 不上公网；
 # 本机地址（127.0.0.1、::1）上的映射不算对外（SSH 隧道用）。任何服务都不许 network_mode: host（绕过端口映射，容器直接听宿主机所有地址）
-# 能从容器拿到宿主机的配置一律拒绝（crm-a-batch#3#8 / #3#9，#301、#305 审查：编排可能从镜像标签来，镜像被攻破时执行人照告警 --confirm 一次，
-# 就从控制容器升级成控制宿主机 root）。同一机制的入口逐个列：
-#   ① 服务的配置项、顶层项按白名单（SERVICE_KEYS、TOP_KEYS；x- 开头的扩展项是不起作用的数据，放行，
-#      引用它的地方照样按下面的规则核），现有两份编排用到的加几项无害的）；不在里面的一律拒（privileged、cap_add、devices、gpus、
-#      use_api_socket、post_start / pre_stop、provider、volumes_from、cgroup_parent、runtime……先给具体原因，再兜底）；
-#   ② 挂载：命名卷只许 VOLS；宿主机目录只许 BINDS 列出的（家目录下的证书目录 certbot、tls），而且必须只读
-#      （#305 审查 🔴1-a：只按"在家目录下"放行时，可写挂进 /opt/crm/crm（systemd 以 root 每分钟执行）或 .env（全部密钥）就是提权）；
-#   ③ secrets 一律拒；configs 只许 content（写在编排里的内容），file / environment / external 都拒
-#      （🔴1-b：file: /etc/shadow 会把宿主机文件挂进容器）；服务里引用的 configs 必须是顶层这种；
-#   ④ 命名卷、网络：不许 external、driver、driver_opts，卷的 name 要等于卷名（不许指向别人的卷）；网络 driver 只许默认 / bridge；
-#      network_mode 只许空或 service:<crm 自己的服务>；pid / uts / userns_mode / cgroup 只许空，ipc 只许空、private、shareable、none 或 service:<crm 的服务>；
-#      security_opt 只许 no-new-privileges。
+# 能从容器拿到宿主机的配置一律拒绝（crm-a-batch#3#8 / #3#9 / #3#10，#301、#305 审查：编排可能从镜像标签来，镜像被攻破时执行人照告警 --confirm 一次，
+# 就从控制容器升级成控制宿主机 root）。#3#10 起整份配置逐层按白名单核（每一层的每个键都要在白名单里，值按规则限定），
+# 认不出的键一律拒，不再"先列危险项、再兜底"。每一项为什么放行 / 拒绝 / 限定值，见 PR #305 正文"同类入口清单"和运维手册。
+#   - 服务：只许 SVC 里的键；build、env_file、label_file、secrets、profiles、extends 剩下的、develop、deploy、privileged、cap_add、devices……都不在里面；
+#   - 挂载：命名卷只许 VOLS；宿主机目录只许家目录下的 BINDS（证书目录 certbot、tls），必须只读（#305 审查 🔴1-a）；
+#   - secrets 一律拒；configs 只许 content（🔴1-b：file: 会把宿主机文件挂进容器）；
+#   - 命名卷、网络不许 external / driver_opts，name 必须等于自己的名字或 compose 默认起的 crm_<名字>（不许接到别的项目的卷、网络）；网络 driver 只许 bridge；
+#   - network_mode / ipc 只许指向 crm 自己的服务；pid / uts / userns_mode 只许不写；cgroup 只许 private；
+#     security_opt 只许 no-new-privileges / no-new-privileges:true；logging.driver 只许 json-file、local；pull_policy 只许 always、missing、never。
+# 解析阶段会展开或删掉、这里看不到的项：env_file（调用处加 --no-env-resolution 保留下来再拒）、被 profile 藏起来的服务（调用处加 --profile "*"）、
+# include（调用处先扫原文件顶层，见 compose_raw_check）、extends（内容已合并进来，照样核）、变量替换（值已替换，照样核）。
 # 看不到的：镜像自己里面的东西（那是镜像的事，靠 Amos 批准移动 production 标签）。
 VOLS = {"crm-mysql", "crm-kyc", "crm-mt5-sim"}
 BINDS = {"certbot", "tls"}
-SERVICE_KEYS = {"image", "command", "entrypoint", "environment", "healthcheck", "depends_on", "restart", "mem_limit", "memswap_limit",
-    "networks", "ports", "volumes", "configs", "network_mode", "build", "labels", "logging", "cap_drop", "read_only", "tmpfs", "init",
-    "stop_grace_period", "stop_signal", "working_dir", "expose", "ulimits", "container_name", "hostname", "shm_size", "pull_policy",
-    "profiles", "security_opt", "ipc", "pid", "uts", "userns_mode", "cgroup", "user"}
 home = os.path.realpath(os.environ.get("HOME_DIR") or "/nonexistent-crm-home")
-TOP_KEYS = {"name", "services", "networks", "volumes", "configs"}
-for k in cfg:
-    if k == "secrets": print("编排里有 secrets（file: 能把宿主机文件挂进容器），不许"); sys.exit(0)
-    if k not in TOP_KEYS and not k.startswith("x-"): print(f"编排顶层有不认识的项 {k}（只许 {chr(12289).join(sorted(TOP_KEYS))}）"); sys.exit(0)
-okcfg = set()
-for cname, c in (cfg.get("configs") or {}).items():
-    c = c or {}
-    bad = sorted(set(c) - {"name", "content"})
-    if bad or "content" not in c: print(f"configs 的 {cname} 只许写 content（写在编排里的内容），不许 {chr(12289).join(bad) or chr(31354)}（file: 会把宿主机文件挂进容器）"); sys.exit(0)
-    okcfg.add(cname)
-for vname, v in (cfg.get("volumes") or {}).items():
-    v = v or {}
-    if v.get("driver_opts") or (v.get("driver") not in (None, "", "local")):
-        print(f"数据卷 {vname} 带了 driver / driver_opts（可以把宿主机目录伪装成命名卷）"); sys.exit(0)
-    if v.get("external"): print(f"数据卷 {vname} 是 external（指向编排以外的卷），不许"); sys.exit(0)
-    if v.get("name") not in (None, vname): print(f"数据卷 {vname} 的 name 是 {v.get(chr(110) + chr(97) + chr(109) + chr(101))}（要和卷名一样，不许指向别的卷）"); sys.exit(0)
-for nname, nw in (cfg.get("networks") or {}).items():
-    nw = nw or {}
-    if nw.get("external"): print(f"网络 {nname} 是 external，不许"); sys.exit(0)
-    if nw.get("driver") not in (None, "", "bridge") or nw.get("driver_opts"): print(f"网络 {nname} 的 driver 是 {nw.get(chr(100) + chr(114) + chr(105) + chr(118) + chr(101) + chr(114))}（只许默认的 bridge）"); sys.exit(0)
+def bad(msg): print(msg); sys.exit(0)
+def keys(where, d, allowed):
+    if d is None: return {}
+    if not isinstance(d, dict): bad(f"{where} 的写法读不懂：{d!r}")
+    extra = sorted(k for k in d if k not in allowed and not str(k).startswith("x-"))
+    if extra: bad(f"{where} 有不认识的配置项 {chr(12289).join(extra)}（只许白名单里的，可能是让容器碰宿主机的写法；确实要用先改 deploy/crm 的 check_resolved）")
+    return d
+def is_str(v): return isinstance(v, str)
+def is_scalar(v): return v is None or isinstance(v, (str, int, float, bool))
 def own(v):
     v = str(v or "")
     return v.startswith("service:") and v[8:] in svcs
+TOP = {"name", "services", "networks", "volumes", "configs"}
+for k in cfg:
+    if k == "secrets": bad("编排里有 secrets（file: 能把宿主机文件挂进容器），不许")
+if not isinstance(cfg, dict): bad("读不到 compose 解析后的配置")
+for k in cfg:
+    if k not in TOP and not str(k).startswith("x-"): bad(f"编排顶层有不认识的项 {k}（只许 {chr(12289).join(sorted(TOP))}）")
+if cfg.get("name") not in (None, "crm"): bad(f"编排的项目名是 {cfg.get(chr(110) + chr(97) + chr(109) + chr(101))!r}（只许 crm）")
+okcfg = set()
+for cname, c in (cfg.get("configs") or {}).items():
+    c = c or {}
+    if not isinstance(c, dict): bad(f"configs 的 {cname} 写法读不懂")
+    extra = sorted(set(c) - {"name", "content"})
+    if extra or not is_str(c.get("content")): bad(f"configs 的 {cname} 只许写 content（写在编排里的内容），不许 {chr(12289).join(extra) or chr(31354)}（file: 会把宿主机文件挂进容器）")
+    okcfg.add(cname)
+for vname, v in (cfg.get("volumes") or {}).items():
+    v = v or {}
+    if isinstance(v, dict) and (v.get("driver_opts") or v.get("driver") not in (None, "", "local")): bad(f"数据卷 {vname} 带了 driver / driver_opts（可以把宿主机目录伪装成命名卷）")
+    if isinstance(v, dict) and v.get("external"): bad(f"数据卷 {vname} 是 external（指向编排以外的卷），不许")
+    v = keys(f"数据卷 {vname}", v, {"name", "driver", "labels"})
+    if v.get("name") not in (None, vname, "crm_" + vname): bad(f"数据卷 {vname} 的 name 是 {v.get(chr(110) + chr(97) + chr(109) + chr(101))}（要和卷名一样，不许指向别的卷）")
+for nname, nw in (cfg.get("networks") or {}).items():
+    nw = nw or {}
+    if isinstance(nw, dict) and nw.get("external"): bad(f"网络 {nname} 是 external，不许")
+    if isinstance(nw, dict) and (nw.get("driver") not in (None, "", "bridge") or nw.get("driver_opts")): bad(f"网络 {nname} 的 driver 是 {nw.get(chr(100) + chr(114) + chr(105) + chr(118) + chr(101) + chr(114))}（只许默认的 bridge）")
+    nw = keys(f"网络 {nname}", nw, {"name", "driver", "ipam", "internal", "attachable", "enable_ipv6", "enable_ipv4", "labels"})
+    if nw.get("name") not in (None, nname, "crm_" + nname): bad(f"网络 {nname} 的 name 是 {nw.get(chr(110) + chr(97) + chr(109) + chr(101))}（要和网络名一样，不许接进别的项目的网络）")
+    ipam = keys(f"网络 {nname} 的 ipam", nw.get("ipam"), {"driver", "config"})
+    if ipam.get("driver") not in (None, "", "default"): bad(f"网络 {nname} 的 ipam.driver 只许默认")
+    for ic in ipam.get("config") or []: keys(f"网络 {nname} 的 ipam.config", ic, {"subnet", "gateway", "ip_range", "aux_addresses"})
+SVC = {"image", "command", "entrypoint", "environment", "healthcheck", "depends_on", "restart", "mem_limit", "memswap_limit",
+    "networks", "ports", "volumes", "configs", "network_mode", "labels", "logging", "cap_drop", "read_only", "tmpfs", "init",
+    "stop_grace_period", "stop_signal", "working_dir", "expose", "ulimits", "hostname", "shm_size", "pull_policy",
+    "security_opt", "ipc", "pid", "uts", "userns_mode", "cgroup", "user"}
 for name, s in svcs.items():
-    if s.get("privileged"): print(f"{name} 是特权容器（privileged），能控制宿主机"); sys.exit(0)
-    cap = s.get("cap_add")
-    if cap: print(f"{name} 加了能力 cap_add {cap}，不许"); sys.exit(0)
-    if s.get("devices") or s.get("device_cgroup_rules") or s.get("gpus"): print(f"{name} 挂了宿主机设备（devices），不许"); sys.exit(0)
-    if s.get("use_api_socket"): print(f"{name} 开了 use_api_socket（把 Docker 的控制口给容器），等于宿主机 root，不许"); sys.exit(0)
+    if not isinstance(s, dict): bad(f"{name} 的写法读不懂")
+    # 先给常见危险项具体原因，再按白名单兜底
+    if s.get("privileged"): bad(f"{name} 是特权容器（privileged），能控制宿主机")
+    if s.get("cap_add"): bad(f"{name} 加了能力 cap_add {s.get(chr(99) + chr(97) + chr(112) + chr(95) + chr(97) + chr(100) + chr(100))}，不许")
+    if s.get("devices") or s.get("device_cgroup_rules") or s.get("gpus"): bad(f"{name} 挂了宿主机设备（devices），不许")
+    if s.get("use_api_socket"): bad(f"{name} 开了 use_api_socket（把 Docker 的控制口给容器），等于宿主机 root，不许")
+    if s.get("volumes_from"): bad(f"{name} 用了 volumes_from（借别的容器的卷），不许")
+    if s.get("secrets"): bad(f"{name} 用了 secrets（file: 能把宿主机文件挂进容器），不许")
+    if "env_file" in s: bad(f"{name} 用了 env_file（root 能读的任何 KEY=VAL 文件都能读进容器的环境变量），不许，变量直接写在 environment 里")
+    if "label_file" in s: bad(f"{name} 用了 label_file（读宿主机文件），不许")
+    if "build" in s: bad(f"{name} 带了 build（up 时当场构建，构建上下文能读宿主机文件；服务器只用镜像，不叠 compose.build.yml）")
+    if "profiles" in s: bad(f"{name} 带了 profiles（被 profile 藏起来的服务核对时看不到，按名字 up 时又会起来），不许")
+    keys(name, s, SVC)
     for k in ("pid", "uts", "userns_mode", "cgroup"):
         v = str(s.get(k) or "")
-        if v.lower() == "host": print(f"{name} 的 {k} 是 host（和宿主机共用），不许"); sys.exit(0)
-        if v and not (k == "cgroup" and v == "private"): print(f"{name} 的 {k} 是 {v}，只许不写"); sys.exit(0)
+        if v.lower() == "host": bad(f"{name} 的 {k} 是 host（和宿主机共用），不许")
+        if v and not (k == "cgroup" and v == "private"): bad(f"{name} 的 {k} 是 {v}，只许不写")
     ipc = str(s.get("ipc") or "")
-    if ipc.lower() == "host": print(f"{name} 的 ipc 是 host（和宿主机共用），不许"); sys.exit(0)
-    if ipc not in ("", "private", "shareable", "none") and not own(ipc): print(f"{name} 的 ipc 是 {ipc}，只许 private、shareable、none 或 service:<crm 的服务>"); sys.exit(0)
+    if ipc.lower() == "host": bad(f"{name} 的 ipc 是 host（和宿主机共用），不许")
+    if ipc not in ("", "private", "shareable", "none") and not own(ipc): bad(f"{name} 的 ipc 是 {ipc}，只许 private、shareable、none 或 service:<crm 的服务>")
     nm = str(s.get("network_mode") or "")
-    if nm and not own(nm): print(f"{name} 用了 network_mode: {nm}（host 会让容器直接听宿主机所有地址，端口核对管不住；只许不写或 service:<crm 的服务>）"); sys.exit(0)
-    for o in s.get("security_opt") or []:
-        if "unconfined" in str(o).lower() or "disable" in str(o).lower(): print(f"{name} 关掉了安全配置 security_opt {o}，不许"); sys.exit(0)
-        if not str(o).startswith("no-new-privileges"): print(f"{name} 的 security_opt {o} 不许（只许 no-new-privileges）"); sys.exit(0)
-    if s.get("volumes_from"): print(f"{name} 用了 volumes_from（借别的容器的卷），不许"); sys.exit(0)
-    if s.get("secrets"): print(f"{name} 用了 secrets（file: 能把宿主机文件挂进容器），不许"); sys.exit(0)
+    if nm and not own(nm): bad(f"{name} 用了 network_mode: {nm}（host 会让容器直接听宿主机所有地址，端口核对管不住；只许不写或 service:<crm 的服务>）")
+    so = s.get("security_opt") or []
+    if not isinstance(so, list): bad(f"{name} 的 security_opt 写法读不懂")
+    for o in so:
+        if "unconfined" in str(o).lower() or "disable" in str(o).lower(): bad(f"{name} 关掉了安全配置 security_opt {o}，不许")
+        if o not in ("no-new-privileges", "no-new-privileges:true"): bad(f"{name} 的 security_opt {o} 不许（只许 no-new-privileges 或 no-new-privileges:true）")
+    if s.get("pull_policy") not in (None, "always", "missing", "never", "if_not_present"): bad(f"{name} 的 pull_policy 是 {s.get(chr(112) + chr(117) + chr(108) + chr(108) + chr(95) + chr(112) + chr(111) + chr(108) + chr(105) + chr(99) + chr(121))}（build 会当场构建；只许 always、missing、never）")
+    lg = keys(f"{name} 的 logging", s.get("logging"), {"driver", "options"})
+    if lg.get("driver") not in (None, "json-file", "local"): bad(f"{name} 的 logging.driver 是 {lg.get(chr(100) + chr(114) + chr(105) + chr(118) + chr(101) + chr(114))}（只许 json-file、local；别的驱动会把日志发到宿主机或外面）")
+    for k, v in (lg.get("options") or {}).items():
+        if not is_scalar(v): bad(f"{name} 的 logging.options.{k} 写法读不懂")
+    hc = keys(f"{name} 的 healthcheck", s.get("healthcheck"), {"test", "interval", "timeout", "retries", "start_period", "start_interval", "disable"})
+    dep = s.get("depends_on") or {}
+    if not isinstance(dep, dict): bad(f"{name} 的 depends_on 写法读不懂")
+    for dn, dv in dep.items():
+        if dn not in svcs: bad(f"{name} 依赖的 {dn} 不是 crm 的服务")
+        keys(f"{name} 的 depends_on.{dn}", dv, {"condition", "required", "restart"})
+    for k in ("environment", "labels"):
+        d = s.get(k) or {}
+        if not isinstance(d, dict) or not all(is_scalar(v) for v in d.values()): bad(f"{name} 的 {k} 写法读不懂")
+    for k, v in (s.get("ulimits") or {}).items():
+        if not (isinstance(v, int) or (isinstance(v, dict) and set(v) <= {"soft", "hard"})): bad(f"{name} 的 ulimits.{k} 写法读不懂")
+    for t in s.get("tmpfs") or []:
+        if not is_str(t): bad(f"{name} 的 tmpfs 写法读不懂")
+    nets = s.get("networks") or {}
+    if not isinstance(nets, dict): bad(f"{name} 的 networks 写法读不懂")
+    for nn, nv in nets.items():
+        if nn not in (cfg.get("networks") or {}): bad(f"{name} 接的网络 {nn} 不是编排里自己的网络")
+        keys(f"{name} 的 networks.{nn}", nv, {"aliases", "ipv4_address", "ipv6_address", "priority", "gw_priority", "mac_address"})
     for c in s.get("configs") or []:
-        src = c.get("source") if isinstance(c, dict) else c
-        if src not in okcfg: print(f"{name} 引用的 configs {src} 不是写在编排里的内容（只许顶层只写了 content 的那几个）"); sys.exit(0)
+        if not isinstance(c, dict): bad(f"{name} 的 configs 写法读不懂")
+        keys(f"{name} 的 configs", c, {"source", "target", "uid", "gid", "mode"})
+        if c.get("source") not in okcfg: bad(f"{name} 引用的 configs {c.get(chr(115) + chr(111) + chr(117) + chr(114) + chr(99) + chr(101))} 不是写在编排里的内容（只许顶层只写了 content 的那几个）")
+    for p in s.get("ports") or []:
+        if not isinstance(p, dict): bad(f"{name} 的端口写法读不懂：{p!r}")
+        keys(f"{name} 的 ports", p, {"mode", "target", "published", "protocol", "host_ip", "app_protocol", "name"})
     for m in s.get("volumes") or []:
-        if not isinstance(m, dict): print(f"{name} 的挂载写法读不懂：{m!r}"); sys.exit(0)
+        if not isinstance(m, dict): bad(f"{name} 的挂载写法读不懂：{m!r}")
         t, src = m.get("type"), str(m.get("source") or "")
-        if "docker.sock" in src: print(f"{name} 挂了 Docker 的控制口（{src}），等于宿主机 root，不许"); sys.exit(0)
-        if t == "tmpfs": continue
+        if "docker.sock" in src: bad(f"{name} 挂了 Docker 的控制口（{src}），等于宿主机 root，不许")
+        keys(f"{name} 的挂载 {m.get(chr(116) + chr(97) + chr(114) + chr(103) + chr(101) + chr(116))}", m, {"type", "source", "target", "read_only", "bind", "volume", "tmpfs"})
+        if t == "tmpfs":
+            keys(f"{name} 的 tmpfs 挂载", m.get("tmpfs"), {"size", "mode"})
+            if m.get("source") or m.get("bind") or m.get("volume"): bad(f"{name} 的 tmpfs 挂载带了 source / bind / volume")
+            continue
         if t == "volume":
-            if src not in VOLS: print(f"{name} 挂了不认识的数据卷 {src or chr(31354)}（只许 {chr(12289).join(sorted(VOLS))}）"); sys.exit(0)
+            if src not in VOLS: bad(f"{name} 挂了不认识的数据卷 {src or chr(31354)}（只许 {chr(12289).join(sorted(VOLS))}）")
+            keys(f"{name} 的数据卷挂载 {src}", m.get("volume"), {"nocopy"})
+            if m.get("bind") or m.get("tmpfs"): bad(f"{name} 的数据卷挂载 {src} 带了 bind / tmpfs")
             continue
         if t == "bind":
             real = os.path.realpath(src)
-            allowed = {os.path.join(home, b) for b in BINDS}
-            if real not in allowed: print(f"{name} 挂了宿主机路径 {src}（只许 {home} 下的 {chr(12289).join(sorted(BINDS))}）"); sys.exit(0)
-            if m.get("read_only") is not True: print(f"{name} 可写挂载了宿主机路径 {src}（证书目录只许只读挂）"); sys.exit(0)
+            if real not in {os.path.join(home, b) for b in BINDS}: bad(f"{name} 挂了宿主机路径 {src}（只许 {home} 下的 {chr(12289).join(sorted(BINDS))}）")
+            if m.get("read_only") is not True: bad(f"{name} 可写挂载了宿主机路径 {src}（证书目录只许只读挂）")
+            keys(f"{name} 的目录挂载 {src}", m.get("bind"), {"create_host_path"})
+            if m.get("volume") or m.get("tmpfs"): bad(f"{name} 的目录挂载 {src} 带了 volume / tmpfs")
             continue
-        print(f"{name} 的挂载类型 {t!r} 不许"); sys.exit(0)
-    extra = sorted(k for k in set(s) - SERVICE_KEYS if not k.startswith("x-"))
-    if extra: print(f"{name} 有不认识的配置项 {chr(12289).join(extra)}（只许白名单 SERVICE_KEYS 里的，可能是让容器碰宿主机的写法；确实要用先改 deploy/crm）"); sys.exit(0)
+        bad(f"{name} 的挂载类型 {t!r} 不许")
 LOOP = {"127.0.0.1", "::1", "localhost"}
 for name, s in svcs.items():
     if str(s.get("network_mode") or "").lower() == "host": print(f"{name} 用了 network_mode: host（容器直接听宿主机所有地址，端口核对管不住）"); sys.exit(0)
@@ -948,7 +1048,7 @@ cmd_update() {
   fi
   # 按 compose 解析后的结果核对（不自己读 .env：export 写法、行首空格、调用者 shell 里的同名变量都会改变 compose 实际拿到的值）
   local verdict
-  verdict="$(crm_dc config --format json 2>/dev/null | check_resolved "$public" "$mode")" || true
+  verdict="$(resolved_verdict "$public" "$mode")" || true
   case "$verdict" in
     OK*) ;;
     *) alert_mail config "拒绝：${verdict:-读不到 compose 解析后的配置（docker compose config 失败）}"; return 2 ;;
@@ -2577,7 +2677,7 @@ cmd_update_compose() {
   if ! verdict="$(DC_MAIN="$new" crm_dc config -q 2>&1)"; then
     refuse update-compose "$op" "新编排文件 docker compose 解析失败（$(printf '%s' "${verdict:-没有输出}" | tr '\n' ' ' | cut -c1-300)）：没有替换，原文件没动"
   fi
-  verdict="$(DC_MAIN="$new" crm_dc config --format json 2>/dev/null | check_resolved "$public" "$(deploy_mode)")" || true
+  verdict="$(DC_MAIN="$new" resolved_verdict "$public" "$(deploy_mode)")" || true
   case "$verdict" in
     OK*) ;;
     *) refuse update-compose "$op" "新编排文件核对没通过（${verdict:-读不到核对结果}）：没有替换，原文件没动" ;;
