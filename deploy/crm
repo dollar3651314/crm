@@ -2144,10 +2144,17 @@ utc_now() { date -u +%Y-%m-%dT%H:%M:%S; }
 # 以前建出来是 644，别的用户能打开拿锁、一直占着（压住审计合并、让告警永远报不出去）。600 之后只有 root 打得开。
 OPS_QUEUE_LOCK_WAIT=10
 ops_lockfile() { # $1 锁文件：不存在就在 umask 077 下建，已有的（旧版本建的 644）改成 600；不是普通文件就不用
-  [ -e "$1" ] || ( umask 077; : >> "$1" ) || return 1
+  # 先判软链接再判存在（#300 复审 🟢3，crm-a-batch#1#10）：指向不存在路径的软链接 [ -e ] 是假，原来接着 : >> 会顺着链接在目标处建出文件。
+  # 建的时候再用 set -C（noclobber：bash 按 O_EXCL 打开，碰到任何已有的名字，包括刚被换成的软链接，都失败、不跟过去）
+  [ ! -L "$1" ] || { say "提醒：$1 是软链接，不用它当锁"; return 1; }
+  [ -e "$1" ] || ( umask 077; set -C; : > "$1" ) 2>/dev/null || [ -e "$1" ] || return 1
   [ -f "$1" ] && [ ! -L "$1" ] || { say "提醒：$1 不是普通文件，不用它当锁"; return 1; }
   chmod 600 -- "$1"
 }
+# 超过 OPS_PEND_STALE_MIN 分钟还没合进队列的待记文件有几个（harden-check 提醒用）：crm update 每分钟都会合，
+# 卡住多半是锁文件不能用（软链接、不是普通文件）或旧锁一直被占，审计会一直停在待记文件里
+OPS_PEND_STALE_MIN=10
+ops_pend_stale_count() { find "$CRM_HOME" -maxdepth 1 -type f -name '.ops-pend.*' ! -name '.ops-pend-tmp.*' -mmin +"$OPS_PEND_STALE_MIN" 2>/dev/null | grep -c . || true; }
 ops_queue_locked() {
   ops_lockfile "$CRM_HOME/.ops-queue.lock" || return 1
   ( umask 077; flock -w "$OPS_QUEUE_LOCK_WAIT" 7 || { say "提醒：等不到告警队列的锁（$CRM_HOME/.ops-queue.lock）"; exit 1; }; "$@" ) 7>>"$CRM_HOME/.ops-queue.lock"
@@ -3035,6 +3042,9 @@ harden_report() {
   # crm-a-batch#1#7（#300 审查 🟢1）：crm-app 不收、挪到一边的告警 / 审计
   v="$(ops_rejected_count)"
   if [ "$v" != 0 ]; then say "  提醒：rejected 有 $v 条：告警 / 审计 crm-app 不收（回 400），留在 $CRM_HOME/.ops-queue.rejected，人工补看见运维手册第 6 节"; n=$((n + 1)); fi
+  # crm-a-batch#1#10（#300 复审）：待记文件卡住没合进队列（锁文件不能用、旧锁一直被占）
+  v="$(ops_pend_stale_count)"
+  if [ "$v" != 0 ]; then say "  提醒：有 $v 个待记文件超过 $OPS_PEND_STALE_MIN 分钟没合进告警队列（$CRM_HOME/.ops-pend.*）：看 $CRM_HOME/.ops-queue.lock、.ops-flush.lock 是不是软链接 / 不是普通文件、有没有进程一直占着锁，见运维手册第 6 节"; n=$((n + 1)); fi
   # 编排文件跟没跟上正在跑的镜像（crm-a-batch#3#7）：读 crm update 每分钟记下的比对结果（不调 docker），现场比对用 sudo crm update-compose --check
   if compose_state_load; then
     case "$cs_state" in
