@@ -253,6 +253,30 @@ test('EXEMPT_DML：base 上还没有这张名单 = 第一次引入；之后只�
   assert.equal(main(['--base-ref', 'HEAD'], dir).problems.length, 1);
 });
 
+test('EXEMPT_DML 改名 / 删掉不能当第一次引入（#291 复审 🟡2）：base 上的脚本已经查 UPDATE / DELETE（有 isDml）却找不到这张名单 → 直接报', () => {
+  // base 还是 #3#3 之前的脚本（没有 isDml）→ 第一次引入
+  assert.equal(baseExemptFrom('export const EXEMPT = {};\nfunction lockedTables() {}', 'EXEMPT_DML'), null);
+  // base 已经查 UPDATE / DELETE，名单被改名、删掉、换成别的写法
+  for (const src of [
+    'export const EXEMPT = {};\nexport function isDml(sql) { return true; }\nexport const EXEMPT_DML2 = {};',
+    'export const EXEMPT = {};\nexport function isDml(sql) { return true; }',
+    'export const EXEMPT = {};\nconst isDml = (sql) => true;',
+    'export const EXEMPT = {};\nconst isDml = function (sql) { return true; };',
+  ]) assert.throws(() => baseExemptFrom(src, 'EXEMPT_DML'), /找不到 EXEMPT_DML/, src);
+  // 名单不是对象字面量同样报
+  assert.throws(() => baseExemptFrom('export const EXEMPT = {};\nexport function isDml() {}\nexport const EXEMPT_DML = Object.assign({}, X);', 'EXEMPT_DML'), /找不到 EXEMPT_DML/);
+  // 只是字符串、注释里提到 isDml 不算（不让"注释里写一句"就把检查关掉，也不误报）
+  assert.equal(baseExemptFrom('export const EXEMPT = {};\n// isDml 以后再加\nconst s = "function isDml";', 'EXEMPT_DML'), null);
+  // 临时仓库：第一个 PR 把名单改名合进 base，第二个 PR 加回一条 → main 直接报错（不再当第一次引入）
+  const java = 'class X { void t() { jdbc.update("UPDATE note SET kind=? WHERE kind=?", a, b); } }';
+  const dir = fixtureRepo(java);
+  writeFileSync(join(dir, 'scripts/check-lock-index.mjs'), 'export const EXEMPT = {};\nexport function isDml(sql) { return true; }\nexport const EXEMPT_DML_OLD = {};\n');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-qam', 'rename'], { cwd: dir, stdio: 'ignore' });
+  const key = scanFile('X.java', java, SCHEMA)[0].key;
+  writeFileSync(join(dir, 'scripts/check-lock-index.mjs'), `export const EXEMPT = {};\nexport function isDml(sql) { return true; }\nexport const EXEMPT_DML = { '${key}': '理由理由理由理由理由' };\n`);
+  assert.throws(() => main(['--base-ref', 'HEAD'], dir), /找不到 EXEMPT_DML/);
+});
+
 test('本仓库：UPDATE / DELETE 都扫到了，EXEMPT_DML 每条都有理由、都还命中', () => {
   for (const [k, why] of Object.entries(EXEMPT_DML)) assert.ok([...why].length >= 10, k);
   const dml = scanRepo().filter((f) => f.dml);
