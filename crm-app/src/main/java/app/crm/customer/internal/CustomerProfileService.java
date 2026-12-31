@@ -34,8 +34,8 @@ public class CustomerProfileService {
   private final Audit audit;
   private final SalesRules sales;
   private final Clock clock;
-  /** 换销售段的生效时刻（10.3 表"销售分配"、10.5；crm-a-batch#2 起，以前用 crm 时钟） */
-  private final app.crm.common.time.EffectiveTime effective;
+  /** 改销售、离职交接（写销售分配段，经生效时刻函数取时间；arch/EffectiveTimeOnlyTest 管，这个类不碰 EffectiveTime） */
+  private final SalesAssignService assigns;
 
   private final app.crm.ib.api.IbLiaisons liaisons;
 
@@ -43,8 +43,8 @@ public class CustomerProfileService {
   private final app.crm.notify.api.Notices notices;
 
   public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons,
-      app.crm.notify.api.Notices notices, app.crm.common.time.EffectiveTime effective) {
-    this.effective = effective;
+      app.crm.notify.api.Notices notices, SalesAssignService assigns) {
+    this.assigns = assigns;
     this.notices = notices;
     this.liaisons = liaisons;
     this.jdbc = jdbc;
@@ -92,16 +92,14 @@ public class CustomerProfileService {
   /** 越权访问审计的类别：和权限点被拒（AdminInterceptor）同一个 */
   static final String DENIED_CATEGORY = "账号与权限";
 
-  /** 夏令时结束那一小时（34 的 T-11，S-Q32，AC-12-51～54）：分配、批量改销售、离职交接的确认都拒；写跟进等不产生生效时刻的照常（AC-12-55） */
+  /** 夏令时结束那一小时整批 409 DST_SWITCHING（AC-12-51～54）：在开事务之前判（见 {@link SalesAssignService#dstFreeze}） */
   private void checkDst() {
-    if (app.crm.common.time.ServerTime.inDstEndHour(clock.instant())) {
-      throw new BizException(409, "DST_SWITCHING", "夏令时切换中，请 09:00 后再批");
-    }
+    if (assigns.dstFreeze()) throw new BizException(409, "DST_SWITCHING", "夏令时切换中，请 09:00 后再批");
   }
 
-  /** 现在是不是夏令时结束那一小时（前端把确认按钮置灰用） */
+  /** 现在是不是夏令时结束那一小时（前端把确认按钮置灰用；和后端拒的口径同一个，见 {@link SalesAssignService#dstFreeze}） */
   public boolean dstFreeze() {
-    return app.crm.common.time.ServerTime.inDstEndHour(clock.instant());
+    return assigns.dstFreeze();
   }
 
   static String maskEmail(String email) {
@@ -494,103 +492,21 @@ public class CustomerProfileService {
         Map.of(), Map.of("chars", text.length()), Map.of(), ctx.ip(), null, false));
   }
 
-  /** 兼容旧调用：不核对改前的销售。自己调自己走不到代理，这里也要开事务（不然整批回滚失效，🟡11） */
-  @Transactional
+  /** 兼容旧调用：不核对改前的销售（事务在 {@link SalesAssignService} 上） */
   public Map<String, Object> assign(AdminContext ctx, List<Long> customerIds, Long salesId, String reason) {
     return assign(ctx, customerIds, salesId, reason, null);
   }
 
-  /**
-   * 分配销售 / 批量改销售（XS-04）：先锁客户行，按数据范围校验，再让 sales 模块补段（🔴D、🟡11）。
-   * <ul>
-   *   <li>AC-12-56：整批只取一次当前时间，所有新段同一个生效时刻；</li>
-   *   <li>AC-12-60：{@code expectedSales}（客户 id → 页面打开时看到的销售，null = 待分配池）里有的客户，现在的销售不是它就整批 409 SALES_CHANGED
-   *       "客户销售已变，请刷新"，一个都不改；sales 模块那边再按条件更新（sales_id <=> 改前）；</li>
-   *   <li>AC-12-51、52：夏令时结束那一小时整批 409 DST_SWITCHING。</li>
-   * </ul>
-   */
-  @Transactional
+  /** 分配销售 / 批量改销售（XS-04），见 {@link SalesAssignService#assign} */
   public Map<String, Object> assign(AdminContext ctx, List<Long> customerIds, Long salesId, String reason, Map<Long, Long> expectedSales) {
     checkDst();
-    if (customerIds == null || customerIds.isEmpty()) throw new BizException(400, "CUSTOMER_IDS_EMPTY", "要选客户");
-    if (customerIds.size() > 200) throw new BizException(400, "TOO_MANY_CUSTOMERS", "一次最多 200 个客户");
-    List<Long> ids = customerIds.stream().distinct().sorted().toList();
-    // 规则 15 #22（crm-rule15-legacy#1）：事务第一句起先按 id 升序锁完整批客户、加锁读出现在的销售，之后才做普通读（查销售在职、数据范围）。
-    // 以前先普通读销售在职定了快照，锁上后读客户的销售是排队前的旧值：等锁期间别人刚改过销售，按旧值条件更新改不到，整批回 409
-    Map<Long, Long> current = new LinkedHashMap<>();
-    for (Long cid : ids) {
-      List<Object[]> row = jdbc.query("SELECT c.id, c.sales_id, c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c",
-          (rs, i) -> new Object[] {rs.getLong(1), rs.getObject(2, Long.class), rs.getString(3)}, cid);
-      if (row.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
-      app.crm.customer.api.CustomerLocks.registerHeld(cid, (String) row.get(0)[2]);
-      current.put(cid, (Long) row.get(0)[1]);
-    }
-    if (salesId != null) {
-      Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id = ? AND status = 'ACTIVE'", Integer.class, salesId);
-      if (n == null || n == 0) throw new BizException(400, "SALES_NOT_FOUND", "销售不存在或已停用");
-    }
-    // 生效时刻（10.5）：所有检查做完、就要写段前整批取一次；落进夏令时结束那一小时 409（checkDst 按 crm 时钟先判过一次，这里按 MT5 时钟再判）
-    app.crm.common.time.EffectiveTime.Stamp stamp = effective.forReview();
-    LocalDateTime at = stamp.crmAtUtc();
-    int changed = 0;
-    for (Long cid : ids) {
-      checkScope(ctx, cid);
-      Long before = current.get(cid);
-      boolean check = expectedSales != null && expectedSales.containsKey(cid);
-      Long expected = check ? expectedSales.get(cid) : before;
-      if (check && !java.util.Objects.equals(before, expected) || !sales.newSegmentIf(cid, expected, salesId, "ADMIN", stamp)) {
-        throw new BizException(409, "SALES_CHANGED", "客户销售已变，请刷新", Map.<String, Object>of("customerId", cid));
-      }
-      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer", String.valueOf(cid), "改销售",
-          Map.of("salesId", before == null ? "" : before), Map.of("salesId", salesId == null ? "" : salesId), Map.of(), ctx.ip(), reason, true));
-      // B6-10（说明书 32 的 E-33、流程 ⑫-2：运营分配 / 批量改销售 → 新销售站内信）。同一事务；改回原销售、放回待分配池不发；
-      // 新销售已禁用不写（TZ-7）。团队内转移"两位销售都收到"（⑫-4）随团队功能做（团队未上线，TEAM 按 OWN）
-      if (salesId != null && !salesId.equals(before)) {
-        String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, cid);
-        notices.add(salesId, "CUSTOMER", "E-33", Map.of("customerNo", app.crm.customer.api.CustomerNo.display(no)), "customer", String.valueOf(cid),
-            "E-33:customer:" + cid + ":at:" + at.toInstant(java.time.ZoneOffset.UTC).toEpochMilli() + ":sales:" + salesId);
-      }
-      changed++;
-    }
-    return Map.of("changed", changed);
+    return assigns.assign(ctx, customerIds, salesId, reason, expectedSales);
   }
 
-  /** 离职交接（XS-07）：校验接手人在职，按 id 升序锁客户行，再让 sales 模块补段（🔴D、🟡11） */
-  @Transactional
+  /** 离职交接（XS-07），见 {@link SalesAssignService#handover} */
   public Map<String, Object> handover(AdminContext ctx, long fromStaff, long toStaff, String reason) {
     checkDst();
-    if (fromStaff == toStaff) throw new BizException(400, "SAME_STAFF", "交接双方不能是同一个人");
-    if (reason == null || reason.strip().isEmpty()) throw new BizException(400, "REASON_REQUIRED", "交接要写原因");
-    // 规则 15 #23（crm-rule15-legacy#1）：事务第一句就按销售加锁读出他名下的客户（当前读，按 id 升序锁），之后才做普通读。
-    // 以前先普通读接手人在职、再普通读名下客户列表，再逐个锁：等锁期间刚分给他的客户不在列表里，交接后还挂在离职的人名下。
-    // 走 idx_customer_sales（FORCE INDEX：只锁他名下的客户和这段索引间隙，不让优化器改成全表扫描、把别人的客户也锁上）
-    Map<Long, String> lockedStatus = new LinkedHashMap<>();
-    jdbc.query("SELECT c.id, c.status FROM customer c FORCE INDEX (idx_customer_sales) WHERE c.sales_id = ? ORDER BY c.id FOR UPDATE OF c",
-        (org.springframework.jdbc.core.RowCallbackHandler) rs -> lockedStatus.put(rs.getLong(1), rs.getString(2)), fromStaff);
-    List<Long> ids = List.copyOf(lockedStatus.keySet());
-    lockedStatus.forEach(app.crm.customer.api.CustomerLocks::registerHeld);
-    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id=? AND status='ACTIVE'", Integer.class, toStaff);
-    if (active == null || active == 0) throw new BizException(400, "STAFF_NOT_ACTIVE", "接手人不存在或已离职");
-    // 整次交接同一个生效时刻（和批量改销售同一口径，AC-12-56）；客户行都锁着，条件更新兜底
-    app.crm.common.time.EffectiveTime.Stamp stamp = effective.forReview(); // 生效时刻（10.5），同批量改销售
-    LocalDateTime now = stamp.crmAtUtc();
-    int moved = 0;
-    for (Long cid : ids) {
-      if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", stamp)) moved++;
-    }
-    // B5-9（R-12-11、AC-12-03）：IB 的对接销售一起换成接手人；之前的业绩留在原销售（业绩事件按事件时刻的段记，交接不改已写的事件）
-    int ibs = liaisons.handover(fromStaff, toStaff);
-    jdbc.update("INSERT INTO customer_handover (from_staff, to_staff, customer_cnt, reason, created_by, created_at) VALUES (?,?,?,?,?,?)",
-        fromStaff, toStaff, moved, reason.strip(), ctx.staffId(), now);
-    // B6-10（说明书 32 的 E-34、流程 ⑫-7：离职交接 → 接手人站内信，一次交接一条，写交过来几个客户、几个 IB）。什么都没交过来不发
-    if (moved > 0 || ibs > 0) {
-      String fromName = jdbc.queryForObject("SELECT name FROM staff WHERE id = ?", String.class, fromStaff);
-      notices.add(toStaff, "CUSTOMER", "E-34", Map.of("from", fromName == null ? "" : fromName, "customers", String.valueOf(moved), "ibs", String.valueOf(ibs)),
-          null, null, "E-34:handover:" + fromStaff + ":to:" + toStaff + ":at:" + now.toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
-    }
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer_handover", String.valueOf(toStaff), "离职交接",
-        Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved, "ibs", ibs), Map.of(), ctx.ip(), reason.strip(), true));
-    return Map.of("customers", moved, "ibs", ibs, "fromStaff", fromStaff, "toStaff", toStaff);
+    return assigns.handover(ctx, fromStaff, toStaff, reason);
   }
 
   /**
