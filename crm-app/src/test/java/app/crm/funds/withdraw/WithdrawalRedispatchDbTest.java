@@ -218,6 +218,96 @@ class WithdrawalRedispatchDbTest {
   }
 
   @Test
+  @DisplayName("#276 审查 🔴1（探针正式化）：发到一半进程挂了、25 小时后才补发——TopUP 的防重记录已过期，同一个 Key 会再付一笔；"
+      + "所以超过 23 小时不补发、转付款状态不明（发送中断超过 24 小时，转人工核对），TopUP 只有第一次那 1 笔；22 小时的照常补")
+  void crashOver24hNotResentGoesUnknown() {
+    long id = paying(25 * 60);
+    String txNo = (String) row(id).get("tx_no");
+    TopUpPayout.PayoutResponse first = topUp.payout("TRC20", TRON_ADDRESS, new BigDecimal("100.00"), String.valueOf(customerId), txNo, txNo + "-1");
+    assertThat(first.ok()).isTrue();
+    TOPUP.ageIdempotency(java.time.Duration.ofHours(25)); // 第一次发生在 25 小时前：TopUP 那边的防重记录已过期
+    jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=?", utcNow().minusHours(25), id);
+    long recent = paying(22 * 60);
+
+    assertThat(service.redispatchRound()).as("只补 22 小时那张").isEqualTo(1);
+    Map<String, Object> r = jdbc.queryForMap("SELECT status, payout_state, payout_no, payout_attempt, reason, unknown_at_utc FROM fund_tx WHERE id=?", id);
+    assertThat(r.get("status")).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(r.get("payout_state")).isEqualTo("UNKNOWN");
+    assertThat(r.get("payout_no")).isNull();
+    assertThat(r.get("payout_attempt")).as("没有新发，次数不动").isNull();
+    assertThat(r.get("reason")).isEqualTo("发送中断超过 24 小时，转人工核对");
+    assertThat(r.get("unknown_at_utc")).isNotNull();
+    assertThat(TOPUP.withdrawals.values().stream().filter(w -> txNo.equals(w.merchantRef)).count()).as("这张单在 TopUP 只有第一次那 1 笔").isEqualTo(1);
+    assertThat(row(recent).get("payout_no")).as("22 小时的照常补发").isNotNull();
+    assertThat(posts()).isEqualTo(2);
+    assertThat(service.redispatchRound()).as("转了状态不明后不再碰").isZero();
+    assertThat(posts()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("🔴1 反例：别人 2 分钟内正抢占着的超龄单不转状态不明（它在发，等它的结果）；抢占过期后才转")
+  void expiredButClaimedNotConverted() {
+    long id = paying(25 * 60);
+    jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=?", utcNow().minusSeconds(30), id);
+    assertThat(service.redispatchRound()).isZero();
+    assertThat(row(id).get("status")).isEqualTo("PAYING");
+    jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=?", utcNow().minusMinutes(3), id);
+    assertThat(service.redispatchRound()).isZero();
+    assertThat(row(id).get("status")).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(TOPUP.requests).isEmpty();
+  }
+
+  @Test
+  @DisplayName("#276 审查 🟡1：自己的抢占过期、被别人接手（发 HTTP 期间改成别人的抢占时刻）→ 自己发完清抢占时只清自己那一次，别人的抢占时刻不变")
+  void clearOnlyOwnClaim() throws Exception {
+    long id = paying(5);
+    java.util.concurrent.CountDownLatch hold = new java.util.concurrent.CountDownLatch(1);
+    TOPUP.withdrawHold = hold;
+    ExecutorService ex = Executors.newSingleThreadExecutor();
+    try {
+      Future<Boolean> f = ex.submit(() -> service.sendPayout(id));
+      assertThat(TOPUP.withdrawEntered.tryAcquire(20, TimeUnit.SECONDS)).as("已经发到 TopUP、卡着").isTrue();
+      LocalDateTime other = utcNow().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).plusSeconds(1);
+      jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=?", other, id);
+      hold.countDown();
+      assertThat(f.get(30, TimeUnit.SECONDS)).isTrue();
+      assertThat(row(id).get("dispatch_at_utc")).as("别人的抢占时刻保持不变").isEqualTo(other);
+    } finally {
+      TOPUP.withdrawHold = null;
+      ex.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("#276 审查 🟡4：抢占之后、发 HTTP 之前单子被别的路径改了（这里模拟成已退回）→ 发前加锁再核对不过，不发；抢占清掉")
+  void recheckBeforeSendStopsChangedOrder() {
+    long id = paying(5);
+    service.beforeRecheckForTest(() -> jdbc.update("UPDATE fund_tx SET status='REFUNDED' WHERE id=?", id));
+    try {
+      assertThat(service.sendPayout(id)).isFalse();
+    } finally {
+      service.beforeRecheckForTest(null);
+    }
+    assertThat(TOPUP.requests).isEmpty();
+    assertThat(row(id).get("dispatch_at_utc")).isNull();
+  }
+
+  @Test
+  @DisplayName("#276 审查 🟡4（续）：抢占之后自己的抢占被别人接手（过期后别人抢了）→ 发前核对不过，不发、不动别人的抢占")
+  void recheckBeforeSendStopsWhenClaimTaken() {
+    long id = paying(5);
+    LocalDateTime other = utcNow().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).plusSeconds(1);
+    service.beforeRecheckForTest(() -> jdbc.update("UPDATE fund_tx SET dispatch_at_utc=? WHERE id=?", other, id));
+    try {
+      assertThat(service.sendPayout(id)).isFalse();
+    } finally {
+      service.beforeRecheckForTest(null);
+    }
+    assertThat(TOPUP.requests).isEmpty();
+    assertThat(row(id).get("dispatch_at_utc")).isEqualTo(other);
+  }
+
+  @Test
   @DisplayName("两个扫描同时到同一单（闩锁一起放）：条件更新抢占只让一个发，TopUP 只收到一次")
   void concurrentClaimOnlyOnce() throws Exception {
     long id = paying(5);

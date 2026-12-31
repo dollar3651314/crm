@@ -140,6 +140,11 @@ public final class FakeTopUp implements AutoCloseable {
   /** 实际新建的提现笔数（防重键命中的不算） */
   public final AtomicInteger created = new AtomicInteger();
   private final Map<String, Idem> idem = new ConcurrentHashMap<>();
+
+  /** crm-async-dispatch#2：把已有的防重记录（Idempotency-Key）都往前拨 {@code by}，模拟"过了这么久"（TopUP 24 小时后清掉，同上面 POST 的处理） */
+  public void ageIdempotency(Duration by) {
+    idem.replaceAll((k, v) -> new Idem(v.hash(), v.status(), v.response(), v.at().minus(by)));
+  }
   /** 编号（提现单号、到账编号、事件 ID）在所有假 TopUP 之间都不重复：真的 TopUP 不会重号，测试库里会留着以前跑出来的数据 */
   private static final AtomicLong SEQ = new AtomicLong(System.currentTimeMillis() * 1000);
   private final AtomicLong seq = SEQ;
