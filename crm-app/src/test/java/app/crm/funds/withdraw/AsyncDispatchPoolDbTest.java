@@ -52,7 +52,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ActiveProfiles("test")
 @ExtendWith(TestRows.CleanupAfterClass.class)
 class AsyncDispatchPoolDbTest {
-  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static final String TRON_ADDRESS = "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu";
   static final FakeTopUp TOPUP = new FakeTopUp("dispatch-pool-key", "dispatch-pool-secret");
   static final int N = 10;
 
