@@ -263,7 +263,11 @@ class ApprovalScopeTest extends ApprovalTestSupport {
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_id = ?", String.valueOf(theirs))).isEqualTo(audits0);
 
     post("/api/admin/kyc/customers/" + mine + "/reset-reject", me).andExpect(status().isOk());
+    Map<String, Object> mineBefore = jdbc.queryForMap("SELECT kyc_verified_at, kyc_locked, status FROM customer WHERE id = ?", mine);
+    long mineAudits = count("SELECT COUNT(*) FROM audit_log WHERE action = '撤销认证' AND object_id = ?", String.valueOf(mine));
     post("/api/admin/kyc/customers/" + mine + "/revoke", me, Map.of("reason", "名下的")).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("NO_APPROVED_KYC"));
+    assertThat(jdbc.queryForMap("SELECT kyc_verified_at, kyc_locked, status FROM customer WHERE id = ?", mine)).as("409 也什么都没改").isEqualTo(mineBefore);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '撤销认证' AND object_id = ?", String.valueOf(mine))).isEqualTo(mineAudits);
   }
 }
