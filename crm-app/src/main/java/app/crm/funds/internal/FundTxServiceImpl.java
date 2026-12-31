@@ -205,8 +205,12 @@ public class FundTxServiceImpl implements FundTxService {
           "资金单不能从 " + before.status() + " 变成 " + (to == null ? "空" : to));
     }
     // 条件更新代替行锁：只有状态还是加锁行里的那个才改，两个并发迁移只有一个成功。
-    int n = jdbc.update("UPDATE fund_tx SET status=?, reason=COALESCE(?, reason), updated_at=? WHERE id=? AND status=?",
-        to.name(), reason, ClockConfig.utc(clock), before.id(), before.status().name());
+    LocalDateTime now = ClockConfig.utc(clock);
+    // crm-async-dispatch#3（#276 复审 🟡4）：从别的状态进付款中时记下时刻（V75 paying_since_utc），出金补发只认它算"付款中多久了"，不认谁都会改的 updated_at；
+    // 付款中 → 付款中（查询仍在处理）不重记
+    LocalDateTime payingSince = to == FundTxStatus.PAYING && before.status() != FundTxStatus.PAYING ? now : null;
+    int n = jdbc.update("UPDATE fund_tx SET status=?, reason=COALESCE(?, reason), paying_since_utc=COALESCE(?, paying_since_utc), updated_at=? WHERE id=? AND status=?",
+        to.name(), reason, payingSince, now, before.id(), before.status().name());
     if (n == 0) throw new BizException(409, STATE_CHANGED, "资金单状态已变化，请刷新");
     auditTransition(before.id(), actor, reason, before.status(), to, before.txNo(), before.type(), before.amount());
   }

@@ -193,8 +193,9 @@ class AsyncDispatchPoolDbTest {
     System.out.println("EXP " + label + "：审批 " + out + "，通知等连接超时 " + noticeFail.get() + " / " + N + "，用时 " + ms + "ms，发送线程当场发出 " + sent + " / " + N);
     assertThat(out).as("审批调用本身都成功（提交后回调的异常不往外抛）").containsOnly("ok").hasSize(N);
     assertThat(paying).as("10 张都已审批通过（付款中）").isEqualTo(N);
-    // 当场没发出的（发送线程抢占时也借不到连接）：补发扫描按库里状态补齐（把最后改动、抢占时刻都拨到 5 分钟前；发到一半借不到连接的，抢占可能没清）
-    jdbc.update("UPDATE fund_tx SET updated_at = updated_at - INTERVAL 5 MINUTE, dispatch_at_utc = dispatch_at_utc - INTERVAL 5 MINUTE WHERE id IN ("
+    // 当场没发出的（发送线程抢占时也借不到连接）：补发扫描按库里状态补齐（把进付款中的时刻、抢占时刻都拨到 5 分钟前；发到一半借不到连接的，抢占可能没清）
+    // crm-async-dispatch#3：补发认进付款中的时刻 paying_since_utc（V75），不再认 updated_at
+    jdbc.update("UPDATE fund_tx SET paying_since_utc = paying_since_utc - INTERVAL 5 MINUTE, dispatch_at_utc = dispatch_at_utc - INTERVAL 5 MINUTE WHERE id IN ("
         + String.join(",", java.util.Arrays.stream(ids).mapToObj(String::valueOf).toList()) + ") AND payout_no IS NULL");
     assertThat(service.redispatchRound()).isEqualTo(N - sent);
     assertThat(withPayoutNo()).isEqualTo(N);
