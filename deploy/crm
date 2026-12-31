@@ -536,11 +536,13 @@ env_value() {
 #   profile 白名单：crm-app、mt-gateway 只许 staging、e2e、test；mt5-sim 只许 test、dev（这份编排里有模拟器，运维安全复审遗留 🟡 b）
 #   内存：每个服务都要有 mem_limit 且 = memswap_limit，合计 ≤ MEM_TOTAL_MAX_MB（DP-2 第 ⑦ 条、C75）
 # 参数 $1 = 1 表示对公网开（CRM_WEB_PUBLIC=1）：这时 crm-app 解析后的 CRM_COOKIE_SECURE 必须是 true（PR #10 运维安全复审 🟢）
+# 危险项（crm-a-batch#3#8）：特权、cap_add、devices、pid / ipc / uts / userns / cgroup 共用宿主机、关安全配置、volumes_from、挂 docker.sock，
+#   挂载 crm 命名卷和 $CRM_HOME 以外的宿主机路径，一律不通过（两种模式都管）
 # 参数 $2 = production（生产机，第 8 批 B8-1）：profile 只能是 prod、不能有 mt5-sim、解析后任何地方都没有 mt5-sim 和 /sim/、没有 build、五个服务都在、
 #   三个应用镜像只能是 :production 标签或 digest（B8-3）
 check_resolved() {
   command -v python3 >/dev/null 2>&1 || { echo "服务器上没有 python3，核对不了 compose 配置"; return 0; }
-  MAX="$MEM_TOTAL_MAX_MB" PUBLIC="${1:-0}" MODE="${2:-staging}" PROD_REG="$PROD_IMAGE_REGISTRY" python3 -c '
+  MAX="$MEM_TOTAL_MAX_MB" PUBLIC="${1:-0}" MODE="${2:-staging}" PROD_REG="$PROD_IMAGE_REGISTRY" HOME_DIR="$CRM_HOME" python3 -c '
 import json, os, re, sys
 try:
     cfg = json.load(sys.stdin)
@@ -585,6 +587,38 @@ else:
             print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
 # 对外端口（第 8 批 B8-5，07 页第 4 节第 2 条）：只有 web 能听非本机地址，而且只能是 80、443；mt-gateway、MySQL、Redis、crm-app 不上公网；
 # 本机地址（127.0.0.1、::1）上的映射不算对外（SSH 隧道用）。任何服务都不许 network_mode: host（绕过端口映射，容器直接听宿主机所有地址）
+# 能从容器拿到宿主机的配置一律拒绝（crm-a-batch#3#8，#301 审查 🟡1：编排可能从镜像标签来，镜像被攻破时执行人照告警 --confirm 一次，
+# 就从控制容器升级成控制宿主机 root）：特权、加能力、设备、和宿主机共用 pid / ipc / uts / userns / cgroup、关掉安全配置、借别的容器的卷；
+# 挂载只许 crm 自己的命名卷（crm-mysql、crm-kyc、测试的 crm-mt5-sim）、tmpfs，和 家目录（环境变量 HOME_DIR） 下的宿主机目录（compose.public.yml 的证书目录）
+VOLS = {"crm-mysql", "crm-kyc", "crm-mt5-sim"}
+home = os.path.realpath(os.environ.get("HOME_DIR") or "/nonexistent-crm-home")
+for vname, v in (cfg.get("volumes") or {}).items():
+    v = v or {}
+    if v.get("driver_opts") or (v.get("driver") not in (None, "", "local")):
+        print(f"数据卷 {vname} 带了 driver / driver_opts（可以把宿主机目录伪装成命名卷）"); sys.exit(0)
+for name, s in svcs.items():
+    if s.get("privileged"): print(f"{name} 是特权容器（privileged），能控制宿主机"); sys.exit(0)
+    cap = s.get("cap_add")
+    if cap: print(f"{name} 加了能力 cap_add {cap}，不许"); sys.exit(0)
+    if s.get("devices") or s.get("device_cgroup_rules"): print(f"{name} 挂了宿主机设备（devices），不许"); sys.exit(0)
+    for k in ("pid", "ipc", "uts", "userns_mode", "cgroup"):
+        if str(s.get(k) or "").lower() == "host": print(f"{name} 的 {k} 是 host（和宿主机共用），不许"); sys.exit(0)
+    for o in s.get("security_opt") or []:
+        if "unconfined" in str(o).lower() or "disable" in str(o).lower(): print(f"{name} 关掉了安全配置 security_opt {o}，不许"); sys.exit(0)
+    if s.get("volumes_from"): print(f"{name} 用了 volumes_from（借别的容器的卷），不许"); sys.exit(0)
+    for m in s.get("volumes") or []:
+        if not isinstance(m, dict): print(f"{name} 的挂载写法读不懂：{m!r}"); sys.exit(0)
+        t, src = m.get("type"), str(m.get("source") or "")
+        if "docker.sock" in src: print(f"{name} 挂了 Docker 的控制口（{src}），等于宿主机 root，不许"); sys.exit(0)
+        if t == "tmpfs": continue
+        if t == "volume":
+            if src not in VOLS: print(f"{name} 挂了不认识的数据卷 {src or chr(31354)}（只许 {chr(12289).join(sorted(VOLS))}）"); sys.exit(0)
+            continue
+        if t == "bind":
+            real = os.path.realpath(src)
+            if real == home or not real.startswith(home + "/"): print(f"{name} 挂了宿主机路径 {src}（只许 {home} 下面的目录）"); sys.exit(0)
+            continue
+        print(f"{name} 的挂载类型 {t!r} 不许"); sys.exit(0)
 LOOP = {"127.0.0.1", "::1", "localhost"}
 for name, s in svcs.items():
     if str(s.get("network_mode") or "").lower() == "host": print(f"{name} 用了 network_mode: host（容器直接听宿主机所有地址，端口核对管不住）"); sys.exit(0)
@@ -2376,6 +2410,8 @@ compose_state() {
   elif [ "$cs_have" = "$cs_rec" ]; then cs_state=old
   else cs_state=local
   fi
+  # 回滚暂停中（crm rollback 写了 .paused）：正在跑的是旧镜像，它配套的是旧编排；本机编排比它新是正常的，不能照它"更新"（那是降级）
+  if [ "$cs_state" != same ] && [ -e "$CRM_HOME/.paused" ]; then cs_state=rollback; fi
 }
 # 不一致时的一句话（先调 compose_state）
 compose_problem() {
@@ -2386,6 +2422,7 @@ compose_problem() {
     local) printf '%s；本机这份还被手工改过（和装的时候那一版 %s… 也不一样），不会被覆盖。先看差别：sudo crm update-compose --diff；本机改的不要了再加 --overwrite-local' "$base" "${cs_rec:0:12}" ;;
     unknown) printf '%s；不知道本机装的是哪一版（装机时还没有记录），可能手工改过。先看差别：sudo crm update-compose --diff；确认后加 --overwrite-local' "$base" ;;
     nofile) printf '编排文件旧：没有 %s/compose.yml（应为 %s…，重跑 crm install 或 sudo crm update-compose --operator <姓名>）' "$CRM_HOME" "${cs_want:0:12}" ;;
+    rollback) printf '回滚中，编排比镜像新：正在跑的是回滚后的旧镜像（版本 %s），本机 %s/compose.yml（%s…）和它配套的%s（%s…）不一样是正常的。不要执行 update-compose（会把编排降回旧版）；恢复自动更新（sudo crm update --resume --operator <姓名>）后会回到配套的版本' "${cs_rev:0:12}" "$CRM_HOME" "${cs_have:0:12}" "$(compose_which)" "${cs_want:0:12}" ;;
   esac
 }
 # 比对结果记在 .compose-state（一行：状态 本机 应为 记下的 版本号 时刻），给 harden-check 读（它不调 docker）
@@ -2399,7 +2436,7 @@ compose_state_load() {
   line="$(sed -n 1p "$(compose_state_path)" 2>/dev/null || true)"
   [ -n "$line" ] || return 1
   read -r cs_state cs_have cs_want cs_rec cs_rev cs_at <<< "$line"
-  case "$cs_state" in same | old | local | unknown | nofile | nolabel) ;; *) return 1 ;; esac
+  case "$cs_state" in same | old | local | unknown | nofile | nolabel | rollback) ;; *) return 1 ;; esac
   [ "$cs_have" != - ] || cs_have=""; [ "$cs_want" != - ] || cs_want=""; [ "$cs_rec" != - ] || cs_rec=""; [ "$cs_rev" != - ] || cs_rev=""
   return 0
 }
@@ -2415,6 +2452,7 @@ compose_check() {
       [ "$DRY" = 1 ] || rm -f "$(compose_alerted_path)"
       return 0 ;;
   esac
+  if [ "$cs_state" = rollback ]; then say "提醒：$(compose_problem)"; return 0; fi
   pair="$cs_state $cs_have $cs_want"
   if [ "$(cat "$(compose_alerted_path)" 2>/dev/null || true)" = "$pair" ]; then
     say "提醒（已告警过，不再重复发）：！！！$(compose_problem)"
@@ -2429,6 +2467,12 @@ compose_extract() {
   tag="$(compose_tag)"
   docker container inspect -f "{{index .Config.Labels \"$tag.gzb64\"}}" "$cs_cid" 2>/dev/null | base64 -d 2>/dev/null | gunzip -c > "$1" 2>/dev/null || return 1
   [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$cs_want" ]
+}
+# 打印本机 compose.yml 和 $1（镜像里取出来的）的差别；没有本机文件时整份算新增
+compose_diff() {
+  local cur="$CRM_HOME/compose.yml"
+  [ -f "$cur" ] || cur=/dev/null
+  diff -u --label "本机 $CRM_HOME/compose.yml" --label "镜像 ${cs_rev:0:12} 里的$(compose_which)" "$cur" "$1" || true
 }
 UPDATE_COMPOSE_USAGE="用法：sudo crm update-compose --check | --diff | --operator <姓名> [--overwrite-local] [--confirm]"
 cmd_update_compose() {
@@ -2455,9 +2499,11 @@ cmd_update_compose() {
       say "$(compose_problem)"; exit 1
     fi
     new="$(mktemp "$CRM_HOME/.compose.new.XXXXXX")"
-    if ! compose_extract "$new"; then rm -f "$new"; say "取不出镜像里的编排文件，或取出来的校验值不对（应为 ${cs_want:0:12}…）"; exit 1; fi
-    diff -u --label "本机 $CRM_HOME/compose.yml" --label "镜像 ${cs_rev:0:12} 里的$(compose_which)" "$CRM_HOME/compose.yml" "$new" || true
-    rm -f "$new"; exit 0
+    UC_NEW=$new
+    trap 'if [ -n "$UC_NEW" ]; then rm -f "$UC_NEW"; fi' EXIT
+    if ! compose_extract "$new"; then say "取不出镜像里的编排文件，或取出来的校验值不对（应为 ${cs_want:0:12}…）"; exit 1; fi
+    compose_diff "$new"
+    exit 0
   fi
   check_operator update-compose "$op"
   guard_paths
@@ -2466,6 +2512,7 @@ cmd_update_compose() {
     nolabel) refuse update-compose "$op" "crm-app 没在跑，或正在跑的镜像没带编排文件（老镜像、本机构建的）：没有可换的版本" ;;
     same) say "编排文件已经和正在跑的镜像（版本 ${cs_rev:0:12}）配套，不用换"; exit 0 ;;
     local | unknown) [ "$overwrite" = 1 ] || refuse update-compose "$op" "$(compose_problem)" ;;
+    rollback) refuse update-compose "$op" "$(compose_problem)" ;;
   esac
   deploy_lock || refuse update-compose "$op" "部署锁被占（crm update / rollback / restore 正在执行；$LOCK_BUSY_HINT），稍后再执行"
   new="$(mktemp "$CRM_HOME/.compose.new.XXXXXX")"
@@ -2485,7 +2532,10 @@ cmd_update_compose() {
   esac
   have="$cs_have"
   say "编排文件更新计划：$CRM_HOME/compose.yml ${have:+${have:0:12}… }→ ${cs_want:0:12}…（镜像版本 ${cs_rev:0:12} 里的$(compose_which)，解析、核对通过）"
-  [ "$cs_state" = old ] || [ "$cs_state" = nofile ] || say "  注意：会覆盖本机的手工改动（--overwrite-local）；改了什么先看 sudo crm update-compose --diff"
+  [ "$cs_state" = old ] || [ "$cs_state" = nofile ] || say "  注意：会覆盖本机的手工改动（--overwrite-local）"
+  # 计划里默认打印差别（crm-a-batch#3#8，#301 审查 🟡1）：执行人确认前看到换的是什么，不只看两个校验值
+  say "  差别（- 本机，+ 镜像里的）："
+  compose_diff "$new"
   say "  换完后下一轮 crm update（每分钟）按新编排重建配置有变化的应用容器；mysql、redis 不会自动重建（crm update 对它们用 --no-recreate），它们的改动按运维手册处理"
   [ "$confirm" = 1 ] || { say "确认就加 --confirm 再执行一次"; exit 2; }
   bak=""
@@ -2499,14 +2549,15 @@ cmd_update_compose() {
   mv -f "$new" "$CRM_HOME/compose.yml"
   UC_NEW=""
   trap - EXIT
-  compose_record
-  rm -f "$(compose_alerted_path)"
   local note=""
   [ "$overwrite" = 1 ] && [ "$cs_state" != old ] && note="，覆盖了本机改动"
+  # 先记审计（#301 审查 🟢1：磁盘满、后面写记录失败时，换文件这件事也已经记下了）
+  server_audit update-compose "$op" "编排文件 ${have:0:12} → ${cs_want:0:12}（镜像版本 ${cs_rev:0:12}${bak:+，旧文件备份 ${bak##*/}}${note}）"
+  compose_record
+  rm -f "$(compose_alerted_path)"
   # harden-check 读的比对结果马上改成"一致"（不等下一轮 crm update）
   cs_state=same; cs_have="$cs_want"; cs_rec="$cs_want"; compose_state_save
-  say "✓ 已更新编排文件（${cs_want:0:12}…）${bak:+；旧文件备份为 $bak}"
-  server_audit update-compose "$op" "编排文件 ${have:0:12} → ${cs_want:0:12}（镜像版本 ${cs_rev:0:12}${bak:+，旧文件备份 ${bak##*/}}${note}）"
+  say "✓ 已更新编排文件（${cs_want:0:12}…）${bak:+；旧文件备份为 $bak（不会自动清理，见运维手册）}"
 }
 service_image_ref() {
   local cid img ref
@@ -2918,6 +2969,7 @@ harden_report() {
     case "$cs_state" in
       same) say "  ✓ 编排文件 $CRM_HOME/compose.yml 和正在跑的镜像（版本 ${cs_rev:0:12}）配套（crm update ${cs_at} UTC 比对）" ;;
       nolabel) say "  （crm-app 没在跑，或镜像没带编排文件校验值：不查编排文件）" ;;
+      rollback) say "  （$(compose_problem)；crm update ${cs_at} UTC 比对）" ;;
       *) say "  提醒：$(compose_problem)（crm update ${cs_at} UTC 比对）"; n=$((n + 1)) ;;
     esac
     if [ "$cs_state" != nolabel ] && [ -f "$CRM_HOME/compose.yml" ] && [ "$(sha256sum "$CRM_HOME/compose.yml" | cut -d' ' -f1)" != "$cs_have" ]; then
@@ -3214,7 +3266,8 @@ crm_dc() {
     # 和 crm update 叠同样的文件（第 8 批 B8-1；也是 B7-1 ⑨ 的一半）：对公网开时叠 compose.public.yml（会话 Cookie 一律 Secure、后台地址没填按域名），
     # 回滚后（crm rollback 写的 compose.rollback.yml 在）叠它，这样 restore / rollback 起的容器和 update 起的是同一份配置、不会被下一次 update 重建
     local files=(-f "$CRM_HOME/compose.yml")
-    # DC_MAIN：crm update-compose 先拿新编排文件代替 compose.yml 解析一遍（不是环境变量，不会被上面清掉，也不会传给 compose）
+    # DC_MAIN：crm update-compose 先拿新编排文件代替 compose.yml 解析一遍。调用处写 DC_MAIN="$new" crm_dc …（前缀赋值），bash 会把它当环境变量
+    # 带进这个函数和它启动的 docker compose（compose 不认这个名字，没有影响）；上面只清 CRM_* / COMPOSE_*，所以它不会被清掉（#301 审查 🟢5 更正）
     if [ -n "${DC_MAIN:-}" ]; then files=(-f "$DC_MAIN"); fi
     if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && [ -f "$CRM_HOME/compose.public.yml" ]; then
       files+=(-f "$CRM_HOME/compose.public.yml")

@@ -1143,18 +1143,21 @@ test('真实 compose.yml + compose.public.yml 解析后：web 另听 0.0.0.0 的
     t.skip('这台机器没有 docker compose（CI 上会跑）');
     return;
   }
-  const home = homeWithEnv(PUB);
+  // 照服务器上的样子：两份编排都在家目录里（compose.public.yml 的 ./certbot、./tls 解析到家目录下；crm-a-batch#3#8 起 check_resolved 只许挂家目录下的宿主机路径）
+  const home = publicHome();
+  for (const f of ['compose.yml', 'compose.public.yml']) writeFileSync(join(home, f), readFileSync(join(dirname(CRM), f)));
   // CRM_COOKIE_SECURE 解析成占位符，假 docker 再按 crm update 实际导出的值替换（核对"对公网开时必须是 true"走的是脚本自己导出的值）
-  const cfg = spawnSync('docker', ['compose', '-p', 'crm', '-f', join(dirname(CRM), 'compose.yml'), '-f', join(dirname(CRM), 'compose.public.yml'), '--env-file', join(home, '.env'), 'config', '--format', 'json'], { encoding: 'utf8', env: { ...process.env, CRM_COOKIE_SECURE: COOKIE_PLACEHOLDER } });
+  const cfg = spawnSync('docker', ['compose', '-p', 'crm', '-f', join(home, 'compose.yml'), '-f', join(home, 'compose.public.yml'), '--env-file', join(home, '.env'), 'config', '--format', 'json'], { encoding: 'utf8', env: { ...process.env, CRM_COOKIE_SECURE: COOKIE_PLACEHOLDER } });
   assert.equal(cfg.status, 0, cfg.stderr);
   const web = JSON.parse(cfg.stdout).services.web;
   const ports = web.ports.map((p) => `${p.host_ip}:${p.published}->${p.target}`).sort();
   assert.deepEqual(ports, ['0.0.0.0:443->443', '0.0.0.0:80->80', '127.0.0.1:8081->80']);
   assert.deepEqual(web.volumes.map((v) => [v.target, v.read_only]).sort(), [['/etc/nginx/crm-tls', true], ['/var/www/certbot', true]]);
   for (const v of web.volumes) assert.doesNotMatch(v.source, /letsencrypt/);
+  assert.deepEqual(web.volumes.map((v) => v.source).sort(), [join(home, 'certbot'), join(home, 'tls')]);
   assert.equal(web.environment.CRM_DOMAIN, 'crm.quickcome.online');
   assert.equal(JSON.parse(cfg.stdout).services['crm-app'].environment.CRM_COOKIE_SECURE, COOKIE_PLACEHOLDER);
-  const r = update(publicHome(), fakeDocker('crm-crm-app-1 crm\n', cfg.stdout));
+  const r = update(home, fakeDocker('crm-crm-app-1 crm\n', cfg.stdout));
   assert.equal(r.status, 0, r.stdout);
 });
 
@@ -2192,6 +2195,82 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   assert.deepEqual(readdirSync(h3).sort(), ['.env', 'compose.public.yml', 'meminfo'], 'compose config 只读');
   assert.match(bad.stderr, /CRM_TOPUP_SECRET/);
   assert.doesNotMatch(bad.stderr, /FAKE/, '报错里没有别的值');
+});
+
+test('crm-a-batch#3#8 check_resolved 拒绝能从容器拿到宿主机的配置：真实的两份编排（带不带 compose.public.yml）都通过；特权、cap_add、devices、pid / ipc / uts / userns / cgroup 共用宿主机、关安全配置、volumes_from、挂 docker.sock、挂 $CRM_HOME 以外的宿主机路径、不认识的卷、伪装成命名卷的宿主机目录 → 不通过', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
+    return;
+  }
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CRM_|COMPOSE_|MT5_|SECURITY_)/.test(k)));
+  const chk = (cfg, mode, home, pub = 0) =>
+    spawnSync('bash', ['-c', `source "$1"; CRM_HOME="$2"; check_resolved ${pub} ${mode}`, '_', CRM, home], { input: cfg, encoding: 'utf8' }).stdout.trim();
+  // 真实编排：照服务器上的样子放进家目录（compose.public.yml 的 ./certbot、./tls 解析到家目录下）
+  for (const [mode, file, mk] of [['production', 'compose.prod.yml', () => prodHome({ ...PUB, CRM_COOKIE_SECURE: 'true' })], ['staging', 'compose.yml', () => homeWithEnv({ ...PUB, CRM_COOKIE_SECURE: 'true' })]]) {
+    const home = mk();
+    writeFileSync(join(home, 'compose.yml'), readFileSync(join(dirname(CRM), file)));
+    writeFileSync(join(home, 'compose.public.yml'), readFileSync(join(dirname(CRM), 'compose.public.yml')));
+    for (const pub of [0, 1]) {
+      const files = ['compose.yml', ...(pub ? ['compose.public.yml'] : [])].flatMap((f) => ['-f', join(home, f)]);
+      const cfg = spawnSync('docker', ['compose', '-p', 'crm', ...files, '--env-file', join(home, '.env'), 'config', '--format', 'json'], { encoding: 'utf8', env: clean });
+      assert.equal(cfg.status, 0, `${file} ${pub}：${cfg.stderr}`);
+      assert.match(chk(cfg.stdout, mode, home, pub), /^OK 合计 \d+ MB$/, `${file}${pub ? ' + compose.public.yml' : ''}`);
+      if (pub) {
+        const binds = JSON.parse(cfg.stdout).services.web.volumes.map((v) => v.source);
+        assert.deepEqual(binds, [join(home, 'certbot'), join(home, 'tls')], '证书目录挂的是家目录下的');
+        // 同一份配置换个家目录：证书目录就在家目录以外了 → 拒
+        assert.match(chk(cfg.stdout, mode, tmp('crm-other-'), pub), /^web 挂了宿主机路径 \S+\/certbot（只许 /);
+      }
+    }
+  }
+  // 反例：在一份能通过的配置上逐项加危险配置
+  const home = tmp('crm-home-');
+  const mkBase = (mode) => {
+  const base = JSON.parse(mode === 'production' ? resolvedProd() : resolved());
+  base.services.mysql.volumes = [{ type: 'volume', source: 'crm-mysql', target: '/var/lib/mysql' }];
+  base.services.web.volumes = [{ type: 'bind', source: join(home, 'tls'), target: '/etc/nginx/crm-tls', read_only: true }, { type: 'tmpfs', target: '/tmp' }];
+  base.volumes = { 'crm-mysql': { name: 'crm-mysql' }, 'crm-kyc': { name: 'crm-kyc' } };
+  return base;
+  };
+  for (const mode of ['production', 'staging']) assert.match(chk(JSON.stringify(mkBase(mode)), mode, home), /^OK /, `${mode} 基准配置通过`);
+  // 每个反例是 (基准配置) => 配置；生产、测试两种模式各在自己的基准上加
+  const svc = (patch, name = 'crm-app') => (base) => { const c = structuredClone(base); Object.assign(c.services[name], patch); return JSON.stringify(c); };
+  const mount = (m, name = 'crm-app') => (base) => { const c = structuredClone(base); c.services[name].volumes = [...(c.services[name].volumes ?? []), m]; return JSON.stringify(c); };
+  const topVol = (name, v) => (base) => JSON.stringify({ ...base, volumes: { ...base.volumes, [name]: v } });
+  const bad = [
+    [svc({ privileged: true }), /^crm-app 是特权容器/],
+    [svc({ cap_add: ['SYS_ADMIN'] }), /^crm-app 加了能力 cap_add/],
+    [svc({ devices: [{ source: '/dev/sda', target: '/dev/sda', permissions: 'rwm' }] }), /^crm-app 挂了宿主机设备/],
+    [svc({ device_cgroup_rules: ['c 1:3 mr'] }), /^crm-app 挂了宿主机设备/],
+    [svc({ pid: 'host' }), /^crm-app 的 pid 是 host/],
+    [svc({ ipc: 'host' }, 'mysql'), /^mysql 的 ipc 是 host/],
+    [svc({ uts: 'host' }), /的 uts 是 host/],
+    [svc({ userns_mode: 'host' }), /的 userns_mode 是 host/],
+    [svc({ cgroup: 'host' }), /的 cgroup 是 host/],
+    [svc({ security_opt: ['apparmor=unconfined'] }), /^crm-app 关掉了安全配置/],
+    [svc({ security_opt: ['label=disable'] }), /关掉了安全配置/],
+    [svc({ volumes_from: ['mysql'] }), /^crm-app 用了 volumes_from/],
+    [mount({ type: 'bind', source: '/var/run/docker.sock', target: '/var/run/docker.sock' }), /^crm-app 挂了 Docker 的控制口/],
+    [mount({ type: 'bind', source: join(home, 'docker.sock'), target: '/x' }), /Docker 的控制口/],
+    [mount({ type: 'bind', source: '/', target: '/host' }), /^crm-app 挂了宿主机路径 \/（只许 /],
+    [mount({ type: 'bind', source: '/etc', target: '/host-etc', read_only: true }), /挂了宿主机路径 \/etc/],
+    [mount({ type: 'bind', source: home, target: '/home' }), /挂了宿主机路径/, '家目录本身也不许（里面有 .env）'],
+    [mount({ type: 'bind', source: join(home, '..', 'x'), target: '/x' }), /挂了宿主机路径/, '../ 绕出家目录'],
+    [mount({ type: 'bind', source: home + '-evil/x', target: '/x' }), /挂了宿主机路径/, '前缀相同的别的目录'],
+    [mount({ type: 'volume', source: 'evil', target: '/x' }), /^crm-app 挂了不认识的数据卷 evil/],
+    [mount({ type: 'npipe', source: 'x', target: '/x' }), /挂载类型 'npipe' 不许/],
+    [mount('/:/host'), /挂载写法读不懂/],
+    [topVol('crm-mysql', { name: 'crm-mysql', driver_opts: { type: 'none', o: 'bind', device: '/' } }), /^数据卷 crm-mysql 带了 driver/],
+    [topVol('crm-kyc', { driver: 'evil-plugin' }), /^数据卷 crm-kyc 带了 driver/],
+  ];
+  for (const mode of ['production', 'staging']) {
+    for (const [cfg, want, why] of bad) assert.match(chk(cfg(mkBase(mode)), mode, home), want, `${mode}：${why ?? want}`);
+  }
+  // 软链：家目录里的软链指到家目录以外 → 按真实路径算，拒
+  symlinkSync('/etc', join(home, 'link'));
+  assert.match(chk(mount({ type: 'bind', source: join(home, 'link'), target: '/x' })(mkBase('production')), 'production', home), /挂了宿主机路径/);
 });
 
 test('B8-1 check_resolved 生产核对的拒绝路径：带 mt5-sim、profile 不是 prod、哪里写了 /sim/ 或 mt5-sim、带 build、缺服务 → 不通过；测试编排装在生产机上 → 不通过', () => {
@@ -3822,6 +3901,68 @@ test('crm-a-batch#3#7 crm update-compose 拒绝：新文件 compose 解析失败
   untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '--check 带了 --confirm');
   assert.equal(uc(['--bogus'], { d, home }).status, 2);
   untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '参数不对');
+});
+
+test('crm-a-batch#3#8 update-compose 计划默认打印差别（不只两个校验值）；--diff 中途失败也不留临时文件；先记审计再写记录（写记录失败时审计已经报了）；回滚暂停中：--check / harden-check 写"回滚中，编排比镜像新"、不建议 update-compose，update-compose 拒绝，crm update 不告警', () => {
+  const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { compose: { prod: composeTag(NEW_COMPOSE) } });
+  // 计划：打印差别
+  let r = uc(['--operator', 'Amos'], { d, home });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /差别（- 本机，\+ 镜像里的）：/);
+  assert.match(r.stdout, /^-# 装机时那一版$/m);
+  assert.match(r.stdout, /^\+# 新版本加了卷$/m);
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), OLD_COMPOSE, '只打印计划');
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.compose.new') || f.startsWith('compose.yml.bak-')), []);
+  // --diff：取出来校验值不对 → 退出 1，临时文件也删了
+  const dbad = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { compose: { prod: { label: composeTag(NEW_COMPOSE).label, body: composeTag(NEW_COMPOSE + 'x').body } } });
+  r = uc(['--diff'], { d: dbad, home });
+  assert.equal(r.status, 1);
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.compose.new')), [], '--diff 失败也不留临时文件');
+  // 写记录失败（.compose.sha256 被占成目录）：文件已换、审计已报，命令失败
+  const h2 = composeHome(OLD_COMPOSE, null, () => prodHome());
+  mkdirSync(join(h2, '.compose.sha256'));
+  r = uc(['--operator', 'Amos', '--overwrite-local', '--confirm'], { d, home: h2 });
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.equal(readFileSync(join(h2, 'compose.yml'), 'utf8'), NEW_COMPOSE);
+  assert.equal(d.execIn().filter((b) => b.command === 'update-compose' && b.detail).length, 1, '审计在写记录之前就报了');
+  // 回滚暂停中：正在跑的是旧镜像（它配套的是旧编排），本机编排比它新
+  const h3 = composeHome(NEW_COMPOSE, undefined, () => prodHome());
+  writeFileSync(join(h3, '.paused'), '2026-12-31T10:00:00 UTC 由 Amos 回滚到 1111111\n');
+  const dold = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { compose: { prod: composeTag(OLD_COMPOSE, '1111111aaaaaaa') } });
+  r = uc(['--check'], { d: dold, home: h3 });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^回滚中，编排比镜像新：正在跑的是回滚后的旧镜像（版本 1111111aaaaa）/);
+  assert.match(r.stdout, /不要执行 update-compose（会把编排降回旧版）；恢复自动更新（sudo crm update --resume --operator <姓名>）后会回到配套的版本/);
+  assert.doesNotMatch(r.stdout, /更新：sudo crm update-compose/);
+  assert.deepEqual(readdirSync(h3).filter((f) => f.startsWith('.compose')), ['.compose.sha256'], '--check 只读');
+  r = uc(['--operator', 'Amos', '--overwrite-local', '--confirm'], { d: dold, home: h3 });
+  assert.equal(r.status, 1, '回滚中不许 update-compose（加了 --overwrite-local 也不行）');
+  assert.match(r.stdout, /拒绝：回滚中，编排比镜像新/);
+  assert.equal(readFileSync(join(h3, 'compose.yml'), 'utf8'), NEW_COMPOSE);
+  assert.deepEqual(readdirSync(h3).filter((f) => f.startsWith('compose.yml.bak-') || f.startsWith('.compose.new')), []);
+  // crm update 在暂停期间整个跳过；比对函数自己遇到回滚状态也只提醒、不告警、不记"已告警过"
+  const cc = spawnSync('bash', ['-c', 'source "$1"; source "$2"; CRM_HOME="$3"; DRY=0; compose_check', '_', CRM, sys(), h3], { encoding: 'utf8', env: { ...process.env, PATH: `${dold.bin}:${process.env.PATH}` } });
+  assert.equal(cc.status, 0, cc.stderr);
+  assert.match(cc.stdout, /^提醒：回滚中，编排比镜像新/m);
+  assert.doesNotMatch(cc.stdout, /告警：/);
+  assert.ok(!existsSync(join(h3, '.compose-alerted')));
+  assert.ok(!existsSync(join(h3, '.ops-queue')), '不进告警队列');
+  // harden-check 读到回滚状态：照实写、不算一条提醒
+  const hd = fakeDocker();
+  const hr = b8(['harden-check'], { d: hd, home: h3, extra: 'passwd_entries() { :; };' });
+  assert.match(hr.stdout, /（回滚中，编排比镜像新：.*；crm update \S+ UTC 比对）/);
+  assert.doesNotMatch(hr.stdout, /提醒：回滚中/);
+  assert.equal(hd.calls(), '');
+});
+
+test('crm-a-batch#3#8 两份编排压缩 + base64 后都在镜像标签上限（100KB）以内；CI 打镜像前也核', () => {
+  for (const f of ['compose.yml', 'compose.prod.yml']) {
+    const n = gzipSync(readFileSync(join(dirname(CRM), f)), { level: 9 }).toString('base64').length;
+    assert.ok(n <= 102400, `deploy/${f} 压缩 + base64 后 ${n} 字节，超过 102400`);
+  }
+  const ci = readFileSync(join(dirname(CRM), '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ci, /for f in deploy\/compose\.yml deploy\/compose\.prod\.yml; do\n\s+n=\$\(gzip -9nc "\$f" \| base64 -w0 \| wc -c\)\n\s+if \[ "\$n" -gt 102400 \]; then echo "::error::[^"]*"; exit 1; fi/);
 });
 
 test('crm-a-batch#3#7 install 记下编排文件是哪一版；harden-check 显示编排文件旧 / 一致', () => {
