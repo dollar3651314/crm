@@ -36,3 +36,11 @@ test('IMPORT_OUT_OF_SCOPE（核对时 staging 新加的码）：中文照显示�
   await i18n.changeLanguage('en');
   expect(errorText(i18n.t.bind(i18n), e)).not.toMatch(/[\u4e00-\u9fff]/);
 });
+
+test('WITHDRAWAL_NOT_FOUND 后端几处说法不同（#284 审查 🟡4）：中文照显示后端原话，不统一成"出金单不存在"', async () => {
+  const e = new ApiError(404, 'WITHDRAWAL_NOT_FOUND', '审批单对应的出金单不存在');
+  await i18n.changeLanguage('zh-CN');
+  expect(errorText(i18n.t.bind(i18n), e)).toBe('审批单对应的出金单不存在');
+  await i18n.changeLanguage('en');
+  expect(errorText(i18n.t.bind(i18n), e)).toBe('Withdrawal not found.');
+});
