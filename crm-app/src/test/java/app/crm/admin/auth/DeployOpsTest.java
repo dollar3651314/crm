@@ -26,6 +26,8 @@ class DeployOpsTest extends AdminTestSupport {
     jdbc.update("DELETE FROM mt_alert WHERE open_key LIKE 'MON:MON_SERVER:%'");
     jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT'");
     jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'MON_SERVER:%'");
+    // 邮件名额行带 MonitorCounts.GATE 前缀（GATE:MON_SERVER:…）：不删的话同一 UTC 小时在同一个库里第二次跑，名额挡住了信、0 封（crm-a-batch#3#7 发现，同 #113 StaffPageTest 第 2 次）
+    jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'GATE:MON\\_SERVER:%'");
   }
 
   private List<String> openKeys() {
