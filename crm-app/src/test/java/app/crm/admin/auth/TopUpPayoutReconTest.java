@@ -233,9 +233,13 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
     JsonNode det = detail(w, f1);
     assertThat(det.get("refundable").asBoolean()).as("退回按钮置灰").isFalse();
     assertThat(det.get("refundBlockedReason").asString()).isEqualTo("TopUP 已付款（对账差异 " + d + "）");
+    // crm-batch-b#1（遗留 资金 B3）：原因另给码 + 差异号，英文界面按码翻译
+    assertThat(det.get("refundBlockedCode").asString()).isEqualTo("PAID_DIFF");
+    assertThat(det.get("refundBlockedDiff").asLong()).isEqualTo(d);
     long audits0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ?", String.valueOf(w.id()));
     post("/api/admin/funds/withdrawals/" + w.id() + "/refund", f1, Map.of("reason", "退回")).andExpect(status().isConflict())
-        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"))
+        .andExpect(jsonPath("$.reason").value("PAID_DIFF")).andExpect(jsonPath("$.diff").value(d));
     assertThat(statusOf(w)).isEqualTo(WithdrawalPayoutOps.PAYOUT_UNKNOWN);
     assertThat(state(c).balance()).as("钱不动：余额（含冻结）").isEqualByComparingTo("10000.00");
     assertThat(state(c).frozen()).isEqualByComparingTo("6000.00");
