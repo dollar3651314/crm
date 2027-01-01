@@ -312,6 +312,24 @@ class PortalHttpTest {
     List<Map<String, Object>> rows = jdbc.queryForList("SELECT ok, device FROM customer_login_log WHERE customer_id = ? ORDER BY id DESC LIMIT 2", c);
     assertThat(rows).extracting(r -> r.get("device")).containsExactly("Chrome / Windows", "Safari / iPhone");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_login_log WHERE customer_id = ? AND device LIKE '%Mozilla%'", Long.class, c)).as("不存原文").isZero();
+
+    // #343 审查 crm-review#70 🟢1："邮箱不存在"（NO_ACCOUNT）也记设备；这一行没有客户，按输入的邮箱找，用完删掉（不留残留行）
+    String nobody = "no-such-" + System.nanoTime() + "@example.test";
+    assertThat(loginAs(nobody, "wrong-pass-1", chrome).statusCode()).isEqualTo(401);
+    try {
+      assertThat(jdbc.queryForList("SELECT CONCAT(reason, '|', device) FROM customer_login_log WHERE email_lc = ? AND customer_id IS NULL", String.class, nobody))
+          .containsExactly("NO_ACCOUNT|Chrome / Windows");
+    } finally {
+      jdbc.update("DELETE FROM customer_login_log WHERE email_lc = ? AND customer_id IS NULL", nobody);
+    }
+  }
+
+  /** #343 审查 crm-review#70 🟢1：锁住期间的登录（LOCKED）也记设备 */
+  void 锁住也记设备(long locked) throws Exception {
+    String iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+    assertThat(loginAs(emailOf(locked), PASSWORD, iphone).statusCode()).as("锁住了，密码对也 401").isEqualTo(401);
+    assertThat(jdbc.queryForObject("SELECT CONCAT(reason, '|', device) FROM customer_login_log WHERE customer_id = ? ORDER BY id DESC LIMIT 1", String.class, locked))
+        .isEqualTo("LOCKED|Safari / iPhone");
   }
 
   @Test
@@ -331,6 +349,7 @@ class PortalHttpTest {
     // crm-batch-b#1：没带浏览器的 UA（Java 客户端）记 "Other / Other"；带了的认出浏览器和系统
     assertThat(jdbc.queryForList("SELECT DISTINCT device FROM customer_login_log WHERE customer_id = ?", String.class, victim)).containsExactly("Other / Other");
     登录记设备(other);
+    锁住也记设备(victim);
   }
 
   @Test
