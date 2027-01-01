@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
@@ -680,4 +680,24 @@ test('员工列表后发先至：进页面那次后回来，不盖掉按数据�
   await settle();
   expect(screen.getByRole('link', { name: 'T1' })).toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'OLD9' })).toBeNull();
+});
+
+// crm-latest-request#3（审查 #45 🟡A）：员工详情页换员工时是同一个组件（/staff/:id 复用），id 变了重新拉。
+// 9 号的详情压住不回，跳到 21 号的先回来；等只在新回应里的 t1@example.test，再放行 9 号的——不盖掉
+test('员工详情后发先至：换了员工，上一位的详情后回来不盖掉这一位', async () => {
+  let go: (p: string) => void = () => {};
+  function Nav() { const n = useNavigate(); go = n; return null; }
+  const g = gateFirst(() => json(detail()));
+  loggedIn({
+    '/api/admin/staff/9': g.handler,
+    '/api/admin/staff/21': () => json(detail({ id: 21, name: 'T1', email: 't1@example.test' })),
+  }, SA);
+  render(<MemoryRouter initialEntries={['/staff/9']}><Providers><App /><Nav /></Providers></MemoryRouter>);
+  await waitFor(() => expect(g.calls()).toBe(1), LONG);
+  act(() => go('/staff/21'));
+  expect(await screen.findByText('t1@example.test', {}, LONG)).toBeInTheDocument();
+  g.release();
+  await settle();
+  expect(screen.getByText('t1@example.test')).toBeInTheDocument();
+  expect(screen.queryByText('f9@example.test')).toBeNull();
 });

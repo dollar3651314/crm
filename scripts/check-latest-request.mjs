@@ -2,7 +2,7 @@
 // 列表回应只认最后一次请求（crm-latest-request#1 起；问题索引《返佣与IB》"列表回应不分先后，旧的盖掉新的"——后台 #270、门户 #322 两次后 C165 ③ 升机器检查；
 // crm-latest-request#2 第 3 次（审查 #44 🟡1/🟡3：只扫 useCallback(async)，.then 写法漏网）扩成下面的规则）。CI basic 跑：
 //   node scripts/check-latest-request.mjs
-// 范围：web/admin/src、web/portal/src 下的 .tsx（跳过 *.test.*、testsupport/、node_modules）。用 TypeScript 编译器 API 读语法树，不用正则。
+// 范围：web/admin/src、web/portal/src 下的 .tsx 和 .ts（.ts 是 crm-latest-request#3 审查 #45 🟡B① 补的，以前漏了 kyc.ts、accounts.ts 这类放 hook 的文件；跳过 *.d.ts、 *.test.*、testsupport/、node_modules）。用 TypeScript 编译器 API 读语法树，不用正则。
 // 查哪些函数（"加载函数"）：
 //   ① useCallback 的函数（命名导入、改名导入、React.useCallback 都算；async 不 async 都算）；
 //   ② useEffect / useLayoutEffect 的函数（含里面的 async IIFE、.then 回调、里面定义的函数）；
@@ -17,6 +17,7 @@
 //   (b) 每一处回来后的写之前核 live()：同一个函数里、最后一次 await 之后有 if (!live()) return（|| 别的条件也行），或写在 if (live()) / live() && 里；
 //       setter 直接当 .then 参数的一律报（没法核）。
 //   useEffect 另认一种正确写法：let live = true; … return () => { live = false }（清理时作废），回来后按这个变量判断（同样核每一处写）。
+//   标志的方向按清理函数里赋的字面量判：赋 false 的，if (!live) return / if (live) 才算核过；赋 true 的（cancelled）反过来；赋别的不认（审查 #45 🟡B②）。
 //   否则报错，除非在 EXEMPT 里登记（键"文件#名字"：useCallback / 具名函数用变量名，useEffect 用 effect(里面第一个接口地址，${…} 写成 *)；值写理由）；
 //   EXEMPT 只许删不许加（check-shrink-only.mjs 登记成 jsKeys），过期的也报。
 // **这个检查自己能被怎么骗**：
@@ -29,7 +30,14 @@
 //     - 依赖数组里只有 t 等稳定值的 useEffect（见上"不查"）：重跑只在语言切换时，取的是同一份数据；
 //     - setter 经 props / context 传进来、又不叫 setXxx 的；写状态经别的自定义函数（.then(apply)，apply 里再 set）——只看得到一层；
 //     - live 变量被重新赋值、if (!live()) return 之后又 await 再写（会报，但 guard 只认"最后一次 await 之后"，不认分支间的等价）；
-//     - useEffect 的"清理时作废"只核变量在返回的清理函数里被赋值，不核赋的是 false；
+//     - 清理标志只认"在返回的清理函数里赋了字面量 true / false"，不核这个赋值一定执行到（比如写在 if 里）；
+//     以下是审查 #45 🟡B③～⑦，拦不了（靠用例和审查）：
+//     - ③ useCallback 里调一个普通 helper，由 helper 去 .then(setRows)：只看本函数体，helper 里的写看不到（同"只看得到一层"）；
+//     - ④ useEffect(load, [q]) 直接传函数引用、load 又不是 useCallback：只认 useEffect 里"按名字调用"，不认传引用；
+//     - ⑤ 经对象调用 useEffect(() => { h.load() }, [q])：只认裸名字调用，h.load 里是什么看不到；
+//     - ⑥ 依赖数组里只有 setter、筛选值从闭包里读（还得配 eslint-disable 关掉 exhaustive-deps 才写得出来）：按"只有 setter"当稳定依赖不查；
+//       兜底是 eslint 的 react-hooks/exhaustive-deps，关掉它的 disable 注释审查看；
+//     - ⑦ 在内层块里重新声明一个 live 遮住外面的（{ const live = () => true; if (!live()) return; … }）：按名字认，不做作用域分析。
 //     - 不用 await / .then 的回应（回调、订阅、setTimeout 里的写）。
 // 用法：node scripts/check-latest-request.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
@@ -99,7 +107,7 @@ const unwrapCond = (e) => {
 };
 
 function analyze(src, file) {
-  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, file.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.TSX);
   const isHook = hookNames(sf);
   const setters = new Set();
   const latest = new Set();
@@ -224,16 +232,25 @@ function analyze(src, file) {
         if (ts.isIdentifier(d.name) && d.initializer && isLatestCall(d.initializer)) { liveNames.add(d.name.text); if (beginAt < 0) beginAt = st.getStart(); }
     }
     // useEffect 的另一种正确写法：let live = true; … return () => { live = false }（清理时作废），回来后按这个变量判断
-    const flags = new Set();
+    // flags：名字 → true（清理时赋 false，变量为真 = 还是当前这次）/ false（清理时赋 true，变量为真 = 已作废，如 cancelled）
+    const flagMap = new Map();
     if (c.kind === 'useEffect' && body && ts.isBlock(body)) {
       const lets = new Set();
       for (const st of body.statements) if (ts.isVariableStatement(st) && (st.declarationList.flags & ts.NodeFlags.Let))
         for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) lets.add(d.name.text);
       for (const st of body.statements) if (ts.isReturnStatement(st) && st.expression && isFn(st.expression)) {
-        const va = (m) => { if (ts.isBinaryExpression(m) && m.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(m.left) && lets.has(m.left.text)) flags.add(m.left.text); ts.forEachChild(m, va); };
+        const va = (m) => {
+          if (ts.isBinaryExpression(m) && m.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(m.left) && lets.has(m.left.text)) {
+            // 只认赋字面量 false / true（crm-latest-request#3 审查 #45 🟡B②：方向要对）
+            if (m.right.kind === ts.SyntaxKind.FalseKeyword) flagMap.set(m.left.text, true);
+            else if (m.right.kind === ts.SyntaxKind.TrueKeyword) flagMap.set(m.left.text, false);
+          }
+          ts.forEachChild(m, va);
+        };
         va(st.expression);
       }
     }
+    const flags = new Set(flagMap.keys());
     // 函数体任何位置出现的 begin/join（含走不到的分支）
     let anyBegin = false;
     const vb = (n) => { if (ts.isCallExpression(n) && isLatestCall(n)) anyBegin = true; ts.forEachChild(n, vb); };
@@ -244,13 +261,21 @@ function analyze(src, file) {
       : '回应回来写状态，没用 useLatestRequest（先发的后回来会盖掉新的）');
     else if (beginAt > firstAsync) problems.push('begin()/join() 写在请求之后，要放在发请求之前');
     // 2) 每处回来后的写都要先核 live()
-    const isFlag = (e) => { e = unwrapCond(e); return e && ts.isIdentifier(e) && flags.has(e.text); };
-    const isLiveCall = (e) => { e = unwrapCond(e); return (e && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && liveNames.has(e.expression.text)) || isFlag(e); };
+    // 方向（审查 #45 🟡B②）：live 型标志（清理赋 false）"是当前"= live、"不是当前"= !live；cancelled 型（清理赋 true）反过来。
+    // 以前两个方向都放行，if (live) return; setRows(x) 也能过
+    const flagIs = (e, alive) => { e = unwrapCond(e); return !!e && ts.isIdentifier(e) && flagMap.has(e.text) && flagMap.get(e.text) === alive; };
+    const isLiveCall = (e) => {
+      e = unwrapCond(e);
+      if (!e) return false;
+      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && liveNames.has(e.expression.text)) return true;
+      if (flagIs(e, true)) return true;
+      return ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken && flagIs(e.operand, false);
+    };
     const isNotLive = (e) => {
       e = unwrapCond(e);
       if (!e) return false;
       if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken && isLiveCall(e.operand)) return true;
-      if (isFlag(e)) return true;
+      if (flagIs(e, false)) return true;
       // if (!live() || 别的条件) return：只要有一边是"不是最新"就会 return
       return ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken && (isNotLive(e.left) || isNotLive(e.right));
     };
@@ -293,7 +318,7 @@ function walk(dir, out) {
     if (n === 'node_modules' || n === 'testsupport') continue;
     const p = join(dir, n);
     if (statSync(p).isDirectory()) walk(p, out);
-    else if (p.endsWith('.tsx') && !n.includes('.test.')) out.push(p);
+    else if ((p.endsWith('.tsx') || (p.endsWith('.ts') && !p.endsWith('.d.ts'))) && !n.includes('.test.')) out.push(p);
   }
   return out;
 }
@@ -324,7 +349,7 @@ export function staleExempt(files, exempt = EXEMPT) {
 export function checkRepo(root = ROOT) {
   const files = {};
   for (const d of SRC_DIRS) for (const p of walk(join(root, d), [])) files[relative(root, p).split('\\').join('/')] = readFileSync(p, 'utf8');
-  if (Object.keys(files).length === 0) return ['一个 .tsx 都没读到（目录不对？）'];
+  if (Object.keys(files).length === 0) return ['一个 .tsx / .ts 都没读到（目录不对？）'];
   return [...problems(files), ...staleExempt(files)];
 }
 

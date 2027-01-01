@@ -1,6 +1,9 @@
 // scripts/check-latest-request.mjs 的测试（node --test scripts/）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileProblems, checkRepo, staleExempt, EXEMPT } from './check-latest-request.mjs';
 
 const IMP = "import { useCallback } from 'react';\nimport { useLatestRequest } from '../useLatestRequest';\n";
@@ -109,4 +112,38 @@ test('useEffect 的豁免键用里面第一个接口地址（${…} 写成 *）'
   const src = 'function P() { useEffect(() => { api(`/api/admin/x/${id}/y`).then(setD); }, [id]); }';
   assert.equal(m(src)[0].key, 'web/admin/src/pages/X.tsx#effect(/api/admin/x/*/y)');
   assert.equal(fileProblems(EFF + src, 'web/admin/src/pages/X.tsx', { 'web/admin/src/pages/X.tsx#effect(/api/admin/x/*/y)': '理由写在这里' }).length, 0);
+});
+
+// ---- crm-latest-request#3（审查 #45 🟡B①②） ----
+test('必拦 🟡B①：.ts 文件也扫（kyc.ts 那种 useCallback(() => api().then(setView, setError))、accounts.ts 那种只有卸载标志的 async useCallback）', () => {
+  const kyc = "import { useCallback, useEffect, useState } from 'react';\nexport function useK() { const [view, setView] = useState(null); const [error, setError] = useState(null);"
+    + ' const load = useCallback(() => { setError(null); api("/api/portal/kyc").then(setView, setError); }, []); useEffect(load, [load]); return { view, error }; }';
+  assert.equal(fileProblems(kyc, 'web/portal/src/kyc.ts').length, 1);
+  const acc = "import { useCallback, useEffect, useRef, useState } from 'react';\nexport function useA() { const [v, setV] = useState(null); const alive = useRef(true);"
+    + ' const load = useCallback(async () => { const x = await api("/a"); if (!alive.current) return; setV(x); }, []); useEffect(() => { void load(); return () => { alive.current = false; }; }, [load]); return v; }';
+  assert.equal(fileProblems(acc, 'web/portal/src/accounts.ts').length, 1);
+  // 仓库扫描会收 .ts：把同样的内容写成仓库里的 .ts，checkRepo 要报出来
+  const dir = mkdtempSync(join(tmpdir(), 'clr-'));
+  mkdirSync(join(dir, 'web/portal/src'), { recursive: true });
+  writeFileSync(join(dir, 'web/portal/src/kyc.ts'), kyc);
+  writeFileSync(join(dir, 'web/portal/src/types.d.ts'), kyc); // .d.ts 不扫
+  try {
+    const r = checkRepo(dir).filter((p) => p.startsWith('web/portal/src/'));
+    assert.deepEqual(r.map((p) => p.split('：')[0]), ['web/portal/src/kyc.ts:2']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('必拦 🟡B②：清理标志方向反了也报（if (live) return 再写；cancelled 型写成 if (!cancelled) return）', () => {
+  // live 型（清理时赋 false）：if (live) return 是反的
+  assert.equal(m('function P() { useEffect(() => { let live = true; api("/x/" + id).then((v) => { if (live) return; setD(v); }); return () => { live = false; }; }, [id]); }').length, 1);
+  // live 型：写在 if (!live) 里也是反的
+  assert.equal(m('function P() { useEffect(() => { let live = true; api("/x/" + id).then((v) => { if (!live) setD(v); }); return () => { live = false; }; }, [id]); }').length, 1);
+  // cancelled 型（清理时赋 true）：if (!cancelled) return 是反的，if (cancelled) setD 也是反的
+  assert.equal(m('function P() { useEffect(() => { let cancelled = false; api("/x/" + id).then((v) => { if (!cancelled) return; setD(v); }); return () => { cancelled = true; }; }, [id]); }').length, 1);
+  assert.equal(m('function P() { useEffect(() => { let cancelled = false; api("/x/" + id).then((v) => { if (cancelled) setD(v); }); return () => { cancelled = true; }; }, [id]); }').length, 1);
+  // 清理里赋的不是字面量 true / false：不认
+  assert.equal(m('function P() { useEffect(() => { let live = true; api("/x/" + id).then((v) => { if (live) setD(v); }); return () => { live = 0; }; }, [id]); }').length, 1);
+  // 正例：两种方向写对了都不报
+  assert.equal(m('function P() { useEffect(() => { let live = true; api("/x/" + id).then((v) => { if (!live) return; setD(v); }); return () => { live = false; }; }, [id]); }').length, 0);
+  assert.equal(m('function P() { useEffect(() => { let cancelled = false; api("/x/" + id).then((v) => { if (cancelled) return; setD(v); }).catch((e) => { if (!cancelled) setError(e); }); return () => { cancelled = true; }; }, [id]); }').length, 0);
 });
