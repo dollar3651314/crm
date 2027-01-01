@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
-import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
+import { apiError, bodyOf, json, loggedIn, gateFirst, settle } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { MeContext } from '../auth/me';
 import { IbApplyButton, IbApplyReviewBlock, rowCheck } from './IbApplyPage';
@@ -124,6 +124,31 @@ describe('B5-6 IB 申请', () => {
     await user.click(screen.getByTestId('parent-check'));
     expect(await screen.findByTestId('too-deep', {}, LONG)).toHaveTextContent('超过 5 级');
     expect(screen.getByTestId('next')).toBeDisabled();
+  });
+
+  // crm-latest-request#2（审查 #44 🟡2：向导的 load 没测）：先查 C-55（慢，回来是"超过 5 级"），再查 C-66（先回来，第 3 级）；C-55 的后回来不盖掉
+  it('向导查上级后发先至：先查的上级后回来，不盖掉后查的', async () => {
+    const user = setupUser();
+    const g = gateFirst(() => json({ ...PREVIEW, parent: { ibNo: 'C-55', name: 'Eko', level: 5 }, tooDeep: true, level: 6 }));
+    loggedIn({
+      '/api/admin/ib/apply/preview?customerId=3': () => json(PREVIEW),
+      '/api/admin/ib/apply/preview?customerId=3&parent=C-55': g.handler,
+      '/api/admin/ib/apply/preview?customerId=3&parent=C-66': () => json({ ...PREVIEW, parent: { ibNo: 'C-66', name: 'Sari', level: 2 }, level: 3 }),
+    }, SALES);
+    renderAt('/customers/3/ib-apply');
+    const input = await screen.findByTestId('parent-input', {}, LONG);
+    await user.clear(input);
+    await user.type(input, 'C-55');
+    await user.click(screen.getByTestId('parent-check'));
+    await waitFor(() => expect(g.calls()).toBe(1), LONG);
+    await user.clear(input);
+    await user.type(input, 'C-66');
+    await user.click(screen.getByTestId('parent-check'));
+    expect(await screen.findByText('成为 IB 后在第 3 级', {}, LONG)).toBeInTheDocument();
+    g.release();
+    await settle();
+    expect(screen.getByText('成为 IB 后在第 3 级')).toBeInTheDocument();
+    expect(screen.queryByTestId('too-deep')).toBeNull();
   });
 
   it('审核页：有拦着的（客户没认证、有在审的单）→ 列出原因、告诉审批页"通过"要灰；以前被驳回的显示原因（AC-07-12、AC-07-56、AC-07-60）', async () => {

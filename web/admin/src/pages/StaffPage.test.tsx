@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
-import { ME, SA, apiError, bodyOf, json, loggedIn, stubApi, type Handler } from '../testsupport/api';
+import { ME, SA, apiError, bodyOf, json, loggedIn, stubApi, type Handler, gateFirst, settle } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { passwordOk } from './InvitePage';
 import shellCss from '../styles/shell.css?raw';
@@ -659,4 +659,25 @@ test('crm-regression-fix-b#1 第 17 项：英文界面员工列表、详情的�
   expect(row).toHaveTextContent('Finance');
   expect(row).not.toHaveTextContent('财务');
   expect((screen.getByRole('link', { name: 'F12' }).closest('tr') as HTMLElement)).toHaveTextContent('财务二组');
+});
+
+// crm-latest-request#2（审查 #44 🟡1）：进页面那次（不筛）压住不回，选"本团队"后的先回来；等只在新回应里的 T1，再放行旧的——OLD9 不被盖回来
+test('员工列表后发先至：进页面那次后回来，不盖掉按数据范围筛的结果', async () => {
+  sessionStorage.clear();
+  const g = gateFirst(() => json([{ ...F9, name: 'OLD9' }]));
+  loggedIn({
+    '/api/admin/staff': g.handler,
+    '/api/admin/staff?dataScope=TEAM': () => json([{ ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' }]),
+    '/api/admin/roles': () => json([]),
+  }, SA);
+  renderAt('/staff');
+  await waitFor(() => expect(g.calls()).toBe(1), LONG);
+  const user = setupUser();
+  await user.click(await screen.findByRole('combobox', { name: '数据范围' }, LONG));
+  await user.click(await screen.findByTitle('本团队', {}, LONG));
+  expect(await screen.findByRole('link', { name: 'T1' }, LONG)).toBeInTheDocument();
+  g.release();
+  await settle();
+  expect(screen.getByRole('link', { name: 'T1' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'OLD9' })).toBeNull();
 });

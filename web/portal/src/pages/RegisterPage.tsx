@@ -49,15 +49,19 @@ export function RegisterPage() {
   const [pausedNow, setPausedNow] = useState<string | null>(null);
 
   useEffect(() => {
-    api<Config>('/api/portal/auth/config').then(setConfig, () => setConfig(null));
+    // crm-latest-request#2：重跑时上一次的回应后回来不写
+    let live = true;
+    api<Config>('/api/portal/auth/config').then((v) => { if (live) setConfig(v); }, () => { if (live) setConfig(null); });
     // 推荐人条（G1）：按 Cookie 回打码名和推广码；失败、没有都不提示
     api<Referrer>('/api/portal/auth/referrer').then(
       (r) => {
+        if (!live) return;
         setRef(r);
         if (r.promoCode && !linkCode) setPromo(r.promoCode);
       },
       () => {},
     );
+    return () => { live = false; };
   }, [linkCode]);
   useEffect(() => {
     if (left <= 0) return;

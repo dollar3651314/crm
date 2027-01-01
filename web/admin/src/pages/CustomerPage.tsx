@@ -14,6 +14,7 @@ import { ActivityCard, LoginLogCard } from './CustomerBlocks';
 import { TransferCard } from './CustomerTransfers';
 import { PageHead } from '../components/PageHead';
 import { money } from './CommissionPage';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 后台第 2 批：客户列表（L1）+ 客户档案（原型 v6 的 customers / customer 页；说明书 12、30、35）。
@@ -757,12 +758,15 @@ function CustomerDetailView({ me }: { me: Me | null }) {
   const salesInfo = useSalesInfo(can(me, 'XS-04'));
   const sales = salesInfo.items;
   const ibView = can(me, 'IB-01');
+  // crm-latest-request#2：换了客户（id 变了）时，上一次的回应后回来不盖掉这一次的
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     setError(null);
     api<CustomerDetail>(`/api/admin/customers/${id}`)
-      .then(setD)
-      .catch((e: unknown) => setError({ code: e instanceof ApiError ? e.code : '', text: errorText(t, e) }));
-  }, [id, t]);
+      .then((v) => { if (live()) setD(v); })
+      .catch((e: unknown) => { if (live()) setError({ code: e instanceof ApiError ? e.code : '', text: errorText(t, e) }); });
+  }, [id, t, latest]);
   useEffect(load, [load]);
   const logins = (d?.accounts ?? []).map((a) => a.login);
   const { owners, reload: reloadOwners } = useOwners(logins, ibView);

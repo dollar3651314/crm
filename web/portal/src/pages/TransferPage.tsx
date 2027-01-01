@@ -7,6 +7,7 @@ import { kycState, useKyc } from '../kyc';
 import { useSession } from '../session';
 import { LoadError } from './common';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 门户 › 资金 · 划转（B3-5 钱包↔MT5；B3-6 账号互转）。
@@ -79,11 +80,14 @@ export function TransferPage() {
     if (login == null && active.length > 0) setLogin(active[0].login);
   }, [active, login]);
 
+  // crm-latest-request#2：刷新连着发时（操作后刷新、轮询）只认最后一次
+  const latest = useLatestRequest();
   const loadHistory = useCallback(() => {
+    const live = latest.begin();
     api<{ items: TransferRow[] }>('/api/portal/transfers')
-      .then((r) => { setRows(r.items ?? []); setHistoryError(''); })
-      .catch((e: unknown) => setHistoryError(errorText(t, e)));
-  }, [t]);
+      .then((r) => { if (!live()) return; setRows(r.items ?? []); setHistoryError(''); })
+      .catch((e: unknown) => { if (live()) setHistoryError(errorText(t, e)); });
+  }, [t, latest]);
 
   useEffect(() => { if (approved) loadHistory(); }, [approved, loadHistory]);
 
@@ -91,9 +95,12 @@ export function TransferPage() {
     if (!approved || direction !== 'MT5_TO_WALLET' || login == null) { setMax(null); setMaxError(''); return; }
     setMax(null);
     setMaxError('');
+    // crm-latest-request#2：连着换账号时，上一个账号的"最多可转"后回来不显示在这个账号下
+    let live = true;
     api<MaxView>(`/api/portal/transfers/max?login=${login}`)
-      .then(setMax)
-      .catch((e: unknown) => setMaxError(errorText(t, e)));
+      .then((v) => { if (live) setMax(v); })
+      .catch((e: unknown) => { if (live) setMaxError(errorText(t, e)); });
+    return () => { live = false; };
   }, [approved, direction, login, t]);
 
   if (session.kind !== 'in') return null;

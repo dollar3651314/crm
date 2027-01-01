@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
 import i18n from '../i18n';
-import { ME, mockApi, type Call, type Reply } from '../test/mockApi';
+import { ME, mockApi, type Call, type Reply, gateFirstFetch } from '../test/mockApi';
 
 // B3-5 门户「资金 · 划转」页：最多可转、提交体、成功提示、最近记录；钱和状态机由 crm-app 的 TransferDbTest 管。
 vi.setConfig({ testTimeout: 30_000 });
@@ -148,4 +148,24 @@ test('crm-regression-fix-b#1 第 17 项：英文界面账号下拉写英文账�
   await waitFor(() => expect(screen.getByTestId('tr-account')).toBeInTheDocument());
   expect(screen.getByTestId('tr-account')).toHaveTextContent('5100231 · Standard');
   expect(screen.getByTestId('tr-account').textContent).not.toMatch(/[\u4e00-\u9fff]/);
+});
+
+// crm-latest-request#2：账号 5100231 的"最多可转"压住不回，换成 5100232 的先回来（77.00）；5100231 的（150.00）后回来不显示在 5100232 下
+test('后发先至：换账号后，上一个账号的最多可转后回来不显示', async () => {
+  backend({
+    'GET /api/portal/accounts': { body: { accounts: [ACCOUNT, ACCOUNT_B], orders: [], paused: false, serverName: 'mt5-test' } },
+    'GET /api/portal/transfers/max?login=5100232': { body: { balance: '90.00', marginFree: '80.00', inFlight: '0.00', max: '77.00' } },
+  });
+  const g = gateFirstFetch((u) => u.endsWith('/api/portal/transfers/max?login=5100231'));
+  renderAt();
+  await screen.findByRole('heading', { level: 1, name: '划转' });
+  await waitFor(() => expect(screen.getByTestId('tr-account')).toBeInTheDocument());
+  await userEvent.click(screen.getByText('MT5 → 钱包'));
+  await waitFor(() => expect(g.sent()).toBe(1));
+  await userEvent.click(within(screen.getByTestId('tr-account')).getByRole('combobox'));
+  await userEvent.click(await screen.findByTitle(/5100232/));
+  expect(await screen.findByTestId('tr-max')).toHaveTextContent('最多可转 77.00');
+  g.release();
+  await new Promise((r) => setTimeout(r, 100));
+  expect(screen.getByTestId('tr-max')).toHaveTextContent('最多可转 77.00');
 });

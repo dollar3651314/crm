@@ -10,6 +10,7 @@ import { Bidi } from '../safeText';
 import { NoPermission } from './StaffPage';
 import { PlaceholderPage } from './PlaceholderPage';
 import { PageHead, SubNav } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 设置 › 通知模板（原型 v6 settings 页的 tpl 标签；说明书 32 的 TZ-3、TZ-4，技术方案 9.2；第 1 批 D3b）。要 XT-06。
@@ -352,9 +353,11 @@ function TemplateEdit() {
   const letGo = useRef(false);
   /** 最后一次光标在哪个字段、哪个位置（点变量块时插到这里） */
   const caret = useRef<{ part: Part; pos: number }>({ part: 'body', pos: -1 });
-  const seq = useRef(0);
 
+  // crm-latest-request#2：换了模板（key 变了）时，上一次的回应后回来不盖掉这一次的
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     setLoadError('');
     setError('');
     setStale(null);
@@ -362,34 +365,39 @@ function TemplateEdit() {
     setProblems({});
     api<TemplateDetail>(`/api/admin/mail-templates/${encodeURIComponent(key)}`)
       .then((d) => {
+        if (!live()) return;
         setSrc(d);
         setDraft({ zh: { ...d.zh }, en: { ...d.en } });
       })
-      .catch((e: unknown) => setLoadError(errorText(t, e)));
-  }, [key, t]);
+      .catch((e: unknown) => { if (live()) setLoadError(errorText(t, e)); });
+  }, [key, t, latest]);
   useEffect(load, [load]);
 
   // 实时预览：停手 400 毫秒后调预览接口；只认最后一次的结果
   useEffect(() => {
     if (!draft) return;
-    const my = ++seq.current;
+    // crm-latest-request#2：原来自己的序号换成"清理时作废"（改了草稿重跑这里，上一次的预览后回来不写）
+    let live = true;
     setPreviewing(true);
     const timer = setTimeout(() => {
       api<Preview>(`/api/admin/mail-templates/${encodeURIComponent(key)}/preview`, { zh: draft.zh, en: draft.en })
         .then((p) => {
-          if (my !== seq.current) return;
+          if (!live) return;
           setPreview(p);
           setProblems({});
         })
         .catch((e: unknown) => {
-          if (my !== seq.current) return;
+          if (!live) return;
           setPreview(null);
           if (e instanceof ApiError && e.code === 'TEMPLATE_INVALID' && e.extra.fields) setProblems(e.extra.fields as Problems);
           else setProblems({ _: { code: 'PREVIEW_FAILED', detail: tooLargeText(t, e, bodyMax) ?? errorText(t, e) } });
         })
-        .finally(() => my === seq.current && setPreviewing(false));
+        .finally(() => live && setPreviewing(false));
     }, 400);
-    return () => clearTimeout(timer);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [draft, key, t, bodyMax]);
 
   const dirty = !!src && !!draft && (['zh', 'en'] as Lang[]).some((l) => draft[l].subject !== src[l].subject || draft[l].body !== src[l].body);

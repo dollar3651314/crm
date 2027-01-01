@@ -10,6 +10,7 @@ import { Kpis, StaffTabs } from '../components/ListBits';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { PageHead } from '../components/PageHead';
 import { roleLabel } from '../config/roleName';
+import { useLatestRequest } from '../useLatestRequest';
 
 /** 角色列表的一行（GET /api/admin/roles） */
 export interface RoleRow {
@@ -52,20 +53,26 @@ export function RoleListPage() {
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
   const [toggling, setToggling] = useState<RoleRow | null>(null);
+  // crm-latest-request#2：刷新连着发时（操作后刷新、轮询）只认最后一次
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     api<RoleRow[]>('/api/admin/roles')
-      .then(setRows)
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [t]);
+      .then((x) => { if (live()) setRows(x); })
+      .catch((e: unknown) => { if (live()) setError(errorText(t, e)); });
+  }, [t, latest]);
   useEffect(() => {
     if (!can(me, 'XT-01')) return;
     load();
+    // crm-latest-request#2：重跑时上一次的数后回来不写
+    let live = true;
     api<PermGroup[]>('/api/admin/roles/permissions')
-      .then((gs) => setTotal(gs.reduce((a, g) => a + g.perms.length, 0)))
-      .catch(() => setTotal(0));
+      .then((gs) => { if (live) setTotal(gs.reduce((a, g) => a + g.perms.length, 0)); })
+      .catch(() => { if (live) setTotal(0); });
     api<unknown[]>('/api/admin/staff')
-      .then((s) => setStaffN(s.length))
-      .catch(() => setStaffN(undefined));
+      .then((s) => { if (live) setStaffN(s.length); })
+      .catch(() => { if (live) setStaffN(undefined); });
+    return () => { live = false; };
   }, [me, load]);
   if (!can(me, 'XT-01')) return <NoPermission />;
   const list = rows ?? [];
@@ -191,22 +198,26 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [done, setDone] = useState('');
+  // crm-latest-request#2：换了角色（id 变了）时，上一次的回应后回来不盖掉这一次的
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     setError('');
     setStale(false);
     api<PermGroup[]>('/api/admin/roles/permissions')
-      .then(setGroups)
-      .catch((e: unknown) => setError(errorText(t, e)));
+      .then((v) => { if (live()) setGroups(v); })
+      .catch((e: unknown) => { if (live()) setError(errorText(t, e)); });
     if (isNew) return;
     api<RoleDetail>(`/api/admin/roles/${id}`)
       .then((r) => {
+        if (!live()) return;
         setSrc(r);
         setName(copy ? t('role.copyName', { name: r.name }) : r.name);
         setScope(r.dataScope);
         setPerms(new Set(r.perms));
       })
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [id, isNew, copy, t]);
+      .catch((e: unknown) => { if (live()) setError(errorText(t, e)); });
+  }, [id, isNew, copy, t, latest]);
   useEffect(() => {
     if (can(me, 'XT-01')) load();
   }, [me, load]);

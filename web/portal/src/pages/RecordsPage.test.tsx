@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
 import i18n from '../i18n';
-import { ME, mockApi, type Call, type Reply } from '../test/mockApi';
+import { ME, mockApi, type Call, type Reply, gateFirstFetch } from '../test/mockApi';
 
 // 门户 › 资金记录（L16，crm-funds-list#1 A，AC-35-09 前端半）和手机"资金"入口（F）。接口口径（只看自己的、各类单怎么显示、统计卡）由 crm-app 的 PortalFundRecordsTest 管；
 // 这里验页面：默认显式发 span=30d、统计卡、表格 / 卡片、类型和状态筛选发参数、不显示单号；"资金"页四个入口；首页钱包卡的入金 / 出金按钮。
@@ -183,3 +183,20 @@ describe('crm-proto-gap-2 H1 资金记录搜索', () => {
     expect(screen.getByTestId('rec-q')).toHaveValue('');
   });
 });
+
+// crm-latest-request#2（审查 #44 🟡1）：进页面那次（不筛）压住不回，选"出金"后的先回来；等只在新回应里的笔数 7，再放行旧的——统计、行都不被盖回 4
+test('后发先至：进页面那次后回来，不盖掉按类型筛的结果', async () => {
+  backend({
+    'GET /api/portal/fund-records?span=30d&kind=WITHDRAW': { body: { ...PAGE, items: [PAGE.items[1]], total: 1, stats: { ...PAGE.stats, count: 7 } } },
+  });
+  const g = gateFirstFetch((u) => u.endsWith('/api/portal/fund-records?span=30d'));
+  renderAt('/records');
+  await waitFor(() => expect(g.sent()).toBe(1));
+  await userEvent.click(within(await screen.findByTestId('rec-kind')).getByRole('combobox'));
+  await userEvent.click(await screen.findByTitle('出金'));
+  await waitFor(() => expect(screen.getByTestId('rec-count')).toHaveTextContent('7'));
+  g.release();
+  await new Promise((r) => setTimeout(r, 100));
+  expect(screen.getByTestId('rec-count')).toHaveTextContent('7');
+  expect(within(screen.getByTestId('rec-table')).getAllByRole('row').slice(1)).toHaveLength(1);
+}, 90_000);

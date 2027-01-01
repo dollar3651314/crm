@@ -7,6 +7,7 @@ import { LoadError } from './common';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, type SpanValue } from './listSpan';
 import { PageHead } from '../components/PageHead';
 import { sysText } from '../lib/sysText';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 门户 › 资金记录（L16，原型"资金记录"页；crm-funds-list#1，AC-35-09）：本人的入金、出金、划转、人工调整，按时间新 → 旧。
@@ -48,21 +49,26 @@ export function RecordsPage() {
   const [page, setPage] = useState(1);
   const tooLong = rangeTooLong(span);
 
+  // crm-latest-request#2（审查 #44 🟡1）：连着改类型 / 状态 / 搜索 / 时间段时只认最后一次请求（超 12 个月不发请求，也先作废在途的）
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     if (tooLong) return;
     setError(null);
     setBadFilter(null);
     setData(null);
     loadFundRecords({ ...explicitSpanParams(span, FALLBACK), kind, state, q: q.trim() || undefined })
       .then((v) => {
+        if (!live()) return;
         setData(v);
         setPage(1);
       })
       .catch((e: unknown) => {
+        if (!live()) return;
         if (e instanceof ApiError && e.status === 400) setBadFilter(errorText(t, e));
         else setError(e);
       });
-  }, [span, kind, state, q, tooLong, t]);
+  }, [span, kind, state, q, tooLong, t, latest]);
 
   useEffect(() => {
     load();

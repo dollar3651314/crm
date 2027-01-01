@@ -9,6 +9,7 @@ import { NoPermission } from './StaffPage';
 import { SettingsTabs } from './TemplatePage';
 import { ALERTS_CHANGED_EVENT } from './homeTodos';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 设置 › 提醒邮箱（原型 v6 settings 页的 mail 标签 recipEditor；需求 08 的 R-08-12、AC-08-56，32 的 E-32；第 1 批 D4-c）。要 XT-04（★）。
@@ -97,18 +98,23 @@ function AlertRecipients() {
   const [busy, setBusy] = useState('');
   const polls = useRef(0);
 
+  // crm-latest-request#2：刷新连着发时（操作后刷新、轮询）只认最后一次
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     return api<AlertView>(URL)
       .then((x) => {
+        if (!live()) return x;
         setV(x);
         setError('');
         return x;
       })
       .catch((e: unknown) => {
+        if (!live()) return null;
         setError(errorText(t, e));
         return null;
       });
-  }, [t]);
+  }, [t, latest]);
 
   useEffect(() => {
     void load();

@@ -211,11 +211,14 @@ export function IbApplyButton({ customerId, me, onChanged }: { customerId: numbe
   const { t } = useTranslation();
   const [p, setP] = useState<Preview | null>(null);
   const [error, setError] = useState('');
+  // crm-latest-request#2：换了客户时，上一次的回应后回来不盖掉这一次的
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     api<Preview>(`/api/admin/ib/apply/preview?customerId=${customerId}`)
-      .then(setP)
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [customerId, t]);
+      .then((v) => { if (live()) setP(v); })
+      .catch((e: unknown) => { if (live()) setError(errorText(t, e)); });
+  }, [customerId, t, latest]);
   useEffect(() => {
     if (can(me, 'KH-14')) load();
   }, [me, load]);
@@ -414,12 +417,15 @@ export function IbApplyReviewBlock({ no, reload, onBlocked }: { no: string; relo
     setPlanId(x.plan?.id);
     setValues(toValues(x.rows));
   }, []);
+  // crm-latest-request#2：换了申请单（no 变了）或重新加载时，上一次的回应后回来不盖掉这一次的
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     setError('');
     api<Detail>(`/api/admin/ib/applications/${encodeURIComponent(no)}`)
-      .then(apply)
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [no, t, apply]);
+      .then((x) => { if (live()) apply(x); })
+      .catch((e: unknown) => { if (live()) setError(errorText(t, e)); });
+  }, [no, t, apply, latest]);
   useEffect(load, [load, reload]);
   const dirty = editing;
   const blocked = !d || d.blockers.length > 0 || dirty || blockedByRows(d.rows, values);

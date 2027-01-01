@@ -14,6 +14,7 @@ import { at } from './CustomerPage';
 import { refreshHome } from './homeTodos';
 import { notifyMtSyncChanged } from '../components/MtSyncBanner';
 import { PageHead, SubNav } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 后台 MT5 页面（第 2 批 B2-7；原型 v6 的 mt5 页"MT5 基础信息"，说明书 03、08、15、31）。一页多个标签，标签就是路由 /mt5/<标签>：
@@ -523,9 +524,12 @@ function BaselineCard({ version, superAdmin, sync }: { version: number; superAdm
   const [open, setOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [done, setDone] = useState('');
+  // crm-latest-request#2：刷新连着发时（操作后刷新、轮询）只认最后一次
+  const latest = useLatestRequest();
   const load = useCallback(() => {
-    api<SyncBaselineView>('/api/admin/mt/sync-baseline').then(setV, () => setV(null));
-  }, []);
+    const live = latest.begin();
+    api<SyncBaselineView>('/api/admin/mt/sync-baseline').then((x) => { if (live()) setV(x); }, () => { if (live()) setV(null); });
+  }, [latest]);
   useEffect(load, [load, version]);
   if (!v || (!v.canInitiate && !v.latest)) return null;
   const l = v.latest;

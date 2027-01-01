@@ -18,6 +18,7 @@ import { IbMoveReviewBlock } from './IbTreePage';
 import { CommissionReviewBlock, type CwdReview } from './CommissionReview';
 import { PageHead, SubNav } from '../components/PageHead';
 import { summaryText } from '../lib/sysText';
+import { useLatestRequest } from '../useLatestRequest';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
 export const APPROVAL_VIEW_PERM = 'SP-01';
@@ -234,7 +235,10 @@ export function ApprovalListPage() {
   const [span, setSpan] = useSpanState('approvals');
   const tooLong = rangeTooLong(span);
   const allowed = can(me, APPROVAL_VIEW_PERM);
+  // crm-latest-request#2（审查 #44 🟡1）：连着切标签页 / 时间段时只认最后一次请求
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     setError('');
     // 超 12 个月：不发请求，也不留上一次的行（不然看着像这个时间段的结果）
     if (tooLong) {
@@ -250,21 +254,27 @@ export function ApprovalListPage() {
     }
     api<ListResp>(`/api/admin/approvals?${qs.toString()}`)
       .then((d) => {
+        if (!live()) return;
         setData(d);
         setSelected([]);
       })
       .catch((e: unknown) => {
+        if (!live()) return;
         // 出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）
         setData(null);
         setError(aprError(t, e));
       });
     // 标签上的数 = 能领的 + 我领取着的（产品审查 PR #17 🟡6；菜单角标、首页待办仍是 n = 只数能领的）
     api<{ n: number; mine: number }>('/api/admin/approvals/badge')
-      .then((b) => setMineN(b.mine))
-      .catch(() => setMineN(undefined));
+      .then((b) => {
+        if (live()) setMineN(b.mine);
+      })
+      .catch(() => {
+        if (live()) setMineN(undefined);
+      });
     // span 是对象，按里面的值比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, t, span.span, span.from, span.to, tooLong]);
+  }, [tab, t, span.span, span.from, span.to, tooLong, latest]);
   useEffect(() => {
     if (allowed) load();
   }, [allowed, load]);
@@ -663,7 +673,10 @@ function WithdrawalReviewBlock({ refId }: { refId: string }) {
   const [d, setD] = useState<WdDetail | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    api<WdDetail>(`/api/admin/funds/withdrawals/${refId}`).then(setD).catch((e: unknown) => setError(errorText(t, e)));
+    // crm-latest-request#2：依赖变了（换了单 / 客户 / 参数）时，上一次的回应后回来不写（清理时作废）
+    let live = true;
+    api<WdDetail>(`/api/admin/funds/withdrawals/${refId}`).then((v) => { if (live) setD(v); }).catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [refId, t]);
   if (error) return <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />;
   if (!d) return <Skeleton active paragraph={{ rows: 2 }} style={{ marginTop: 12 }} />;
@@ -705,11 +718,20 @@ export function ApprovalDetailPage() {
   const [note, setNote] = useState('');
   const onCwd = useCallback((x: CwdReview) => setCwdRed(x.red), []);
   const allowed = can(me, APPROVAL_VIEW_PERM);
+  // crm-latest-request#2：换了审批单（id 变了）时，上一张的详情后回来不盖掉这一张的
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     api<Detail>(`/api/admin/approvals/${id}`)
-      .then(setD)
-      .catch((e: unknown) => setError(aprError(t, e)));
-  }, [id, t]);
+      .then((v) => {
+        if (!live()) return;
+        setD(v);
+      })
+      .catch((e: unknown) => {
+        if (!live()) return;
+        setError(aprError(t, e));
+      });
+  }, [id, t, latest]);
   useEffect(() => {
     if (allowed) load();
   }, [allowed, load]);
