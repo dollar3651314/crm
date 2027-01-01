@@ -220,7 +220,7 @@ class ReconDiffsDbTest {
       }
       // 下一轮（真代码里是下一次拉成交又见到这笔）补上
       for (String c : failed) assertThat(diffs.recordContentConflict(conflict(day, deal, c))).isNotNull();
-      List<String> all = jdbc.queryForList("SELECT ref_no FROM recon_diff WHERE ref_no = ? OR ref_no LIKE ? ORDER BY ref_no", String.class, deal, deal + "#%");
+      List<String> all = jdbc.queryForList("SELECT ref_no FROM recon_diff WHERE ref_no = ? OR ref_no LIKE ?", String.class, deal, deal + "#%");
       assertThat(all).containsExactlyInAnyOrder(deal, deal + "#2", deal + "#3", deal + "#4");
       assertThat(jdbc.queryForList("SELECT detail FROM recon_diff WHERE ref_no = ? OR ref_no LIKE ?", String.class, deal, deal + "#%"))
           .containsExactlyInAnyOrder("线程 0", "线程 1", "线程 2", "线程 3");
