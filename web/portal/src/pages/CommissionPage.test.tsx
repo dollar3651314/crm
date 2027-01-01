@@ -265,4 +265,66 @@ describe('crm-proto-gap-2 H3 佣金明细统计、筛选、按哪版规则', () 
     expect(screen.queryByTestId('c-stat-deals')).toBeNull();
     expect(within(table()).queryByText('7003')).toBeNull();
   }, 90_000);
+
+  // crm-flaky-e2e#1（e2e portal-ib-stats.spec.ts:161 时红时绿的根因）：连着改两次筛选，先发的请求后回来，不能盖掉后发的结果
+  test('后发先至：先选"待结算"（请求慢）再清掉，清掉后的全部明细先回来；慢的那个后回来也不盖掉——统计、行都停在全部', async () => {
+    backend({
+      [D30]: { body: { items: rows, total: 3, size: 20, next: null, stats: STATS } },
+      [`${D30}&status=PENDING`]: { body: { items: [rows[0], rows[1]], total: 2, size: 20, next: null, stats: { ...STATS, deals: 2, lots: '2.00', amount: '12.00' } } },
+    });
+    // 给"待结算"那次请求加一道闸：放行前不回
+    const inner = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let slowSent = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('&status=PENDING')) { slowSent = true; await gate; }
+      return inner(input, init);
+    });
+    const { container } = renderAt();
+    expect(await screen.findByTestId('c-stat-deals')).toHaveTextContent('3');
+    await userEvent.click(screen.getByRole('combobox', { name: '状态' }));
+    await userEvent.click(await screen.findByTitle('待结算'));
+    await waitFor(() => expect(slowSent).toBe(true));
+    // 清掉状态（Select 的清除图标按下即清）→ 发不带筛选的请求，马上回来
+    const clear = container.querySelector('[data-testid="c-status"] .ant-select-clear')!;
+    expect(clear).not.toBeNull();
+    fireEvent.mouseDown(clear);
+    await waitFor(() => expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('3'));
+    // 放行慢的那次，让它后回来
+    release();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('3');
+    expect(within(table()).getByText('7003')).toBeInTheDocument();
+    expect(container.querySelector('[data-testid="c-status"] .ant-select-selection-item')).toBeNull();
+  }, 90_000);
+
+  test('翻页期间换了筛选：旧筛选的下一页后回来，不接到新结果后面', async () => {
+    backend({
+      [D30]: { body: { items: rows, total: 25, size: 20, next: 'n1', stats: { ...STATS, deals: 25 } } },
+      [`${D30}&after=n1`]: { body: { items: [{ ...rows[0], deal: '7999' }], total: 25, size: 20, next: null, stats: { ...STATS, deals: 25 } } },
+      [`${D30}&status=PENDING`]: { body: { items: [rows[0]], total: 1, size: 20, next: null, stats: { ...STATS, deals: 1 } } },
+    });
+    const inner = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let pageSent = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('&after=n1')) { pageSent = true; await gate; }
+      return inner(input, init);
+    });
+    renderAt();
+    expect(await screen.findByTestId('c-stat-deals')).toHaveTextContent('25');
+    await userEvent.click(screen.getByRole('button', { name: /加载更多/ }));
+    await waitFor(() => expect(pageSent).toBe(true));
+    await userEvent.click(screen.getByRole('combobox', { name: '状态' }));
+    await userEvent.click(await screen.findByTitle('待结算'));
+    await waitFor(() => expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('1'));
+    release();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(within(table()).queryByText('7999')).toBeNull();
+    expect(within(table()).getAllByTestId('c-rule')).toHaveLength(1);
+  }, 90_000);
 });
