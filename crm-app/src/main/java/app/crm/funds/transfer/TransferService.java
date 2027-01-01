@@ -442,17 +442,19 @@ public class TransferService {
         Integer n = jdbc.queryForObject("SELECT restore_query_fails FROM fund_tx WHERE id=?", Integer.class, id);
         return n == null ? 0 : n;
       });
-      if (fails >= RESTORE_QUERY_TRIES && toRestoreManual(id, "恢复确认后按 CRM# 查 MT5 连续 " + fails + " 次失败，转人工")) return Resumed.MANUAL;
+      // #346 审查 crm-review#76 🟡2：连续查询失败转人工也发高级提醒，和转人工同一事务、只在转成功这一次发
+      if (fails >= RESTORE_QUERY_TRIES
+          && toRestoreManual(id, "恢复确认后按 CRM# 查 MT5 连续 " + fails + " 次失败，转人工", now -> alertQueryFailed(now, fails))) {
+        return Resumed.MANUAL;
+      }
       return Resumed.RETRY;
     }
     // crm-fund-dup-detect#1：MT5 已有同单号两笔及以上 → 不发、不记完成，转人工 + 高级提醒
     SameNoDeals scan = SameNoDeals.of(deals, d -> matches(f, d));
     if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
-      if (toRestoreManual(id, "恢复确认后在 MT5 找到" + scan.reason() + "，不发，转人工")) {
-        alertDuplicateAlone(f, scan);
-        return Resumed.MANUAL;
-      }
-      return Resumed.SKIPPED;
+      // #346 审查 crm-review#76 🟡2：提醒和转人工同一事务（以前在提交之后另开事务发，发件箱写失败时单子已转人工、提醒却没了）
+      return toRestoreManual(id, "恢复确认后在 MT5 找到" + scan.reason() + "，不发，转人工", now -> alertDuplicate(now, scan))
+          ? Resumed.MANUAL : Resumed.SKIPPED;
     }
     Map<String, Object> match = scan.match();
     boolean sameNoOtherAmount = scan.kind() == SameNoDeals.Kind.MISMATCH;
@@ -601,9 +603,23 @@ public class TransferService {
     return Boolean.TRUE.equals(changed);
   }
 
-  /** 事务外单独发（恢复后转人工已在自己的事务里提交） */
-  private void alertDuplicateAlone(FundTx f, SameNoDeals scan) {
-    tx.executeWithoutResult(s -> alertDuplicate(f, scan));
+  /**
+   * 恢复确认后按单号查 MT5 连续失败、转待人工（#346 审查 crm-review#76 🟡2）：E-43 同一类高级提醒（"资金单状态不明"类收件人），
+   * 和转人工同一事务、只在转成功这一次发。钱还冻着，MT5 上有没有执行过不知道，要人工核。
+   */
+  void alertQueryFailed(FundTx f, int fails) {
+    String crm = money(f.amount());
+    String kindZh = f.type() == FundTxType.WALLET_TO_MT5 ? "钱包 → MT5 划转" : "MT5 → 钱包划转";
+    String kindEn = f.type() == FundTxType.WALLET_TO_MT5 ? "wallet → MT5 transfer" : "MT5 → wallet transfer";
+    mailer.alertList(app.crm.notify.api.TemplateKey.FUND_ALERT, alertRecipients.emailsOf(app.crm.alert.api.AlertCategory.UNK), app.crm.notify.api.MailVars.of()
+        .put("level", "高级", "High")
+        .put("what", "恢复后查 MT5 连续 " + fails + " 次失败，转待人工（" + f.txNo() + "）",
+            "MT5 lookup failed " + fails + " times after restore; waiting for a manual check (" + f.txNo() + ")")
+        .put("detail", kindZh + " " + f.txNo() + "（账号 " + f.login() + "，" + crm + "）：恢复确认后按单号查 MT5 连续 " + fails
+                + " 次失败，不知道 MT5 上执行过没有；没有发、已转待人工，冻结不变。请到 MT5 按单号核对后在资金单上标完成或标失败。",
+            "The " + kindEn + " " + f.txNo() + " (account " + f.login() + ", " + crm + "): after the restore was confirmed, looking it up on MT5 failed "
+                + fails + " times in a row, so it is unknown whether MT5 executed it. It was not sent and is waiting for a manual check; the frozen amount stays."
+                + " Check MT5 by order number, then mark the order completed or failed."));
   }
 
   /**

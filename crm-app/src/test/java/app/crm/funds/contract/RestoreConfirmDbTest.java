@@ -419,11 +419,33 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
     // B7-4 ②（crm-batch-b#5）：回财务——首页待办（有 ZJ-07 才有，点进去按执行失败筛好）+ 高级提醒 1 封（提醒邮箱"资金单状态不明"那一类）
     String txNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, j);
     app.crm.home.api.TodoSource todo = todoSources.stream().filter(x -> "ADJUSTMENT_EXEC_FAILED".equals(x.source())).findFirst().orElseThrow();
-    long failed = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type = 'ADJUSTMENT' AND status = 'EXEC_FAILED'", Long.class);
+    long failed = todoCount(todo, fin);
+    assertThat(failed).as("至少有刚才这张").isPositive();
     assertThat(todo.items(fin)).singleElement().satisfies(i -> {
-      assertThat(i.titleZh()).isEqualTo(failed + " 张调账执行失败·可用不足");
+      assertThat(i.titleZh()).isEqualTo(failed + " 张调账执行失败·可用不足（补发同金额调账后自动消失；不补发的要人工核）");
       assertThat(i.link()).isEqualTo("/funds?tab=adjust&status=EXEC_FAILED");
     });
+    // #346 审查 crm-review#76 🟡1：补发了同客户、同钱包、同方向、同金额的调账（之后的、没驳回）→ 这张不再数；补发的那张被驳回 → 又数回来
+    String reNo = "ADJ-RE-" + System.nanoTime();
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, adj_direction, adj_source, server_day, created_at, updated_at)"
+        + " VALUES (?, 'ADJUSTMENT', 'PENDING', ?, 100.00, 'MAIN', ?, 'NORMAL', CURRENT_DATE, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", reNo, c, AdjustmentOps.SUBTRACT);
+    try {
+      assertThat(todoCount(todo, fin)).as("已补发，不再数").isEqualTo(failed - 1);
+      jdbc.update("UPDATE fund_tx SET amount = 99.00 WHERE tx_no = ?", reNo);
+      assertThat(todoCount(todo, fin)).as("金额不同不算补发").isEqualTo(failed);
+      jdbc.update("UPDATE fund_tx SET amount = 100.00, adj_direction = ? WHERE tx_no = ?", AdjustmentOps.ADD, reNo);
+      assertThat(todoCount(todo, fin)).as("方向不同不算补发").isEqualTo(failed);
+      jdbc.update("UPDATE fund_tx SET adj_direction = ?, status = 'REJECTED' WHERE tx_no = ?", AdjustmentOps.SUBTRACT, reNo);
+      assertThat(todoCount(todo, fin)).as("补发的被驳回，又数回来").isEqualTo(failed);
+    } finally {
+      try (java.sql.Connection mc = app.crm.arch.TestRows.connectMigrate();
+          java.sql.PreparedStatement ps = mc.prepareStatement("DELETE FROM fund_tx WHERE tx_no = ?")) {
+        ps.setString(1, reNo);
+        ps.executeUpdate();
+      } catch (java.sql.SQLException e) {
+        throw new IllegalStateException(e);
+      }
+    }
     AdminContext noAdjust = new AdminContext(fin.staffId(), fin.name(), fin.email(), "fin", Set.of("ZJ-06"), "127.0.0.1", "x", false, "ALL");
     assertThat(todo.items(noAdjust)).as("没有 ZJ-07 不给").isEmpty();
     assertThat(jdbc.queryForList("SELECT subject FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", String.class, UNK_TO, "%" + txNo + "%"))
@@ -470,6 +492,12 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
     assertThat(mt5.sendsTo(login)).as("不再发").hasSize(sends);
     assertThat(mt5.balanceOf(login)).isEqualByComparingTo(mt5Balance);
     assertWallet(c, "970.00", "0.00");
+  }
+
+  /** 待办标题开头的张数（没有待办为 0） */
+  static long todoCount(app.crm.home.api.TodoSource todo, AdminContext ctx) {
+    List<app.crm.home.api.TodoItem> items = todo.items(ctx);
+    return items.isEmpty() ? 0 : Long.parseLong(items.get(0).titleZh().substring(0, items.get(0).titleZh().indexOf(' ')));
   }
 
   /** 财务待办"划转待人工"那一条按这个数（FundManualTodoSource） */
