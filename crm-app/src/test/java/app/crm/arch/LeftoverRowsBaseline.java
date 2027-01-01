@@ -29,7 +29,7 @@ final class LeftoverRowsBaseline {
   /** 128 → 129：crm-transfer-child-manual#1 新类 TransferChildManualDbTest（主会话 2026-12-29 批准，依据 Amos 2026-12-24 授权） */
   /** 129 → 130：B7-5 ② 新类 RestoreOrphanDealTest（真扣一次钱，客户有只增的钱包流水删不掉；主会话 2027-01-01 依 Amos 2026-12-24 授权批准） */
   static final int FROZEN_ENTRIES = 130;
-  /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
+  /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后只许变小，经批准的每次调高记在右边注释里（现在 4874） */
   static final int FROZEN_TOTAL = 4874; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（→ 4873）；B7-5 ② 主会话 2027-01-01 依 Amos 12-24 授权批准新类 RestoreOrphanDealTest customer 1（→ 4874）
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
@@ -102,7 +102,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.RestoreConfirmDbTest", "customer", 17, "staff", 38, "fund_tx", 21),
       e("app.crm.funds.contract.RestoreGateTransferDbTest", "customer", 8, "staff", 3, "fund_tx", 17, ACTIVE, 7),
       e("app.crm.funds.contract.RestoreGateWithdrawDbTest", "customer", 15, "staff", 16, "fund_tx", 17, ACTIVE, 15),
-      // crm-transfer-child-manual#1 新类（主会话 2026-12-29 批准，依据 Amos 2026-12-24 授权，PR 正文"名单调高"一节）：8 个场景各一个客户，
+      // crm-transfer-child-manual#1 新类（主会话 2026-12-29 批准，依据 Amos 2026-12-24 授权，PR 正文"名单调高"一节）：8 个场景各一个客户；
+      // crm-batch-b#1 #337 复审 🟡1 加了"按轮复查待人工子单"一个场景（主会话批准 8 → 9，#340 正文"名单调高"一节），
       // 钱包流水只增删不掉；资金单、员工类结束已删（TestRows.CleanupAfterClass），进行中 0 张
       e("app.crm.funds.contract.TransferChildManualDbTest", "customer", 9),
       // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
