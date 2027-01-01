@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { NON_PROD, containerRefusal, envRefusal, javaNonProd, profileRefusal } from './loadtest/guard.mjs';
 import { DISABLED_BCRYPT, FULL, LAUNCHED_FILE, LAUNCHED_SQL, MARK_DOMAIN, checkChar, installDir as installDirOf, prodReason, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
 import { ERR_LIMIT, P95_LIMIT_MS, mergeSummaries, parseSummary, render, verdict } from './loadtest/report.mjs';
-import { ADMIN_OFF_SQL, K6_IMAGE, K6_LABEL, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, adminOnSql, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, pinnedFetch, prelaunchWeb, shardVus, totp } from './loadtest/run.mjs';
+import { ADMIN_OFF_SQL, CLEAR_RL_LUA, K6_IMAGE, K6_LABEL, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, adminOnSql, baseRefusal, clearRateLimits, encryptTotp, fillEndpoints, parseArgs as runArgs, pinnedFetch, prelaunchWeb, shardVus, totp } from './loadtest/run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
@@ -678,3 +678,19 @@ test('crm-a-batch#4#2 run.mjs 整条走三级链：CRM_LOADTEST_CA 是不含根�
     admin.close();
   }
 });
+
+test('crm-e2e-redis137#2（crm-batch-b#1）压测前清 rl:* 不 exec 进 redis 容器：在它的网络上起一次性容器（redis 自己的镜像 ID、不拉取）跑 EVAL；回的不是整数就抛错', () => {
+  const calls = [];
+  const fake = (reply) => (args) => {
+    calls.push(args);
+    if (args[0] === 'inspect') return 'sha256:abc\nbridge \ncrm_default 172.31.250.5\n';
+    return reply;
+  };
+  assert.equal(clearRateLimits('r1', fake('3\n')), 3);
+  assert.deepEqual(calls[1], ['run', '--rm', '--pull', 'never', '--network', 'crm_default', 'sha256:abc', 'redis-cli', '-h', '172.31.250.5', 'EVAL', CLEAR_RL_LUA, '0', 'rl:*']);
+  assert.ok(!calls.some((a) => a[0] === 'exec'), '不 exec 进 redis 容器');
+  assert.throws(() => clearRateLimits('r1', fake('ERR unknown command\n')), /清 rl:\* 失败.*ERR unknown command/);
+  assert.throws(() => clearRateLimits('r1', () => 'sha256:abc\nbridge \n'), /不在任何有地址的网络上/);
+  assert.doesNotMatch(read('scripts/loadtest/run.mjs'), /docker\(\['exec', redis/, 'run.mjs 里不再有 exec 进 redis 的写法');
+});
+

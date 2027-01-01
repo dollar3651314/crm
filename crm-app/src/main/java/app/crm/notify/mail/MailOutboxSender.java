@@ -24,6 +24,10 @@ import org.springframework.stereotype.Component;
 public class MailOutboxSender {
   private static final Logger log = LoggerFactory.getLogger(MailOutboxSender.class);
   private static final int[] RETRY_MINUTES = {1, 5};
+  /** 一轮最多取几封 */
+  static final int BATCH = 50;
+  /** 验证码类（员工重新绑定 2FA、门户验证码）的发件箱类型：每轮先取 */
+  static final String CODE_KINDS = "('STAFF_CODE','CUST_CODE')";
 
   private final JdbcTemplate jdbc;
   private final JavaMailSender sender;
@@ -51,7 +55,13 @@ public class MailOutboxSender {
   /** 把到期的都发一遍，返回发成功几封 */
   public int flush() {
     LocalDateTime now = ClockConfig.utc(clock);
-    List<Long> ids = jdbc.queryForList("SELECT id FROM mail_outbox WHERE status = 'PENDING' AND next_at <= ? ORDER BY id LIMIT 50", Long.class, now);
+    // crm-batch-b#1（遗留 通知 B3）：验证码先取。以前一轮按 id 取最早的 50 封，积压时验证码排在提醒、汇总后面，可能过了 5 分钟有效期才发出
+    List<Long> ids = new java.util.ArrayList<>(jdbc.queryForList("SELECT id FROM mail_outbox WHERE status = 'PENDING' AND next_at <= ? AND kind IN "
+        + CODE_KINDS + " ORDER BY id LIMIT ?", Long.class, now, BATCH));
+    if (ids.size() < BATCH) {
+      ids.addAll(jdbc.queryForList("SELECT id FROM mail_outbox WHERE status = 'PENDING' AND next_at <= ? AND kind NOT IN " + CODE_KINDS
+          + " ORDER BY id LIMIT ?", Long.class, now, BATCH - ids.size()));
+    }
     int ok = 0;
     for (long id : ids) {
       if (jdbc.update("UPDATE mail_outbox SET status = 'SENDING' WHERE id = ? AND status = 'PENDING'", id) != 1) continue;
