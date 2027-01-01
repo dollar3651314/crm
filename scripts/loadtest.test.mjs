@@ -694,3 +694,36 @@ test('crm-e2e-redis137#2（crm-batch-b#1）压测前清 rl:* 不 exec 进 redis 
   assert.doesNotMatch(read('scripts/loadtest/run.mjs'), /docker\(\['exec', redis/, 'run.mjs 里不再有 exec 进 redis 的写法');
 });
 
+
+// ---------- deploy/crm 带的压测脚本清单（crm-batch-b#1，#338；问题索引《部署运维与恢复》"LOADTEST_SHA256 没跟着改"第 2 次 → 机器检查，C165 ③） ----------
+// deploy/crm.test.mjs 也核这一条，但它在 e2e job 里、二十分钟后才红；这里放进 basic（scripts/*.test.mjs），改了 scripts/loadtest/ 没改清单当场红。
+// 项目地图整段里 deploy/crm 的校验值由 scripts/paste-block.test.mjs 管（同在 basic），这里不重复。
+const LT_FILES_RE = /^LOADTEST_FILES=\(([^)]*)\)$/m;
+const LT_SHA_RE = /^LOADTEST_SHA256='([^']*)'$/m;
+
+/** deploy/crm 的文本 + 读压测脚本的函数 → 对不上的地方（空数组 = 一致） */
+export function loadtestManifestProblems(crmSrc, readLt) {
+  const files = crmSrc.match(LT_FILES_RE);
+  const sums = crmSrc.match(LT_SHA_RE);
+  if (!files || !sums) return ['deploy/crm 里找不到 LOADTEST_FILES=(…) 或 LOADTEST_SHA256=\'…\''];
+  const names = files[1].trim().split(/\s+/);
+  const want = names.map((f) => `${createHash('sha256').update(readLt(f)).digest('hex')}  ${f}`).join('\n');
+  return sums[1] === want ? [] : [`scripts/loadtest/ 改过了：把 deploy/crm 的 LOADTEST_SHA256 改成\n${want}\n（同一提交还要升 TOOL_SERIAL、改项目地图整段里 deploy/crm 的校验值）`];
+}
+
+test('deploy/crm 的 LOADTEST_SHA256 和 scripts/loadtest/ 现在的文件一致（basic 里就红，不等 e2e）', () => {
+  const problems = loadtestManifestProblems(read('deploy/crm'), (f) => readFileSync(join(ROOT, 'scripts/loadtest', f)));
+  assert.deepEqual(problems, []);
+});
+
+test('必拦自测：run.mjs 改了一个字、清单少一行、找不到清单 → 都报；原样 → 不报', () => {
+  const crm = read('deploy/crm');
+  const real = (f) => readFileSync(join(ROOT, 'scripts/loadtest', f));
+  assert.deepEqual(loadtestManifestProblems(crm, real), []);
+  const touched = (f) => (f === 'run.mjs' ? Buffer.concat([real(f), Buffer.from('\n')]) : real(f));
+  assert.match(loadtestManifestProblems(crm, touched).join('\n'), /把 deploy\/crm 的 LOADTEST_SHA256 改成/);
+  const dropped = crm.replace(/^[0-9a-f]{64} {2}run\.mjs\n/m, '');
+  assert.notEqual(dropped, crm, '自测要真的删掉了一行');
+  assert.match(loadtestManifestProblems(dropped, real).join('\n'), /LOADTEST_SHA256 改成/);
+  assert.match(loadtestManifestProblems(crm.replace(/^LOADTEST_SHA256=/m, 'X_SHA256='), real).join('\n'), /找不到/);
+});
