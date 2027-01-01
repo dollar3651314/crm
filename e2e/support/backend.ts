@@ -114,6 +114,13 @@ export function containerState(service: string): { oomKilled: boolean; restarts:
   return { oomKilled: oom === 'true', restarts: Number(restarts), running: running === 'true' };
 }
 
+/** 容器启动时的一个环境变量（只读 docker inspect；没有返回 null） */
+export function containerEnv(service: string, name: string): string | null {
+  const raw = execFileSync('docker', ['inspect', '--format', '{{json .Config.Env}}', container(service, true)], { encoding: 'utf8' }).trim();
+  const hit = (JSON.parse(raw) as string[]).find((e) => e.startsWith(`${name}=`));
+  return hit === undefined ? null : hit.slice(name.length + 1);
+}
+
 /** 重启整套里的一个容器（crm-demo-env#5：测试服换版本时 mt5-sim 会重启，验证它的状态落盘）；同一个容器，日志接着记 */
 export function restartService(service: string): void {
   execFileSync('docker', ['restart', container(service, true)], { encoding: 'utf8', timeout: 120_000 });
