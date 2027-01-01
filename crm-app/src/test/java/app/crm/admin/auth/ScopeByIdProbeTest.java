@@ -313,8 +313,9 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
   }
 
   @Test
-  @app.crm.arch.ScopeProbe({"POST /api/admin/funds/transfers/{id}/mark-done", "POST /api/admin/funds/transfers/{id}/mark-failed"})
-  @DisplayName("划转单标完成 / 标失败：范围外的待人工划转单和不存在的响应一样（404），各记一条越权访问，单子不变")
+  @app.crm.arch.ScopeProbe({"POST /api/admin/funds/transfers/{id}/mark-done", "POST /api/admin/funds/transfers/{id}/mark-failed",
+      "POST /api/admin/funds/transfers/{id}/pick-deal"})
+  @DisplayName("划转单标完成 / 标失败 / 同单号多笔选一笔：范围外的待人工划转单和不存在的响应一样（404），各记一条越权访问，单子不变、不建选择")
   void transferMarks() throws Exception {
     Who by = prober();
     long tcust = customer();
@@ -326,7 +327,14 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
     probe("POST", by, base + t + "/mark-failed", base + MISSING + "/mark-failed", Map.of("reason", "MT5 没有", "confirm", true), true, same);
     long tc = count("SELECT customer_id FROM fund_tx WHERE id = ?", t);
     inScopeFound(by, tc, "POST", base + t + "/mark-done", Map.of("reason", "MT5 有", "confirm", true));
+    // 资金第 4 条：选一笔（不是多笔的待人工单，范围内回 409 NOT_DUP、不查 MT5；范围外和不存在都 404，不建选择）
+    Map<String, Object> pick = Map.of("ticket", "9001", "reason", "选第一笔", "confirm", true);
+    probe("POST", by, base + t + "/pick-deal", base + MISSING + "/pick-deal", pick, true, () -> {
+      same.run();
+      assertThat(count("SELECT COUNT(*) FROM transfer_dup_pick WHERE fund_tx_id = ?", t)).isZero();
+    });
     inScopeFound(by, tc, "POST", base + t + "/mark-failed", Map.of("reason", "MT5 没有", "confirm", true));
+    inScopeFound(by, tc, "POST", base + t + "/pick-deal", pick);
   }
 
   @Test

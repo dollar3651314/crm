@@ -97,6 +97,37 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     r.add("crm.payment.topup.secret", () -> "ses-secret");
   }
 
+  /**
+   * #342 审查 crm-review#69 🔴1：MT5 网关只换"按单号查余额成交"这一个方法，登记过的备注给回造好的两笔（同单号多笔），
+   * 其余备注和其余命令一律照原样走父类（地址、令牌取和正式 Bean 同一组配置），别的接口的行为不变
+   */
+  static final class SameNoGateway extends app.crm.mtsync.api.MtGatewayClient {
+    final Map<String, List<Map<String, Object>>> byRemark = new java.util.concurrent.ConcurrentHashMap<>();
+
+    SameNoGateway(String url, String token, Duration connect, Duration fundRead) {
+      super(url, token, connect, fundRead);
+    }
+
+    @Override
+    public List<Map<String, Object>> findBalanceDeals(long login, String remark, Instant fromUtc, Instant toUtc) {
+      List<Map<String, Object>> l = byRemark.get(remark);
+      return l != null ? l : super.findBalanceDeals(login, remark, fromUtc, toUtc);
+    }
+  }
+
+  @org.springframework.boot.test.context.TestConfiguration
+  static class GatewayCfg {
+    @org.springframework.context.annotation.Bean
+    @org.springframework.context.annotation.Primary
+    SameNoGateway sameNoGateway(@org.springframework.beans.factory.annotation.Value("${CRM_GATEWAY_URL:}") String url,
+        @org.springframework.beans.factory.annotation.Value("${mt.gateway.token:${GATEWAY_SERVICE_TOKEN:}}") String token,
+        @org.springframework.beans.factory.annotation.Value("${mt.gateway.connect-timeout:1s}") Duration connect,
+        @org.springframework.beans.factory.annotation.Value("${mt.gateway.fund-read-timeout:15s}") Duration fundRead) {
+      return new SameNoGateway(url, token, connect, fundRead);
+    }
+  }
+
+  @Autowired SameNoGateway sameNo;
   @Autowired TopUpCallbackService callback;
   @Autowired DepositAddressService addresses;
   @Autowired Customers customers;
@@ -143,7 +174,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
 
   /** 造好的数据 */
   record Data(long cid, String no, long login, long login2, long top, String group, long withdrawal, long kycApp, long kycDoc, long kycApproval, long sales, long ibNode,
-      long transfer, String ibNo, long roleId, String ibApp, String reviewer, List<String> decidedAt, String transferNo) {
+      long transfer, String ibNo, long roleId, String ibApp, String reviewer, List<String> decidedAt, String transferNo, long dupTransfer) {
     /** 权限点 → 哨兵；每个哨兵是一组同义写法（时刻有"T"和空格两种），出现任何一种都算 */
     Map<String, List<Sentinel>> sentinels() {
       Map<String, List<Sentinel>> m = new LinkedHashMap<>();
@@ -218,6 +249,15 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
         LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     long transfer = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, w2m);
     fundTx.add(transfer);
+    // #342 审查 crm-review#69 🔴1："同单号多笔"待人工单（选一笔弹窗 GET /funds/transfers/{id}/same-no-deals 用它扫）：MT5 上同一单号两笔 100.00
+    String dup = "W2M-261209-" + (100_000 + System.nanoTime() % 899_999);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, sent_at_utc, reason, server_day, created_at, updated_at)"
+        + " VALUES (?, 'WALLET_TO_MT5', 'MANUAL', ?, ?, 100.00, 'MAIN', ?, 'MT5 同单号多笔（2 笔：D1 100.00、D2 100.00）', '2026-12-09', ?, ?)", dup, cid, login,
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+    long dupTransfer = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, dup);
+    fundTx.add(dupTransfer);
+    sameNo.byRemark.put(app.crm.common.docno.DocNo.mt5Comment(dup), List.of(Map.of("ticket", "91001", "action", 2, "profit", "100.00"),
+        Map.of("ticket", "91002", "action", 2, "profit", "100.00")));
 
     long w = withdrawals.submit(cid, "TRC20", TRON_ADDRESS, new BigDecimal("100.00"), "ses-" + System.nanoTime()).id();
     // 第 7 批 B7-3：恢复核对页（只在有恢复记录时列单）——插一行恢复状态 + 一张待财务确认的出金（完整地址是哨兵），收尾删掉
@@ -266,7 +306,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     // 自检：扫描自己造的、自带时刻的行不得和"审核时刻"哨兵同一秒（哨兵要能唯一指向审核时刻，撞值会误报或掩盖）
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_application WHERE order_no = ? AND (DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') = ?"
         + " OR DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') = ?)", Long.class, appNo, decidedAt.get(1), decidedAt.get(1))).as("申请单时刻撞审核时刻哨兵").isZero();
-    return new Data(cid, no, login, login2, top, group, w, app, doc, approval, sl.id(), ibNode, transfer, noOf(ibc), roleId, appNo, reviewer, decidedAt, w2m);
+    return new Data(cid, no, login, login2, top, group, w, app, doc, approval, sl.id(), ibNode, transfer, noOf(ibc), roleId, appNo, reviewer, decidedAt, w2m, dupTransfer);
   }
 
   long newCustomer(Who sales) {
@@ -316,7 +356,8 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
       out.append('/').append(x);
     }
     String p = out.toString();
-    if (p == null) return null;
+    // #342 审查 crm-review#69 🔴1：选一笔弹窗只对"同单号多笔"待人工单给 2xx，换成造好的那张
+    if (route.equals("/api/admin/funds/transfers/{id}/same-no-deals")) p = p.replaceFirst("/transfers/\\d+/", "/transfers/" + d.dupTransfer() + "/");
     String q = QUERY.get(route);
     if (q == null) return p;
     return p + "?" + q.replace("{staff}", String.valueOf(d.sales())).replace("{top}", String.valueOf(d.top()))
