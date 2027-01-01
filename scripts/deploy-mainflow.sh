@@ -2,7 +2,7 @@
 # 生产机主流程演示（第 8 批 B8-1，C166）：在 CI 的一次性 Ubuntu 虚拟机上，照 Amos 在空机器上的顺序真跑一遍
 #   ① sudo crm install --production → ② sudo crm setup（中文向导，隐藏输入）→ ③ 定时器的 crm update 拉镜像、第一次启动
 #   → ④ sudo crm operators list → ⑤ 再发一版、定时器换上 → ⑥ sudo crm rollback --confirm 回到上一版 → ⑦ sudo crm update --resume 回到最新版
-#   → ⑦b 编排文件跟上镜像：发一版编排改过的 → 告警一次、update-compose --check 报旧 → sudo crm update-compose --confirm 换上（crm-a-batch#3#7）
+#   → ⑦b 编排文件跟上镜像：发一版编排改过的 → 告警一次、update-compose --check 报旧 → 旧工具 update-compose 拒 → 换上带新编排校验值的工具 → sudo crm update-compose --confirm 换上（crm-a-batch#3#7；crm-compose-gate#5）
 #   → ⑧ sudo crm admin-ip → ⑨ sudo crm loadtest seed / run（上线前压测）→ crm admin-init 建首位超管 → 之后压测按已上线拒
 # 只在 CI 里跑（会写 /opt/crm、/etc/systemd、开 crm 的定时器、装 auditd 锁 loginuid、占 80 / 443），本机和服务器上都不要跑。
 #
@@ -281,7 +281,7 @@ sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加�
 queue_empty
 echo "✓ 恢复自动更新的审计已报进 crm-app"
 
-step "⑦b 编排文件跟上镜像（crm-a-batch#3#7）：装好时一致 → 发一版编排改过的 → 告警只发一次、--check 报旧 → update-compose 先计划再 --confirm → 一致"
+step "⑦b 编排文件跟上镜像（crm-a-batch#3#7；crm-compose-gate#5 先换工具再换编排）：装好时一致 → 发一版编排改过的 → 告警只发一次、--check 报旧 → 旧工具 update-compose 拒 → 换上带新编排校验值的工具 → 先计划再 --confirm → 一致"
 out=$(lock_retry $CRM update-compose --check) || fail "装好后编排文件应和镜像里的生产编排一致：$out"
 echo "$out"
 cmp_dir=$(mktemp -d)
@@ -297,6 +297,19 @@ sleep 130
 n=$(sudo journalctl -u crm-deploy.service --since "$t7b" --no-pager -o cat | grep -c '告警：！！！编排文件旧' || true)
 [ "$n" = 1 ] || { sudo journalctl -u crm-deploy.service --since "$t7b" --no-pager -o cat | grep -E '编排文件旧' || true; fail "编排文件旧的告警应只发 1 次（实际 $n 次）"; }
 grep -q '已告警过，不再重复发' <<<"$(sudo journalctl -u crm-deploy.service --since "$t7b" --no-pager -o cat)" || fail "后面几轮没有\"已告警过\"的提醒"
+# crm-compose-gate#5：工具只认自己写死的编排 sha。还没换工具时，编排改过的镜像一律拒，编排文件不动、不留备份
+set +e; out=$(lock_retry as_operator update-compose --operator CI 2>&1); rc=$?; set -e
+[ "$rc" = 1 ] && grep -q '不是这版工具认的那一份' <<<"$out" || fail "没换工具前 update-compose 应拒绝（退出码 1，实际 $rc）：$out"
+sudo cmp -s deploy/compose.prod.yml "$HOME_DIR/compose.yml" || fail "拒绝时编排文件被动了"
+[ -z "$(sudo sh -c "ls $HOME_DIR/compose.yml.bak-* 2>/dev/null")" ] || fail "拒绝时留了编排备份"
+echo "✓ 没换工具前 update-compose 拒绝，编排文件没动"
+# 换工具：真服务器上是 Amos 执行 sudo crm tool-verify <提交号>（向 GitHub 核实提交在 main 上、核项目地图里的工具校验值）后 install 下载的工具；
+# 这里的版本号是假的、GitHub 上没有，tool-verify 由 deploy/crm.test.mjs 测。新工具和旧工具只差写死的编排校验值，只改那一行
+# （装好的工具前面已经改过镜像仓库前缀等，不能整份换成仓库里的 deploy/crm）
+new_sha=$(sha256sum "$cmp_dir/compose.prod.yml" | cut -d' ' -f1)
+[ "$(sudo grep -c '^KNOWN_COMPOSE_PROD=[0-9a-f]\{64\}$' "$HOME_DIR/crm")" = 1 ] || fail "装好的 crm 里 KNOWN_COMPOSE_PROD 不是正好一行"
+sudo sed -i -E "s/^KNOWN_COMPOSE_PROD=[0-9a-f]{64}\$/KNOWN_COMPOSE_PROD=$new_sha/" "$HOME_DIR/crm"
+[ "$(sudo grep -c "^KNOWN_COMPOSE_PROD=$new_sha\$" "$HOME_DIR/crm")" = 1 ] || fail "换工具后 KNOWN_COMPOSE_PROD 没改成新编排的校验值"
 set +e; lock_retry as_operator update-compose --operator CI; rc=$?; set -e
 [ "$rc" = 2 ] || fail "不带 --confirm 应只打印计划、退出码 2（实际 $rc）"
 sudo cmp -s deploy/compose.prod.yml "$HOME_DIR/compose.yml" || fail "只打印计划时编排文件被动了"
