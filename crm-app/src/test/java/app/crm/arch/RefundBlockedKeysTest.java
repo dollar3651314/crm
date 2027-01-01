@@ -3,8 +3,7 @@ package app.crm.arch;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import app.crm.funds.withdraw.WithdrawalPayoutService;
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,7 +16,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * 机器检查（crm-batch-b#1，#327 审查 crm-review#57 🟡3；"英文键漏了"第 3 次，C165 ③）：出金"不能退回"的原因码
- * （{@code WithdrawalPayoutService} 里 {@code RB_} 开头的常量，409 {@code WITHDRAW_REFUND_BLOCKED} 的 {@code extra.reason}）
+ * （{@code WithdrawalPayoutService.RefundBlockCode} 枚举，409 {@code WITHDRAW_REFUND_BLOCKED} 的 {@code extra.reason}）
  * 和后台 {@code err.WITHDRAW_REFUND_BLOCKED_<码>}（退回被拒的报错）、{@code funds.refundBlocked.<码>}（详情页置灰原因）的中英文键一一对应：后端加了码前端没键，英文界面就退回通用句子、中文界面显示后端原话；
  * 前端多出来的键说明码改名或删了没同步。
  */
@@ -34,15 +33,38 @@ class RefundBlockedKeysTest {
     return out;
   }
 
-  static Set<String> backendCodes() throws IllegalAccessException {
+  static Set<String> backendCodes() {
     Set<String> codes = new TreeSet<>();
-    for (Field f : WithdrawalPayoutService.class.getDeclaredFields()) {
-      if (f.getName().startsWith("RB_") && Modifier.isStatic(f.getModifiers()) && f.getType() == String.class) {
-        f.setAccessible(true);
-        codes.add((String) f.get(null));
+    for (WithdrawalPayoutService.RefundBlockCode c : WithdrawalPayoutService.RefundBlockCode.values()) codes.add(c.name());
+    return codes;
+  }
+
+  /**
+   * #340 审查 crm-review#65 🟡1：原因码只能是枚举，不能是字符串（拼个字符串传进去，上面按枚举收码的检查就看不见）。
+   * 核 owner 和它的内部类：叫 code 的记录字段、叫 refundBlocked / no 的方法的第一个参数，类型都得是 {@code RefundBlockCode}；返回违规的地方
+   */
+  static List<String> stringCodeProblems(Class<?> owner, Class<?> codeType) {
+    List<String> out = new ArrayList<>();
+    List<Class<?>> all = new ArrayList<>(List.of(owner));
+    all.addAll(List.of(owner.getDeclaredClasses()));
+    int seen = 0;
+    for (Class<?> c : all) {
+      if (c.isRecord()) {
+        for (var rc : c.getRecordComponents()) {
+          if (!rc.getName().equals("code")) continue;
+          seen++;
+          if (rc.getType() != codeType) out.add(c.getSimpleName() + ".code 是 " + rc.getType().getSimpleName());
+        }
+      }
+      for (Method m : c.getDeclaredMethods()) {
+        if (!m.getName().equals("refundBlocked") && !(c.isRecord() && m.getName().equals("no"))) continue;
+        seen++;
+        Class<?>[] ps = m.getParameterTypes();
+        if (ps.length == 0 || ps[0] != codeType) out.add(c.getSimpleName() + "." + m.getName() + " 第一个参数是 " + (ps.length == 0 ? "（没有）" : ps[0].getSimpleName()));
       }
     }
-    return codes;
+    if (seen == 0) out.add(owner.getSimpleName() + " 里一处原因码都没认出来（检查失效）");
+    return out;
   }
 
   static Set<String> errKeys(String file) throws java.io.IOException {
@@ -72,6 +94,39 @@ class RefundBlockedKeysTest {
     out.addAll(problems(codes, detailKeys("zh-CN.json"), "zh-CN funds.refundBlocked"));
     out.addAll(problems(codes, detailKeys("en.json"), "en funds.refundBlocked"));
     assertThat(out).isEmpty();
+  }
+
+  @Test
+  @DisplayName("#340 审查 crm-review#65 🟡1：refundBlocked、RefundInfo、RefundBlock 的原因码只收枚举 RefundBlockCode，不收字符串")
+  void codesAreEnumOnly() {
+    assertThat(stringCodeProblems(WithdrawalPayoutService.class, WithdrawalPayoutService.RefundBlockCode.class)).isEmpty();
+  }
+
+  enum FakeCode { A }
+
+  /** 必拦自测用：回到字符串原因码的样子 */
+  static final class StringCodes {
+    record Info(boolean ok, String code) {
+      static Info no(String code, String reason) { return new Info(false, code); }
+    }
+    static RuntimeException refundBlocked(String code, String reason, Long diff) { return new RuntimeException(code); }
+  }
+
+  /** 必拦自测用：都是枚举 */
+  static final class EnumCodes {
+    record Info(boolean ok, FakeCode code) {
+      static Info no(FakeCode code, String reason) { return new Info(false, code); }
+    }
+    static RuntimeException refundBlocked(FakeCode code, String reason, Long diff) { return new RuntimeException(code.name()); }
+  }
+
+  @Test
+  @DisplayName("必拦自测：原因码字段、refundBlocked、no 的第一个参数是字符串 → 报；都是枚举 → 不报；一处都认不出 → 报检查失效")
+  void stringCodeSelfTest() {
+    assertThat(stringCodeProblems(StringCodes.class, FakeCode.class))
+        .containsExactlyInAnyOrder("Info.code 是 String", "Info.no 第一个参数是 String", "StringCodes.refundBlocked 第一个参数是 String");
+    assertThat(stringCodeProblems(EnumCodes.class, FakeCode.class)).isEmpty();
+    assertThat(stringCodeProblems(FakeCode.class, FakeCode.class)).containsExactly("FakeCode 里一处原因码都没认出来（检查失效）");
   }
 
   @Test
