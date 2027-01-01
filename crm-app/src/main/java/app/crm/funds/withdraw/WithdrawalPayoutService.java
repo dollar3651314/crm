@@ -118,6 +118,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final app.crm.approval.api.LargeAmountAlerts largeAlerts;
   /** 第 7 批 B7-2：恢复数据待确认时，提交、重发、审批通过后的发送都停（R-43-01、02） */
   private final RestoreGate restore;
+  /** 查询一轮里处理出错的单子记一条高级提醒（#347 审查 crm-review#78 🟡2） */
+  private final app.crm.mtsync.api.MtAlerts alerts;
+  /** 上面那条提醒的种类（mt_alert.category，最多 16 个字符） */
+  static final String QUERY_FAILED_ALERT = "WDR_QUERY_FAIL";
   /** crm-batch-b#2（#332 审查 🟡1）：出金详情"谁退回的"只给名字 */
   private final app.crm.admin.api.StaffDirectory staffDir;
 
@@ -125,9 +129,11 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
       Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, app.crm.approval.api.LargeAmountAlerts largeAlerts,
-      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher, app.crm.admin.api.StaffDirectory staffDir) {
+      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher, app.crm.admin.api.StaffDirectory staffDir,
+      app.crm.mtsync.api.MtAlerts alerts) {
     this.staffDir = staffDir;
     this.dispatcher = dispatcher;
+    this.alerts = alerts;
     this.largeAlerts = largeAlerts;
     this.restore = restore;
     this.perf = perf;
@@ -318,26 +324,62 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // B7-2：恢复数据待确认，这一轮不查（查到的结果会退回钱包 / 结算，等财务核对后由 B7-3 / B7-4 处理）
     if (restore.pending()) return 0;
     int changed = 0;
+    // #347 审查 crm-review#78 🟡2：逐单 try/catch。一张单出错（例如客户通知写失败、整张单回滚）记日志和一条高级提醒，接着查下一张；
+    // 出错的单下一轮照样再查（提醒按单号去重：同一张单还有一条待处理的就不再写、不再发信）
     for (Long id : repo.queryCandidates(200)) {
-      WithdrawalRepo.Row row = repo.byId(id);
-      if (row == null || DONE.equals(row.status()) || REFUNDED.equals(row.status())) continue;
-      TopUpPayout.PayoutResponse r;
-      if (row.payoutNo() != null) {
-        r = topUp.queryWithdrawal(row.payoutNo());
-      } else if (topUp.tg1Online()) {
-        r = topUp.queryByMerchantRef(row.txNo());
-      } else {
-        continue;
+      try {
+        if (queryOne(id)) changed++;
+      } catch (RuntimeException e) {
+        log.error("出金 {} 这一轮查询 / 处理出错，跳过，下一轮再查", id, e);
+        alertQueryFailed(id, e);
       }
-      if (!r.ok()) continue;
-      if (row.payoutNo() == null && r.withdrawalNo() != null) {
-        savePayoutNo(id, r.withdrawalNo(), attempts(row) + 1, r.status());
-        row = repo.byId(id);
-        if (row == null) continue;
-      }
-      if (applyPayout(id, r.status(), r.txid(), r.reason())) changed++;
     }
     return changed;
+  }
+
+  /** 查一张并处理；true = 状态变了 */
+  private boolean queryOne(long id) {
+    WithdrawalRepo.Row row = repo.byId(id);
+    if (row == null || DONE.equals(row.status()) || REFUNDED.equals(row.status())) return false;
+    TopUpPayout.PayoutResponse r;
+    if (row.payoutNo() != null) {
+      r = topUp.queryWithdrawal(row.payoutNo());
+    } else if (topUp.tg1Online()) {
+      r = topUp.queryByMerchantRef(row.txNo());
+    } else {
+      return false;
+    }
+    if (!r.ok()) return false;
+    if (row.payoutNo() == null && r.withdrawalNo() != null) {
+      savePayoutNo(id, r.withdrawalNo(), attempts(row) + 1, r.status());
+      row = repo.byId(id);
+      if (row == null) return false;
+    }
+    return applyPayout(id, r.status(), r.txid(), r.reason());
+  }
+
+  private void alertQueryFailed(long id, RuntimeException cause) {
+    try {
+      String why = cause.getClass().getSimpleName();
+      // crm-review#79 🟢：正文带单号（财务按单号找单），取不到单号时只写 id
+      String txNo = null;
+      try {
+        WithdrawalRepo.Row row = repo.byId(id);
+        txNo = row == null ? null : row.txNo();
+      } catch (RuntimeException ignore) {
+        // 库连不上时提醒多半也写不进去，下面照样试一次
+      }
+      String which = txNo == null ? "出金单 id " + id : "出金单 " + txNo + "（id " + id + "）";
+      String whichEn = txNo == null ? "withdrawal id " + id : "withdrawal " + txNo + " (id " + id + ")";
+      alerts.raiseMonitor(new app.crm.mtsync.api.MtAlerts.Alert(app.crm.mtsync.api.MtAlerts.Level.HIGH, QUERY_FAILED_ALERT, QUERY_FAILED_ALERT + ":" + id,
+          "出金查询处理出错（" + which + "）", "Withdrawal status query failed (" + whichEn + ")",
+          "定时查询 TopUP 出金状态时，" + which + " 处理出错（" + why + "），这张单整张回滚、状态没变；其余单照常处理，这张下一轮会再查。一直出错请看应用日志。",
+          "While querying TopUP for withdrawal status, " + whichEn + " failed (" + why + "). It was rolled back and its status is unchanged; the others"
+              + " went on as usual and this one will be queried again next round. If it keeps failing, check the application log."),
+          java.util.Set.of(app.crm.alert.api.AlertCategory.UNK), false, null);
+    } catch (RuntimeException alertError) {
+      log.error("出金 {} 查询出错的提醒也没写进去", id, alertError);
+    }
   }
 
   /** 定时重发：转成 B4-6 的自动再发（同一单号、锁里重查、发前查限制和欠款）。 */
@@ -778,11 +820,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if ("completed".equals(settled)) {
       // B5-9 业绩"出金"（技术方案 7.7、R-12-09）：已完成那一刻、同一事务；记给那一刻的销售和团队（PerfEvents 按 MT5 时钟取"现在"再找段，crm-a-batch#2#4）
       perf.recordNow(PerfEvents.WITHDRAW, row.txNo(), row.customerId(), row.amount().negate());
-      notifyDone(row, txid);
+      // 资金 1 / 通知 1 第二步：站内信 + 发件箱和回调事务同提交，写失败整个回滚（单子、钱包都不动，TopUP 重试 / 5 分钟查询再走一遍）
+      writeDone(row, txid);
       return true;
     }
     if ("rejected".equals(settled)) {
-      notifyRefunded(row, "TopUP 审核拒绝", true);
+      writeRefunded(row, "TopUP 审核拒绝", TemplateKey.CUST_WITHDRAW_REJECTED);
       return true;
     }
 
@@ -1159,17 +1202,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         "Your withdrawal of " + money(row.amount()) + " USDT has been paid to " + mask(row.address()) + ". Transaction hash: " + (txid == null ? "—" : txid));
   }
 
-  /** 退回钱包的站内信（+ 邮件）：调用方事务里、已锁本客户行（规则 15 #11：站内信用锁住时读到的客户状态）。出错只记日志（TopUP 回调那条路） */
-  void notifyRefunded(WithdrawalRepo.Row row, String reason, boolean email) {
-    try {
-      writeRefunded(row, reason, email ? TemplateKey.CUST_WITHDRAW_REJECTED : null);
-    } catch (RuntimeException e) {
-      log.warn("出金退回通知失败 customer={}", row.customerId(), e);
-    }
-  }
-
   /**
-   * 同 {@link #notifyRefunded}，但出错往外抛、让调用方的业务事务整个回滚（资金 1 / 通知 1 第一步：财务退回、恢复核对"终态失败"）。
+   * 退回钱包的站内信（+ 邮件）：调用方事务里、已锁本客户行（规则 15 #11：站内信用锁住时读到的客户状态）。出错往外抛、让调用方的业务事务整个回滚
+   * （资金 1 / 通知 1 第一步：财务退回、恢复核对"终态失败"；第二步：TopUP 回调 / 查询"再查仍是拒绝"）。
    * 站内信 + 发件箱都在调用方事务里写，提交了就一定都在、回滚了就都没有；mail = null 只写站内信。
    */
   void writeRefunded(WithdrawalRepo.Row row, String reason, TemplateKey mail) {
@@ -1184,16 +1219,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     mailer.send(key, c.email(), MailVars.of().put("amount", money(row.amount())).put("reason", why));
   }
 
-  /** 付款完成的站内信 + 邮件：调用方事务里、已锁本客户行。出错只记日志（TopUP 回调那条路） */
-  void notifyDone(WithdrawalRepo.Row row, String txid) {
-    try {
-      writeDone(row, txid);
-    } catch (RuntimeException e) {
-      log.warn("出金完成通知失败 customer={}", row.customerId(), e);
-    }
-  }
-
-  /** 同 {@link #notifyDone}，出错往外抛、业务事务整个回滚（资金 1 / 通知 1 第一步：恢复核对"已付"） */
+  /** 付款完成的站内信 + 邮件：调用方事务里、已锁本客户行；出错往外抛、业务事务整个回滚（资金 1 / 通知 1：恢复核对"已付"、TopUP 回调 / 查询"已付款"） */
   void writeDone(WithdrawalRepo.Row row, String txid) {
     Text t = doneText(row, txid);
     customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn());
@@ -1233,19 +1259,16 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return address.substring(0, 6) + "…" + address.substring(address.length() - 4);
   }
 
+  /** 审批驳回的站内信 + 邮件：审批中心驳回事务里、已锁本客户行；出错往外抛、驳回整个回滚（资金 1 / 通知 1 第二步，同审批站内信 NoticeWriteFailsTest） */
   private void notifyRejected(long customerId, BigDecimal amount, String reason) {
-    try {
-      String why = reason == null ? "请联系客服" : reason;
-      // #265 审查 🟡5（主会话定）：驳回统一说"已驳回"，和门户出金记录、资金记录同一套
-      customers.addNotice(customerId, "E-14", "出金已驳回", "Withdrawal rejected",
-          "你的出金申请已驳回：" + why + "。冻结金额已退回钱包。",
-          "Your withdrawal was rejected: " + (reason == null ? "please contact support" : reason) + ". The frozen amount has been returned to your wallet.");
-      Customers.Customer c = customers.get(customerId);
-      mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()
-          .put("amount", money(amount)).put("reason", why, reason == null ? "please contact support" : reason));
-    } catch (RuntimeException e) {
-      log.warn("出金驳回通知失败 customer={}", customerId, e);
-    }
+    String why = reason == null ? "请联系客服" : reason;
+    // #265 审查 🟡5（主会话定）：驳回统一说"已驳回"，和门户出金记录、资金记录同一套
+    customers.addNotice(customerId, "E-14", "出金已驳回", "Withdrawal rejected",
+        "你的出金申请已驳回：" + why + "。冻结金额已退回钱包。",
+        "Your withdrawal was rejected: " + (reason == null ? "please contact support" : reason) + ". The frozen amount has been returned to your wallet.");
+    Customers.Customer c = customers.get(customerId);
+    mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()
+        .put("amount", money(amount)).put("reason", why, reason == null ? "please contact support" : reason));
   }
 
   private static String money(BigDecimal v) {

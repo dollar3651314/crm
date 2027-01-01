@@ -28,9 +28,10 @@ final class LeftoverRowsBaseline {
   /** 127 → 128：Amos 2026-12-24 同意第二批 3 条（新增 2 个类，IbPromoDbTest 已删），见 #145 PR 正文"第二批"一节；之后照旧只许变小 */
   /** 128 → 129：crm-transfer-child-manual#1 新类 TransferChildManualDbTest（主会话 2026-12-29 批准，依据 Amos 2026-12-24 授权） */
   /** 129 → 130：资金第 4 条新类 TransferDupPickTest（主会话 2027-01-01 批准，依据 Amos 2026-12-24 授权：复核通过结算写只增表 wallet_ledger，全类共用 1 个客户） */
-  static final int FROZEN_ENTRIES = 130;
+  /** 130 → 131：crm-batch-b#1 资金 1 / 通知 1 第二步新类 NoticeInTxRebateDbTest（主会话 2027-01-01 依 Amos 2026-12-24 授权批准） */
+  static final int FROZEN_ENTRIES = 131;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
-  static final int FROZEN_TOTAL = 4874; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（#340，→ 4873）；资金第 4 条 TransferDupPickTest customer +1 主会话批准（#342，→ 4874）
+  static final int FROZEN_TOTAL = 4879; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（#340，→ 4873）；资金第 4 条 TransferDupPickTest customer +1 主会话批准（#342，→ 4874）；crm-batch-b#1 通知第二步主会话 2027-01-01 依 Amos 12-24 授权批准新类 NoticeInTxRebateDbTest customer 5（→ 4879）
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -164,6 +165,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.rebate.contract.CommissionRule15DbTest", "customer", 4),
       e("app.crm.rebate.contract.CommissionWithdrawalDbTest", "customer", 156, "staff", 44, "fund_tx", 94, ACTIVE, 9),
       e("app.crm.rebate.contract.IbApplyMainPathTest", "customer", 68, "staff", 21),
+      // 主会话 2027-01-01 依 Amos 2026-12-24 授权批准（crm-batch-b#1 通知第二步）：三条路共用一套 World，World 的 chain_quota、算佣的 perf_event 只增，客户删不掉
+      e("app.crm.rebate.contract.NoticeInTxRebateDbTest", "customer", 5),
       e("app.crm.rebate.contract.NightlyChainTest", "customer", 42, "fund_tx", 76),
       e("app.crm.rebate.contract.ReconMt5Test", "customer", 42, "fund_tx", 14),
       e("app.crm.rebate.contract.RestoreGateCommissionDbTest", "customer", 18, "staff", 6, "fund_tx", 11, ACTIVE, 1),
