@@ -34,6 +34,7 @@ public class WithdrawalPayoutJob {
   @Scheduled(fixedDelayString = "${crm.withdraw.payout-retry-ms:60000}",
       initialDelayString = "${crm.withdraw.payout-retry-initial-delay-ms:30000}")
   public void retry() {
+    runs.begin(JOB_RETRY);
     try {
       int n = service.retryWaiting();
       if (n > 0) log.info("出金待付款重发 {} 笔", n);
@@ -50,6 +51,7 @@ public class WithdrawalPayoutJob {
   @Scheduled(fixedDelayString = "${crm.withdraw.payout-redispatch-ms:60000}",
       initialDelayString = "${crm.withdraw.payout-redispatch-initial-delay-ms:45000}")
   public void redispatch() {
+    runs.begin(JOB_REDISPATCH);
     try {
       int n = service.redispatchRound();
       if (n > 0) log.info("出金付款中补发 {} 笔", n);
@@ -62,6 +64,7 @@ public class WithdrawalPayoutJob {
   @Scheduled(fixedDelayString = "${crm.withdraw.payout-query-ms:300000}",
       initialDelayString = "${crm.withdraw.payout-query-initial-delay-ms:60000}")
   public void query() {
+    runs.begin(JOB_QUERY);
     try {
       int n = service.queryRound();
       if (n > 0) log.info("出金付款查询推进 {} 笔", n);

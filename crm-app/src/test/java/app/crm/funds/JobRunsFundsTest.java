@@ -34,6 +34,8 @@ class JobRunsFundsTest {
     job.redispatch();
     job.query();
     for (JobRuns.Job j : runs.jobs()) assertThat(runs.lastOk(j.name())).as(j.name()).isEmpty();
+    // crm-batch-b#1：出错的轮也记"开始"（运行监控据此分"每轮出错"和"卡住"）
+    for (JobRuns.Job j : runs.jobs()) assertThat(runs.lastBegin(j.name())).as(j.name()).contains(clock.instant());
     org.mockito.Mockito.reset(s);
     job.retry();
     job.redispatch();
@@ -55,6 +57,8 @@ class JobRunsFundsTest {
     job.queryUnknown();
     assertThat(runs.lastOk("TRANSFER_STALE_SCAN")).isEmpty();
     assertThat(runs.lastOk("TRANSFER_UNKNOWN_QUERY")).isEmpty();
+    assertThat(runs.lastBegin("TRANSFER_STALE_SCAN")).contains(clock.instant());
+    assertThat(runs.lastBegin("TRANSFER_UNKNOWN_QUERY")).contains(clock.instant());
     // 正常路径（#329 审查 🟡3：以前只测了恢复待确认跳过那条）：不再出错 → 跑成记
     org.mockito.Mockito.reset(t);
     job.markStale();

@@ -41,6 +41,7 @@ public class TransferJobs {
   @Scheduled(fixedDelayString = "${crm.transfer.stale-scan-ms:60000}",
       initialDelayString = "${crm.transfer.stale-scan-initial-delay-ms:60000}")
   public void markStale() {
+    runs.begin(JOB_STALE);
     if (restore.pending()) { // B7-2：恢复数据待确认，本轮跳过（在途划转由核对页处理）；恢复待确认另有提醒，这里算跑成
       runs.ok(JOB_STALE);
       return;
@@ -57,6 +58,7 @@ public class TransferJobs {
   @Scheduled(fixedDelayString = "${crm.transfer.unknown-query-ms:300000}",
       initialDelayString = "${crm.transfer.unknown-query-initial-delay-ms:60000}")
   public void queryUnknown() {
+    runs.begin(JOB_UNKNOWN);
     if (restore.pending()) { // B7-2：本轮跳过（查到结果会入账 / 发互转第二腿）；同上算跑成
       runs.ok(JOB_UNKNOWN);
       return;
