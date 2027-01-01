@@ -162,6 +162,17 @@
     "rebindWhere": "验证码会发到 {{email}}；请在 {{deadline}}（服务器时间）前绑好。"
   },
   "err": {
+    "ADJ_ACK_NOTE_REQUIRED": "请写说明（核了什么：补发了哪张调账，或者为什么不补发）",
+    "ADJ_ACK_NOTE_TOO_LONG": "说明最多 500 字",
+    "ADJ_NOT_EXEC_FAILED": "只有执行失败·可用不足的调账才需要标已核",
+    "ADJ_ALREADY_ACKED": "这张调账已经有人标过已核",
+    "TICKET_REQUIRED": "请选一笔 MT5 成交",
+    "NOT_DUP": "只有因 MT5 同单号多笔转待人工的钱包 ↔ MT5 划转单能选一笔记完成（可能已被标完成 / 标失败），请刷新",
+    "NOT_DUP_NOW": "MT5 上现在按单号查到的不是多笔，请刷新后按实际情况处理",
+    "NOT_SENT": "这张单没有发出过，MT5 上不会有成交",
+    "PICK_PENDING": "这张单已经有一个待复核的选择，请等复核结束（或撤回）后再处理",
+    "TICKET_AMOUNT": "选的这笔金额和单子对不上，只能选金额对得上的一笔",
+    "TICKET_NOT_FOUND": "选的这笔不在 MT5 按单号查到的成交里，请刷新",
     "AMOUNT_INVALID_TOO_LARGE": "金额太大，单笔最多 {{max}}",
     "NOT_IB": "这个客户不是 IB，不能冻结佣金",
     "WALLET_KIND_INVALID": "钱包只能选主钱包或佣金钱包",
@@ -313,6 +324,8 @@
     "TOO_DEEP": "换过去会超过 5 级",
     "CHAIN_MISSING": "受影响的每条链都要重填额度",
     "PARENT_NO_PLAN": "新上级还没有返佣方案，先给它的顶级 IB 应用方案",
+    "OLD_APPLY_RESAVE": "这是 2026-12-23 之前提交的旧申请，缺上级信息：请在 IB 申请页审核第 1 步点“保存”补上，再点通过",
+    "PARENT_NODE_MISSING": "所选上级 IB 的节点查不到，没有保存：请换一个上级，或联系技术处理",
     "DIFF_STATE": "这条差异要先由你领取、处理中才能发起调账（别人领取的、已处理或在等别的调账的都不行）",
     "DIFF_WALLET": "扣回钱包不对（成交被删 / 成交量变了只能扣 IB 的佣金钱包；TopUP 冲正 / 出金退回后又付只能扣主钱包）",
     "DIFF_NO_AMOUNT": "这条差异没有佣金明细，不涉及钱，请核实后标已处理",
@@ -662,6 +675,7 @@
       "NOT_WITHDRAWABLE": "{{by}} 已领取，不能撤回",
       "HANDLER_REJECTED": "不能通过：原流程这一刻的检查没过，单子留在审核中（可以驳回）",
       "HANDLER_REJECTED_TEST_CHECK_FAILED": "不能通过：测试单模拟原流程的检查没过，单子留在审核中（可以驳回）",
+      "HANDLER_REJECTED_OLD_APPLY_RESAVE": "不能通过：这是 2026-12-23 之前提交的旧申请，缺上级信息：请在 IB 申请页审核第 1 步点“保存”补上，再点通过",
       "HANDLER_REJECTED_DST_END_HOUR": "夏令时切换中，请 09:00 后再批",
       "DST_END_HOUR": "夏令时切换中，请 09:00 后再批",
       "HANDLER_REJECTED_EFFECTIVE_TIME_STALE": "处理超过 30 秒，已回滚，请重试",
@@ -1752,6 +1766,13 @@
     "limitsDone": "出金限额已保存。"
   },
   "funds": {
+    "adjAck": {
+      "btn": "已核（附说明）",
+      "hint": "执行失败·可用不足：需要的话另开调账补发，核完在这里点已核并写说明；没点之前首页待办一直数它",
+      "notePh": "核了什么：补发了哪张调账，或者为什么不补发",
+      "noteRequired": "请写说明",
+      "done": "已核：{{name}}，{{at}}：{{note}}"
+    },
     "wdF": {
       "txHash": "交易哈希",
       "approvalNo": "审批单号",
@@ -1814,6 +1835,19 @@
     "confirm": "确认",
     "warnDone": "标完成会结算这笔划转，并写一条高危审计。",
     "warnFailed": "标失败会写一条高危审计；钱包→MT5（含互转第二段）的金额仍冻结，等日对账确认 MT5 没有这笔才退回。",
+    "pickDeal": {
+      "open": "选一笔记完成",
+      "title": "MT5 同单号多笔：选一笔记完成",
+      "warn": "提交后要另一位有同样权限的同事在审批中心通过才生效：按选的这笔记完成、结算这笔划转；其余几笔转成对账差异继续人工处理，不自动退款。",
+      "order": "单号 {{no}}，金额 {{amount}}。MT5 上现在按单号查到的成交：",
+      "deal": "成交 {{ticket}} · 金额 {{profit}}",
+      "noMatch": "金额对不上，不能选",
+      "notDup": "MT5 上现在查到的已经不是多笔，请按实际情况处理。",
+      "pending": "这张单已经有一个待复核的选择（审批单 {{no}}），等复核结束后再提交。",
+      "needTicket": "请选一笔金额对得上的成交",
+      "submit": "提交复核",
+      "sent": "已提交复核，审批单 {{no}}；另一位同事通过后才记完成。"
+    },
     "total": "共 {{n}} 条",
     "more": "加载更多",
     "txNo": "单号",
@@ -2422,6 +2456,7 @@
     },
     "type": {
       "MT5_NON_CRM_BALANCE": "MT5 后台改余额（备注不是 CRM#）",
+      "MT5_DUP_DEAL": "MT5 同单号多出来的成交（已选另一笔记完成）",
       "MT5_MISSING": "CRM 有、MT5 没有",
       "CRM_NOT_DONE": "MT5 有、CRM 没完成",
       "AMOUNT_MISMATCH": "金额不一致",

@@ -6867,6 +6867,19 @@ test('crm-a-batch#1#4（#288 复审 🟡1）CRM_REAL_IP_FROM 判"有没有代理
   }
 });
 
+test('客户与门户第 4 条（Amos 01-01 定 300 秒）：两份编排文件里 CRM_KYC_UPLOAD_MAX_SECONDS 的默认值和 application.yml 一样（编排文件的默认值会盖掉 application.yml 的）', () => {
+  const app = readFileSync(join(dirname(CRM), '..', 'crm-app', 'src', 'main', 'resources', 'application.yml'), 'utf8');
+  const want = /max-seconds: \$\{CRM_KYC_UPLOAD_MAX_SECONDS:(\d+)\}/.exec(app)?.[1];
+  assert.equal(want, '300');
+  for (const f of ['compose.yml', 'compose.prod.yml']) {
+    const y = readFileSync(join(dirname(CRM), f), 'utf8');
+    assert.equal(/CRM_KYC_UPLOAD_MAX_SECONDS: \$\{CRM_KYC_UPLOAD_MAX_SECONDS:-(\d+)\}/.exec(y)?.[1], want, f);
+  }
+  // Tomcat 的读超时（connectionTimeout）是"两次收到数据之间"的，没配 = 60 秒；配了也不许比 60 秒短（不然慢网会比 300 秒先断；依据见遗留 客户与门户/零散.md"上传时限"一行）
+  const ct = /connection-timeout:\s*\$?\{?[A-Z_]*:?(\d+)(ms|s)?/.exec(app);
+  if (ct) assert.ok(Number(ct[1]) * (ct[2] === 's' ? 1000 : 1) >= 60_000, `server.tomcat.connection-timeout 不少于 60 秒：${ct[0]}`);
+});
+
 // ---------- crm-batch-b#1（遗留 B 档 部署运维与恢复第 2、6、7 条）----------
 test('crm-batch-b#1 ops_call 按端点有上限：crm-app 卡住（docker exec 回话不来）时按 ops_timeout 断开、返回 124，调用方照"调不通"处理；默认 30 秒，kyc-orphans 300 秒，恢复确认、核对证件密钥 120 秒', () => {
   const bin = tmp('crm-bin-');

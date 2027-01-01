@@ -72,6 +72,32 @@ test('crm-transfer-child-manual#1 互转子单 MANUAL 行也有标完成 / 标�
     .toContain('MT5 里查不到这笔');
 });
 
+test('资金第 4 条（Amos 01-01 定）：MT5 同单号多笔的待人工单有"选一笔记完成"；金额对不上的那笔不能选；提交带选中的成交号，回来提示审批单号', async () => {
+  const DUP = { ...ROW, id: 3, txNo: 'W2M-261217-000003', customerNo: 'C8M3QZ7KD2X8', customerName: '王五', reason: 'MT5 同单号多笔（3 笔：D1 20.00、D2 20.00、D3 5.00）' };
+  const f = loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW, DUP], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers': () => json({ items: [ROW, DUP], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers/3/same-no-deals': () => json({ id: 3, txNo: DUP.txNo, amount: '20.00', duplicate: true, pendingApprovalNo: null,
+      deals: [{ ticket: 'D1', profit: '20.00', matches: true }, { ticket: 'D2', profit: '20.00', matches: true }, { ticket: 'D3', profit: '5.00', matches: false }] }),
+    '/api/admin/funds/transfers/3/pick-deal': () => json({ id: 3, status: 'MANUAL', approvalNo: 'APR-270101-000001' }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+  }, FIN);
+  render(<MemoryRouter initialEntries={['/funds?tab=transfer']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('C8M3QZ7KD2X8 · 王五', {}, LONG)).toBeInTheDocument();
+  // 只有多笔转待人工的那张有入口（普通待人工单没有）
+  expect(screen.getAllByTestId('pick-deal')).toHaveLength(1);
+  await userEvent.click(screen.getByTestId('pick-deal'));
+  expect(await screen.findByText('成交 D3 · 金额 5.00 · 金额对不上，不能选')).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: /D3/ })).toBeDisabled();
+  await userEvent.click(screen.getByRole('radio', { name: /D2/ }));
+  await userEvent.type(await screen.findByLabelText('原因（必填，写进审计）'), 'MT5 后台核对 D2 是正常执行的');
+  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.click(screen.getByRole('button', { name: '提交复核' }));
+  expect(await screen.findByTestId('pick-deal-sent', {}, LONG)).toHaveTextContent('APR-270101-000001');
+  const body = String((f.mock.calls.find(([u]) => u === '/api/admin/funds/transfers/3/pick-deal')?.[1] as RequestInit | undefined)?.body);
+  expect(JSON.parse(body)).toMatchObject({ ticket: 'D2', confirm: true, reason: 'MT5 后台核对 D2 是正常执行的' });
+});
+
 test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情取审批和风险标记', async () => {
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
@@ -500,4 +526,47 @@ test('#327 审查 crm-review#57 🟡2：出金详情逐个字段（去掉地址�
     ['funds.wdF.sentAt', '2026-12-18 08:01:00'], ['funds.wdF.unknownAt', '2026-12-18 08:02:00'], ['funds.wdF.refundedAt', '2026-12-19 09:00:00'],
     ['funds.wdF.refundedBy', '李四'],
   ]);
+});
+
+test('#346 复审 crm-review#83 🟡1：执行失败的调账详情有"已核（附说明）"：说明空着点 → 提示、不发请求；写了说明 → 发 note、显示谁核的和说明；已完成的单没有这块', async () => {
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07'] };
+  const row = { ...ADJ, status: 'EXEC_FAILED', direction: 'SUBTRACT' };
+  let acked = false;
+  const f = loggedIn({
+    '/api/admin/funds/adjustments?size=20&span=30d&status=EXEC_FAILED': () => json({ items: [row], total: 1, size: 20, next: null, stats: {} }),
+    [`/api/admin/funds/adjustments/${ADJ.id}`]: () => json({ ...row, execFailedAck: acked ? { actorName: '财务甲', at: '2027-01-01 10:00:00', reason: '已补发 ADJ-2' } : null }),
+    [`/api/admin/funds/adjustments/${ADJ.id}/ack-exec-failed`]: () => {
+      acked = true;
+      return json({ ...row, execFailedAck: { actorName: '财务甲', at: '2027-01-01 10:00:00', reason: '已补发 ADJ-2' } });
+    },
+  }, FIN2);
+  const ackCalls = () => f.mock.calls.filter(([u]) => u === `/api/admin/funds/adjustments/${ADJ.id}/ack-exec-failed`);
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust&status=EXEC_FAILED']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  await userEvent.click(await screen.findByTestId('adj-ack-btn', {}, LONG));
+  expect(await screen.findByText('请写说明')).toBeInTheDocument();
+  expect(ackCalls()).toHaveLength(0);
+  await userEvent.type(screen.getByTestId('adj-ack-note'), '  已补发 ADJ-2 ');
+  await userEvent.click(screen.getByTestId('adj-ack-btn'));
+  expect(await screen.findByTestId('adj-ack-info', {}, LONG)).toHaveTextContent('已核：财务甲，2027-01-01 10:00:00：已补发 ADJ-2');
+  expect(ackCalls()).toHaveLength(1);
+  expect(JSON.parse(String((ackCalls()[0][1] as RequestInit).body))).toEqual({ note: '已补发 ADJ-2' });
+  expect(screen.queryByTestId('adj-ack-btn')).toBeNull();
+});
+
+test('#346 复审 crm-review#83 🟡1：不是执行失败的调账（已完成）详情里没有"已核"', async () => {
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07'] };
+  loggedIn({
+    '/api/admin/funds/adjustments?size=20&span=30d': () => json({ items: [{ ...ADJ, status: 'DONE' }], total: 1, size: 20, next: null, stats: {} }),
+    [`/api/admin/funds/adjustments/${ADJ.id}`]: () => json({ ...ADJ, status: 'DONE', execFailedAck: null }),
+  }, FIN2);
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  expect(await screen.findByTestId('adjustment-detail', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('adj-ack-btn')).toBeNull();
+  expect(screen.queryByTestId('adj-ack-info')).toBeNull();
 });

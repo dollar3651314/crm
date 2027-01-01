@@ -162,6 +162,17 @@
     "rebindWhere": "The code will be sent to {{email}}. Bind before {{deadline}} (server time)."
   },
   "err": {
+    "ADJ_ACK_NOTE_REQUIRED": "Please write a note (what you checked: which adjustment was re-issued, or why not).",
+    "ADJ_ACK_NOTE_TOO_LONG": "The note can be at most 500 characters.",
+    "ADJ_NOT_EXEC_FAILED": "Only adjustments that failed for insufficient balance need to be marked reviewed.",
+    "ADJ_ALREADY_ACKED": "Someone has already marked this adjustment as reviewed.",
+    "TICKET_REQUIRED": "Pick one MT5 deal.",
+    "NOT_DUP": "Only a wallet ↔ MT5 transfer waiting for manual handling because of duplicate MT5 deals can have one deal picked (it may already be marked done or failed). Please refresh.",
+    "NOT_DUP_NOW": "MT5 no longer returns several deals for this order number. Refresh and handle the order as it is now.",
+    "NOT_SENT": "This order was never sent, so MT5 has no deal for it.",
+    "PICK_PENDING": "This order already has a pick waiting for review. Wait until that review ends (or is withdrawn).",
+    "TICKET_AMOUNT": "The amount of the picked deal does not match the order. Pick a deal whose amount matches.",
+    "TICKET_NOT_FOUND": "The picked deal is not among the deals MT5 returns for this order number. Please refresh.",
     "AMOUNT_INVALID_TOO_LARGE": "The amount is too large. The maximum per request is {{max}}",
     "NOT_IB": "This customer is not an IB; commission cannot be frozen",
     "WALLET_KIND_INVALID": "Wallet must be main or commission",
@@ -313,6 +324,8 @@
     "TOO_DEEP": "The move would exceed 5 levels",
     "CHAIN_MISSING": "Every affected chain needs its quota refilled",
     "PARENT_NO_PLAN": "The new upline has no rebate plan; apply one to its top IB first",
+    "OLD_APPLY_RESAVE": "This application was submitted before 2026-12-23 and lacks upline details. On the IB application page, click \"Save\" in step 1 of the review first, then approve.",
+    "PARENT_NODE_MISSING": "The selected upline IB's node could not be found, so nothing was saved. Pick another upline or contact tech support.",
     "DIFF_STATE": "Claim this diff first; only an in-progress diff claimed by you can start an adjustment",
     "DIFF_WALLET": "Wrong wallet (deleted-deal / changed-volume diffs: the IB's commission wallet only; TopUP reversal / paid-after-refund diffs: the main wallet only)",
     "DIFF_NO_AMOUNT": "This diff has no commission lines and involves no money; close it after review",
@@ -662,6 +675,7 @@
       "NOT_WITHDRAWABLE": "Claimed by {{by}}; it can't be withdrawn now",
       "HANDLER_REJECTED": "Can't approve: the original flow's check failed at this moment. The item stays in review (you can reject it).",
       "HANDLER_REJECTED_TEST_CHECK_FAILED": "Can't approve: the test item simulated a failed check. The item stays in review (you can reject it).",
+      "HANDLER_REJECTED_OLD_APPLY_RESAVE": "Cannot approve: This application was submitted before 2026-12-23 and lacks upline details. On the IB application page, click \"Save\" in step 1 of the review first, then approve.",
       "HANDLER_REJECTED_DST_END_HOUR": "DST changeover in progress. Please approve after 09:00.",
       "DST_END_HOUR": "DST changeover in progress. Please approve after 09:00.",
       "HANDLER_REJECTED_EFFECTIVE_TIME_STALE": "Took more than 30 seconds and was rolled back. Please try again.",
@@ -1752,6 +1766,13 @@
     "limitsDone": "Withdrawal limits saved."
   },
   "funds": {
+    "adjAck": {
+      "btn": "Mark reviewed (with note)",
+      "hint": "Execution failed: not enough available balance. Re-issue an adjustment if needed, then mark this one reviewed with a note; the home to-do counts it until then.",
+      "notePh": "What you checked: which adjustment was re-issued, or why not",
+      "noteRequired": "Please write a note",
+      "done": "Reviewed by {{name}} at {{at}}: {{note}}"
+    },
     "wdF": {
       "txHash": "Transaction hash",
       "approvalNo": "Approval no.",
@@ -1814,6 +1835,19 @@
     "confirm": "Confirm",
     "warnDone": "Marking done settles the transfer and writes a high-risk audit entry.",
     "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount (including leg 2 of an account transfer) stays frozen until the daily reconciliation confirms MT5 has no such deal.",
+    "pickDeal": {
+      "open": "Pick one deal",
+      "title": "Duplicate MT5 deals: pick one to complete",
+      "warn": "Another colleague with the same permission must approve this in the approval center: the order is then completed with the deal you picked; the other deals become reconciliation differences for manual handling. Nothing is refunded automatically.",
+      "order": "Order {{no}}, amount {{amount}}. Deals MT5 now returns for this order number:",
+      "deal": "Deal {{ticket}} · amount {{profit}}",
+      "noMatch": "amount does not match, cannot be picked",
+      "notDup": "MT5 no longer returns several deals; handle the order as it is now.",
+      "pending": "This order already has a pick waiting for review (approval {{no}}). Submit again after that review ends.",
+      "needTicket": "Pick a deal whose amount matches",
+      "submit": "Submit for review",
+      "sent": "Submitted for review, approval {{no}}. The order is completed only after another colleague approves."
+    },
     "total": "{{n}} records",
     "more": "Load more",
     "txNo": "No.",
@@ -2422,6 +2456,7 @@
     },
     "type": {
       "MT5_NON_CRM_BALANCE": "MT5 back-office balance (comment not CRM#)",
+      "MT5_DUP_DEAL": "Extra MT5 deal with the same order number (another one was picked)",
       "MT5_MISSING": "In CRM, missing in MT5",
       "CRM_NOT_DONE": "In MT5, not completed in CRM",
       "AMOUNT_MISMATCH": "Amount mismatch",

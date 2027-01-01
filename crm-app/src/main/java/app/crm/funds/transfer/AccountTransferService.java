@@ -143,17 +143,20 @@ public class AccountTransferService implements AccountTransferOps {
   }
 
   private View dispatchFirst(long parentId, long childId, long customerId) {
-    if (transfers.claim(childId)) {
-      FundTx child = funds.byId(childId);
-      GatewayResult r;
-      try {
-        r = gateway.tradeBalance(child.login(), child.amount().negate(), DocNo.mt5Comment(child.txNo()), true);
-      } catch (RuntimeException e) {
-        r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
-      }
-      return applyFirst(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r), null);
-    }
+    if (transfers.claim(childId)) return sendFirst(parentId, childId, customerId);
     return get(customerId, parentId);
+  }
+
+  /** 第一段已认领（处理中、有发出时刻）：事务外发到 MT5（从 A 扣），再按结果 {@link #applyFirst} */
+  private View sendFirst(long parentId, long childId, long customerId) {
+    FundTx child = funds.byId(childId);
+    GatewayResult r;
+    try {
+      r = gateway.tradeBalance(child.login(), child.amount().negate(), DocNo.mt5Comment(child.txNo()), true);
+    } catch (RuntimeException e) {
+      r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
+    }
+    return applyFirst(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r), null);
   }
 
   /**
@@ -209,17 +212,69 @@ public class AccountTransferService implements AccountTransferOps {
   }
 
   private View dispatchSecond(long parentId, long childId, long customerId) {
-    if (transfers.claim(childId)) {
-      FundTx child = funds.byId(childId);
-      GatewayResult r;
-      try {
-        r = gateway.tradeBalance(child.login(), child.amount(), DocNo.mt5Comment(child.txNo()), false);
-      } catch (RuntimeException e) {
-        r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
-      }
-      return applySecond(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r), null);
-    }
+    if (transfers.claim(childId)) return sendSecond(parentId, childId, customerId);
     return get(customerId, parentId);
+  }
+
+  /** 第二段已认领：事务外发到 MT5（给 B 加），再按结果 {@link #applySecond} */
+  private View sendSecond(long parentId, long childId, long customerId) {
+    FundTx child = funds.byId(childId);
+    GatewayResult r;
+    try {
+      r = gateway.tradeBalance(child.login(), child.amount(), DocNo.mt5Comment(child.txNo()), false);
+    } catch (RuntimeException e) {
+      r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
+    }
+    return applySecond(parentId, childId, customerId, r, MtGatewayClient.ticketOf(r), null);
+  }
+
+  // ------------------------------------------------------------------ crm-batch-b#6（遗留 B7-4 ①）：恢复确认后发待发的互转子单
+
+  /** 恢复确认后要发的互转子单：待发、标了待核对（restore_check = PENDING_CHECK），按建单先后；只读 */
+  public List<Long> restorePendingIds() {
+    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='TRANSFER_CHILD' AND status='PENDING' AND restore_check='PENDING_CHECK' ORDER BY id",
+        Long.class);
+  }
+
+  /**
+   * 恢复确认后发一张待发的互转子单（和划转的 {@link TransferService#resumeAfterRestore} 同一套：发前按 {@code CRM#单号} 查 MT5，
+   * 时间段 [建单 − 1 小时, 现在]，{@link TransferService#lookAfterRestore}）：
+   * <ul>
+   *   <li>查到金额一致的 → 认领（同一事务清标记）、按已完成走 {@link #applyFirst} / {@link #applySecond}，不再发。第一段完成照常入账、冻结、
+   *       建第二段<b>并发出</b>第二段；第二段完成结算冻结、父单完成；</li>
+   *   <li>查不到 → 认领、照常发（和客户提交时同一段 {@link #sendFirst} / {@link #sendSecond}）；</li>
+   *   <li>同单号多笔、同号不同额、连续 3 轮查询失败 → 转待人工（不发，清标记，高危审计；多笔另发高级提醒），
+   *       之后走现有的"标完成 / 标失败"（{@link #markDone(AdminContext, long, String)}）和财务待办。同号多笔选一笔的流程
+   *       （{@link TransferDupPickService}）现在只收钱包 ↔ MT5 单，互转子单不接（遗留 C）；</li>
+   *   <li>查询失败不到 3 轮 → 不动，下一轮再查。</li>
+   * </ul>
+   * 两轮同时跑同一张：认领锁资金单行、锁后要求仍是待发且标着待核对，只有一个认领成功，另一个回 SKIPPED、不发。
+   */
+  public TransferService.Resumed resumeAfterRestore(long id) {
+    FundTx c = funds.byId(id);
+    if (c == null || c.type() != FundTxType.TRANSFER_CHILD || c.status() != FundTxStatus.PENDING || c.parentTxId() == null || c.leg() == null) {
+      return TransferService.Resumed.SKIPPED;
+    }
+    boolean first = c.leg() == 1;
+    TransferService.Look look = transfers.lookAfterRestore(c);
+    return switch (look.kind()) {
+      case FOUND -> {
+        if (!transfers.claimAfterRestore(id)) yield TransferService.Resumed.SKIPPED;
+        GatewayResult done = new GatewayResult("DONE", "0", null, false, false);
+        if (first) applyFirst(c.parentTxId(), id, c.customerId(), done, look.ticket(), null);
+        else applySecond(c.parentTxId(), id, c.customerId(), done, look.ticket(), null);
+        yield TransferService.Resumed.DONE_FOUND;
+      }
+      case NOT_FOUND -> {
+        if (!transfers.claimAfterRestore(id)) yield TransferService.Resumed.SKIPPED;
+        if (first) sendFirst(c.parentTxId(), id, c.customerId());
+        else sendSecond(c.parentTxId(), id, c.customerId());
+        yield TransferService.Resumed.SENT;
+      }
+      case MANUAL -> TransferService.Resumed.MANUAL;
+      case RETRY -> TransferService.Resumed.RETRY;
+      case SKIPPED -> TransferService.Resumed.SKIPPED;
+    };
   }
 
   /**

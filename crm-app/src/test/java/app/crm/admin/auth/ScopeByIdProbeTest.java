@@ -213,7 +213,7 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
 
   /** 名下范围、带这批接口要的权限点的员工（没有一位客户归他，所以下面造的客户都在他范围外） */
   Who prober() throws Exception {
-    return own(List.of("ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-08", "ZJ-09", "FK-01", "FK-02", "FY-06", "KH-01", "KH-03", "KH-04", "KH-06", "KH-07",
+    return own(List.of("ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-07", "ZJ-08", "ZJ-09", "FK-01", "FK-02", "FY-06", "KH-01", "KH-03", "KH-04", "KH-06", "KH-07",
         "KH-10", "KH-11", "KH-12", "KH-13", "KH-18", "XS-02", "SP-01", "SP-02"));
   }
 
@@ -313,8 +313,24 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
   }
 
   @Test
-  @app.crm.arch.ScopeProbe({"POST /api/admin/funds/transfers/{id}/mark-done", "POST /api/admin/funds/transfers/{id}/mark-failed"})
-  @DisplayName("划转单标完成 / 标失败：范围外的待人工划转单和不存在的响应一样（404），各记一条越权访问，单子不变")
+  @app.crm.arch.ScopeProbe({"POST /api/admin/funds/adjustments/{id}/ack-exec-failed"})
+  @DisplayName("#346 复审 crm-review#83 🟡1 调账执行失败标已核：范围外的执行失败调账和不存在的响应一样（404），记越权访问，没有已核审计")
+  void adjustmentAck() throws Exception {
+    Who by = prober();
+    long adj = fund("ADJUSTMENT", customer(), "EXEC_FAILED");
+    String base = "/api/admin/funds/adjustments/";
+    Runnable same = () -> {
+      assertThat(fundStatus(adj)).isEqualTo("EXEC_FAILED");
+      assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '调账执行失败已核'", String.valueOf(adj))).isZero();
+    };
+    probe("POST", by, base + adj + "/ack-exec-failed", base + MISSING + "/ack-exec-failed", Map.of("note", "核过了"), true, same);
+    inScopeFound(by, count("SELECT customer_id FROM fund_tx WHERE id = ?", adj), "POST", base + adj + "/ack-exec-failed", Map.of("note", ""));
+  }
+
+  @Test
+  @app.crm.arch.ScopeProbe({"POST /api/admin/funds/transfers/{id}/mark-done", "POST /api/admin/funds/transfers/{id}/mark-failed",
+      "POST /api/admin/funds/transfers/{id}/pick-deal"})
+  @DisplayName("划转单标完成 / 标失败 / 同单号多笔选一笔：范围外的待人工划转单和不存在的响应一样（404），各记一条越权访问，单子不变、不建选择")
   void transferMarks() throws Exception {
     Who by = prober();
     long tcust = customer();
@@ -326,7 +342,14 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
     probe("POST", by, base + t + "/mark-failed", base + MISSING + "/mark-failed", Map.of("reason", "MT5 没有", "confirm", true), true, same);
     long tc = count("SELECT customer_id FROM fund_tx WHERE id = ?", t);
     inScopeFound(by, tc, "POST", base + t + "/mark-done", Map.of("reason", "MT5 有", "confirm", true));
+    // 资金第 4 条：选一笔（不是多笔的待人工单，范围内回 409 NOT_DUP、不查 MT5；范围外和不存在都 404，不建选择）
+    Map<String, Object> pick = Map.of("ticket", "9001", "reason", "选第一笔", "confirm", true);
+    probe("POST", by, base + t + "/pick-deal", base + MISSING + "/pick-deal", pick, true, () -> {
+      same.run();
+      assertThat(count("SELECT COUNT(*) FROM transfer_dup_pick WHERE fund_tx_id = ?", t)).isZero();
+    });
     inScopeFound(by, tc, "POST", base + t + "/mark-failed", Map.of("reason", "MT5 没有", "confirm", true));
+    inScopeFound(by, tc, "POST", base + t + "/pick-deal", pick);
   }
 
   @Test
