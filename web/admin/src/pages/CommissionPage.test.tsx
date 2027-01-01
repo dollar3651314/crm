@@ -3,7 +3,7 @@ import { LONG, setupUser } from '../testsupport/user';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
-import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
+import { apiError, bodyOf, json, loggedIn, gateFirst, settle } from '../testsupport/api';
 import { money } from './CommissionPage';
 import { clearListState } from '../listState';
 
@@ -114,6 +114,25 @@ describe('B5-5 跳过·数据不完整', () => {
   });
   const LIST = '/api/admin/commission/skipped-deals?size=20';
   const RECALC = '/api/admin/commission/deals/7001/recalc';
+
+  // crm-latest-request#1：进页面那次（不带账号）压住不回，按账号查的先回来；等只在新回应里的 7009，再放行旧的——7001 不被盖回来
+  it('后发先至：进页面那次后回来，不盖掉按账号查的结果', async () => {
+    const user = setupUser();
+    const g = gateFirst(() => json({ items: [sk(7001)], total: 1, size: 20, next: null }));
+    loggedIn({
+      [LIST]: g.handler,
+      [`${LIST}&login=880009`]: () => json({ items: [sk(7009, { login: 880009 })], total: 1, size: 20, next: null }),
+    }, { ...ME, perms: ['FY-05', 'FY-07'] });
+    renderAt('/commission?tab=skipped');
+    await waitFor(() => expect(g.calls()).toBe(1), LONG);
+    await user.type(screen.getAllByLabelText('交易账号')[0], '880009');
+    await user.click(screen.getByRole('button', { name: '查询' }));
+    expect(await screen.findByTestId('recalc-7009', {}, LONG)).toBeInTheDocument();
+    g.release();
+    await settle();
+    expect(screen.getByTestId('recalc-7009')).toBeInTheDocument();
+    expect(screen.queryByTestId('recalc-7001')).toBeNull();
+  });
 
   it('AC-11-64：列出跳过的成交，按账号筛选带 login；重新计算要原因 + 二次确认，发出 {reason, confirm:true}，成功后刷新', async () => {
     const user = setupUser();

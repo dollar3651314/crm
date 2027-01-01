@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Input, Segmented, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
@@ -9,6 +9,7 @@ import { SkippedTab } from './SkippedTab';
 import { CommissionWithdrawalsTab } from './CommissionWithdrawalsTab';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { PageHead, SubNav } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 后台「佣金与日结」：五个标签——佣金明细（第 5 批 B5-2）、未配返佣（crm-proto-gap-2 H10，原型 commission › 未配返佣：只列成交时用户组 / 产品还没配返佣、记 0 的明细）、
@@ -103,14 +104,15 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
 
   const clearRows = () => { setRows([]); setTotal(0); setStats(null); setNext(null); };
   // 只认最后一次请求的回应：一进页面的那次（不带筛选）比按成交号查的那次回来得晚时，不能把筛选结果盖掉
-  // （#270 CI commission.spec：按成交号查到 3 条，又被晚到的第一页 8 条盖掉）
-  const seq = useRef(0);
+  // （#270 CI commission.spec：按成交号查到 3 条，又被晚到的第一页 8 条盖掉）；crm-latest-request#1 换成共用的 useLatestRequest，"加载更多"接在当前这一轮后面
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
-    const mine = ++seq.current;
-    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    const live = after ? latest.join() : latest.begin();
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行；在途的旧请求作废了、它的 finally 不再清 loading，这里清（#322 审查 🟢1）
     if (tooLong) {
       clearRows();
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -129,22 +131,22 @@ function ItemsTab({ noRule = false }: { noRule?: boolean }) {
       if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
       if (noRule) qs.set('unconfigured', 'true');
       const p = await api<Page>(`/api/admin/commission/items?${qs.toString()}`);
-      if (mine !== seq.current) return;
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setTotal(p.total);
       setStats(p.stats);
       setNext(p.next);
     } catch (e) {
-      if (mine !== seq.current) return;
+      if (!live()) return;
       // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
       if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
-      if (mine === seq.current) setLoading(false);
+      if (live()) setLoading(false);
     }
     // span 是对象，按里面的值比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canView, filter, t, span.span, span.from, span.to, tooLong, noRule]);
+  }, [canView, filter, t, span.span, span.from, span.to, tooLong, noRule, latest]);
 
   useEffect(() => { void load(); }, [load]);
 

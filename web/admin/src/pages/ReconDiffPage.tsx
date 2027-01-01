@@ -9,6 +9,7 @@ import { at } from './CustomerPage';
 import { useNarrow } from '../hooks';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 资金管理 › 对账差异（第 6 批 B6-3，W⑬-1）：看要 ZJ-09，领取 / 放回 / 认领 / 核实后标已处理 / 发起扣回调账要 ZJ-06。
@@ -125,11 +126,14 @@ export function ReconDiffPage() {
   }, [t, canView]);
   useEffect(() => { void loadBatches(); }, [loadBatches]);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     // B6-9b：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示（看一批时不带时间段，不拦）
     if (!batch && rangeTooLong(span)) {
       setRows([]); setRange(null); setTotal(0); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true); setError('');
@@ -149,6 +153,7 @@ export function ReconDiffPage() {
       }
       if (query) qs.set('q', query);
       const p = await api<Page>(`/api/admin/recon/diffs?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setStats(p.stats as Partial<Stats>);
       const st = p.stats as { from?: string | null; to?: string };
@@ -156,10 +161,11 @@ export function ReconDiffPage() {
       setTotal(p.total); setNext(p.next);
     } catch (e) {
       // B6-9b：第一页出错时不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
-    } finally { setLoading(false); }
-  }, [t, canView, status, party, type, span, query, batch]);
+    } finally { if (live()) setLoading(false); }
+  }, [t, canView, status, party, type, span, query, batch, latest]);
   useEffect(() => { void load(); }, [load]);
   // 空状态（LB-8 / B6-9b）：说明只显示所选时间段；有筛选时"没有符合筛选的结果"+ 清除筛选（时间段、状态、对方、类型、搜索一起回默认，看一批的用批次那边的"清掉"）
   const clearFilters = () => { setStatus(undefined); setParty(undefined); setType(undefined); setQ(''); setQuery(''); setSpan({}); };

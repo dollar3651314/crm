@@ -8,6 +8,7 @@ import { NoPermission } from './StaffPage';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { PageHead } from '../components/PageHead';
 import { Kpis } from '../components/ListBits';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * IB 申请（第 5 批 B5-6；说明书 07 ⑦-1～⑦-18，原型 截图-后台-升级为IB / 销售发起升级 / IB邀请申请单）：
@@ -278,21 +279,25 @@ export function IbApplyWizard() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [requestId] = useState(() => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random()}`));
+  const latest = useLatestRequest();
   const load = useCallback(async (r: string, tp: boolean, plan?: number, first?: boolean) => {
+    const live = latest.begin();
     setError('');
     try {
       const pa = first ? null : parentArg(r, tp);
       const x = await api<Preview>(`/api/admin/ib/apply/preview?customerId=${id}${pa === null ? '' : `&parent=${pa}`}${plan ? `&planId=${plan}` : ''}`);
+      if (!live()) return null;
       setP(x);
       setValues(toValues(x.rows));
       if (first && x.parent) setRef(x.parent.ibNo);
       if (first && !x.parent) setTop(true);
       return x;
     } catch (e) {
+      if (!live()) return null;
       setError(errorText(t, e));
       return null;
     }
-  }, [id, t]);
+  }, [id, t, latest]);
   useEffect(() => {
     void load('', false, undefined, true);
   }, [load]);
@@ -564,10 +569,13 @@ export function IbAppsPage() {
   const [span, setSpan] = useSpanState('ibapps');
   const tooLong = rangeTooLong(span);
   const clearRows = () => { setRows([]); setNext(null); setTotal(0); setRange(null); setStats(null); };
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
+    const live = after ? latest.join() : latest.begin();
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
     if (tooLong) {
       clearRows();
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -584,6 +592,7 @@ export function IbAppsPage() {
       if (source) qs.set('source', source);
       if (after) qs.set('after', after);
       const p = await api<Page<ListRow>>(`/api/admin/ib/applications?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setNext(p.next);
       setTotal(p.total);
@@ -591,14 +600,15 @@ export function IbAppsPage() {
       setStats(p.stats ?? null);
     } catch (e) {
       // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
     // span 是对象，按里面的值比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, status, source, span.span, span.from, span.to, tooLong]);
+  }, [t, status, source, span.span, span.from, span.to, tooLong, latest]);
   useEffect(() => {
     if (can(me, 'SP-08') && !no) void load();
   }, [me, load, no]);

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Input, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { ReasonModal } from './StaffPage';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 第 6 批 B6-11b 客户档案的两张卡片（原型 内部后台.html 客户档案"银行和钱包地址""备注"两个标签；现在的档案页是一列卡片，照现有写法做成卡片）：
@@ -27,17 +28,22 @@ export function AddressCard({ customerId, canBlock }: { customerId: number; canB
   const [error, setError] = useState('');
   const [target, setTarget] = useState<AddressRow | null>(null);
   const [done, setDone] = useState('');
+  const latest = useLatestRequest();
   const load = useCallback(async () => {
+    const live = latest.begin();
     setLoading(true);
     setError('');
     try {
-      setRows((await api<{ items: AddressRow[] }>(`/api/admin/customers/${customerId}/withdraw-addresses`)).items);
+      const p = await api<{ items: AddressRow[] }>(`/api/admin/customers/${customerId}/withdraw-addresses`);
+      if (!live()) return;
+      setRows(p.items);
     } catch (e) {
+      if (!live()) return;
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [customerId, t]);
+  }, [customerId, t, latest]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -91,19 +97,20 @@ export function NoteCard({ customerId }: { customerId: number }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const seq = useRef(0);
+  const latest = useLatestRequest();
   const load = useCallback(async (after: string | null) => {
-    const my = ++seq.current;
+    const live = after ? latest.join() : latest.begin();
     setError('');
     try {
       const p = await api<{ items: NoteRow[]; next: string | null }>(`/api/admin/customers/${customerId}/notes?size=20${after ? `&after=${encodeURIComponent(after)}` : ''}`);
-      if (my !== seq.current) return;
+      if (!live()) return;
       setItems((old) => (after ? [...old, ...p.items] : p.items));
       setNext(p.next);
     } catch (e) {
-      if (my === seq.current) setError(errorText(t, e));
+      if (!live()) return;
+      setError(errorText(t, e));
     }
-  }, [customerId, t]);
+  }, [customerId, t, latest]);
   useEffect(() => {
     void load(null);
   }, [load]);

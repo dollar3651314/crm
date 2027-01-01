@@ -32,3 +32,22 @@ export const loggedIn = (extra: Record<string, Handler> = {}, me: object = ME) =
 /** 发到这个网址的请求体（只算带正文的 POST；同一网址的 GET 不算） */
 export const bodyOf = (f: ReturnType<typeof stubApi>, url: string) =>
   f.mock.calls.filter(([u, init]) => u === url && (init as RequestInit | undefined)?.body !== undefined).map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+
+/**
+ * 后发先至用（crm-latest-request#1）：这个网址的第一次请求压住，release() 之前不回；之后的请求照常回。
+ * 用法：const g = gateFirst(() => json(旧的)); loggedIn({ [URL]: g.handler, [URL + '&筛选']: () => json(新的) });
+ *   改筛选 → 等"只有新回应才会带来的变化"（新回应独有的行 / 数）→ g.release() → 再核页面还是新的。
+ */
+export function gateFirst(h: Handler) {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  let calls = 0;
+  const handler: Handler = (init) => {
+    calls += 1;
+    return calls === 1 ? gate.then(() => h(init)) : h(init);
+  };
+  return { handler, release: () => release(), calls: () => calls };
+}
+
+/** 放行后给回应一点时间落到页面上（旧回应要是会写，这段时间里就写了） */
+export const settle = () => new Promise((r) => setTimeout(r, 100));

@@ -3,7 +3,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
-import { ME, apiError, bodyOf, json, loggedIn } from '../testsupport/api';
+import { ME, apiError, bodyOf, gateFirst, json, loggedIn, settle } from '../testsupport/api';
+import { AddressCard, NoteCard } from './CustomerActions';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
 
@@ -1026,3 +1027,65 @@ async function pickOption(title: string) {
   }, LONG);
   await setupUser().click(el as unknown as HTMLElement);
 }
+
+// crm-latest-request#1：客户档案里按筛选 / 客户加载的块，旧回应后回来不盖掉新的
+describe('crm-latest-request#1 客户档案块后发先至', () => {
+  const xfRow = (id: number, txNo: string) => ({ id, txNo, type: 'WALLET_TO_MT5', status: 'DONE', login: 5100231, toLogin: null, leg: null, amount: 10, mt5Deal: null, reason: null, at: '2026-12-20 09:15:02' });
+  const xfPage = (items: object[]) => json({ items, total: items.length, next: null, stats: { count: items.length, amount: 10, running: 0, failed: 0, from: '2026-11-22', to: '2026-12-21' } });
+
+  test('划转块：进页面那次（近 30 天）后回来，不盖掉近 7 天的结果', async () => {
+    const CS = { ...ME, name: '客服C', perms: ['KH-01', 'KH-17'], dataScope: 'ALL' };
+    const g = gateFirst(() => xfPage([xfRow(1, 'T-OLD-0001')]));
+    loggedIn({
+      '/api/admin/customers/7': () => json(DETAIL),
+      '/api/admin/customers/7/transfers?size=20&span=30d': g.handler,
+      '/api/admin/customers/7/transfers?size=20&span=7d': () => xfPage([xfRow(2, 'T-NEW-0002')]),
+    }, CS);
+    renderAt('/customers/7');
+    const card = await screen.findByTestId('cust-transfers', {}, LONG);
+    await waitFor(() => expect(g.calls()).toBe(1), LONG);
+    const user = setupUser();
+    await user.click(within(card).getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+    expect(await within(card).findByText('T-NEW-0002', {}, LONG)).toBeInTheDocument();
+    g.release();
+    await settle();
+    expect(within(card).getByText('T-NEW-0002')).toBeInTheDocument();
+    expect(within(card).queryByText('T-OLD-0001')).toBeNull();
+  });
+
+  const addr = (ref: number, address: string) => ({ ref, chain: 'TRC20', address, firstUsedAt: '2026-12-01 10:00:00', blocked: false });
+  test('出金地址块：换客户后，上一位客户的地址后回来不盖掉这一位的', async () => {
+    const g = gateFirst(() => json({ items: [addr(1, 'TOLDADDRESS0001')] }));
+    loggedIn({
+      '/api/admin/customers/1/withdraw-addresses': g.handler,
+      '/api/admin/customers/2/withdraw-addresses': () => json({ items: [addr(2, 'TNEWADDRESS0002')] }),
+    }, ME);
+    const { rerender } = render(<Providers><AddressCard customerId={1} canBlock={false} /></Providers>);
+    await waitFor(() => expect(g.calls()).toBe(1), LONG);
+    rerender(<Providers><AddressCard customerId={2} canBlock={false} /></Providers>);
+    const card = screen.getByTestId('cust-address');
+    await waitFor(() => expect(card).toHaveTextContent('TRC20'), LONG);
+    const shown = card.textContent;
+    g.release();
+    await settle();
+    expect(card.textContent).toBe(shown);
+    expect(within(card).getAllByRole('row')).toHaveLength(2);
+  });
+
+  test('备注块：换客户后，上一位客户的备注后回来不盖掉这一位的', async () => {
+    const g = gateFirst(() => json({ items: [{ id: 1, staffName: '客服C', content: '旧客户的备注', at: '2026-12-22 10:00:00' }], total: 1, next: null }));
+    loggedIn({
+      '/api/admin/customers/1/notes?size=20': g.handler,
+      '/api/admin/customers/2/notes?size=20': () => json({ items: [{ id: 2, staffName: '客服C', content: '新客户的备注', at: '2026-12-22 10:00:00' }], total: 1, next: null }),
+    }, ME);
+    const { rerender } = render(<Providers><NoteCard customerId={1} /></Providers>);
+    await waitFor(() => expect(g.calls()).toBe(1), LONG);
+    rerender(<Providers><NoteCard customerId={2} /></Providers>);
+    expect(await screen.findByText('新客户的备注', {}, LONG)).toBeInTheDocument();
+    g.release();
+    await settle();
+    expect(screen.getByText('新客户的备注')).toBeInTheDocument();
+    expect(screen.queryByText('旧客户的备注')).toBeNull();
+  });
+});

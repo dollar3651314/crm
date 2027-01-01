@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 「佣金与日结 › 跳过」（第 5 批 B5-5，FY-05 看、FY-07 重新计算；接口写死 GET /api/admin/commission/skipped-deals、
@@ -48,8 +49,10 @@ export function SkippedTab() {
   const canView = can(me, 'FY-05');
   const canRecalc = can(me, 'FY-07');
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     setLoading(true);
     setError('');
     try {
@@ -58,15 +61,17 @@ export function SkippedTab() {
       if (after) qs.set('after', after);
       if (login.trim()) qs.set('login', login.trim());
       const p = await api<Page>(`/api/admin/commission/skipped-deals?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
+      if (!live()) return;
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [canView, login, t]);
+  }, [canView, login, t, latest]);
 
   useEffect(() => { void load(); }, [load]);
 

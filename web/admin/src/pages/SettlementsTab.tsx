@@ -6,6 +6,7 @@ import { can, useMe } from '../auth/me';
 import { money } from './CommissionPage';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 后台「佣金与日结 › 日结单」（第 5 批 B5-3，FY-05；接口写死 GET /api/admin/commission/settlements）。
@@ -60,11 +61,14 @@ export function SettlementsTab() {
   const canView = can(me, 'FY-05');
   const clearRows = () => { setRows([]); setTotal(0); setStats(null); setNext(null); };
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
     if (tooLong) {
       clearRows();
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -81,20 +85,22 @@ export function SettlementsTab() {
       if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
       if (filter.status) qs.set('status', filter.status);
       const p = await api<Page>(`/api/admin/commission/settlements?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setTotal(p.total);
       setStats(p.stats);
       setNext(p.next);
     } catch (e) {
       // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
     // span 是对象，按里面的值比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canView, filter, t, span.span, span.from, span.to, tooLong]);
+  }, [canView, filter, t, span.span, span.from, span.to, tooLong, latest]);
 
   useEffect(() => { void load(); }, [load]);
 

@@ -8,6 +8,7 @@ import { at } from './CustomerPage';
 import { ReasonModal } from './StaffPage';
 import { PageHead } from '../components/PageHead';
 import { Kpis } from '../components/ListBits';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 后台「风控 › 客户限制」（B4-2）。本批只做限制出金：
@@ -77,11 +78,14 @@ export function RiskPage() {
   const [type, setType] = useState('WITHDRAWAL');
   const canRelease = (r: Row) => (r.type === 'COMMISSION_FREEZE' ? fy : fk);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行和范围提示
     if (rangeTooLong(span)) {
       setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -97,6 +101,7 @@ export function RiskPage() {
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       const p = await api<Page>(`/api/admin/risk/restrictions?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
       setOlder(p.stats?.olderActive ?? 0);
@@ -105,12 +110,13 @@ export function RiskPage() {
       setNext(p.next);
     } catch (e) {
       // 第一页出错不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0); setCards(null); }
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [canView, status, span, t]);
+  }, [canView, status, span, t, latest]);
 
   useEffect(() => { void load(); }, [load]);
 

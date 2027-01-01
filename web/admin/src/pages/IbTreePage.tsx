@@ -8,6 +8,7 @@ import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { QuotaTable, rowCheck, type IbView, type RowView } from './IbApplyPage';
 import { PageHead, subNavTabBar } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * IB 列表、IB 详情下钻、换上级（第 5 批 B5-7；说明书 10 ⑩-1～⑩-2b，R-10-01～R-10-10a）：
@@ -329,10 +330,13 @@ function IbList() {
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const tooLong = rangeTooLong(span);
   const spanOn = !!span.span && span.span !== 'all';
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    const live = after ? latest.join() : latest.begin();
     if (tooLong) {
       setRows([]); setRange(null); setTotal(0); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -351,6 +355,7 @@ function IbList() {
       if (status) qs.set('status', status);
       if (after) qs.set('after', after);
       const p = await api<Page<IbRow>>(`/api/admin/ib/list?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setNext(p.next);
       setTotal(p.total);
@@ -358,12 +363,13 @@ function IbList() {
       setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
     } catch (e) {
       // 第一页出错不留上一次的行（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [t, q, level, planId, status, span, tooLong]);
+  }, [t, q, level, planId, status, span, tooLong, latest]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -409,7 +415,9 @@ function OrderList() {
   const [status, setStatus] = useState<string | undefined>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
+    const live = after ? latest.join() : latest.begin();
     setLoading(true);
     setError('');
     try {
@@ -418,14 +426,16 @@ function OrderList() {
       if (status) qs.set('status', status);
       if (after) qs.set('after', after);
       const p = await api<Page<OrderRow>>(`/api/admin/ib/move-orders?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setNext(p.next);
     } catch (e) {
+      if (!live()) return;
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [t, status]);
+  }, [t, status, latest]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -468,21 +478,25 @@ function SubIbs({ no }: { no: string }) {
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
+    const live = after ? latest.join() : latest.begin();
     setLoading(true);
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
       if (after) qs.set('after', after);
       const p = await api<Page<IbRow>>(`/api/admin/ib/${encodeURIComponent(no)}/sub-ibs?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setNext(p.next);
     } catch (e) {
+      if (!live()) return;
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [no, t]);
+  }, [no, t, latest]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -501,21 +515,25 @@ function Customers({ no }: { no: string }) {
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
+    const live = after ? latest.join() : latest.begin();
     setLoading(true);
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
       if (after) qs.set('after', after);
       const p = await api<Page<CustomerRow>>(`/api/admin/ib/${encodeURIComponent(no)}/customers?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setNext(p.next);
     } catch (e) {
+      if (!live()) return;
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [no, t]);
+  }, [no, t, latest]);
   useEffect(() => {
     void load();
   }, [load]);

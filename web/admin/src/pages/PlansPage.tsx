@@ -6,6 +6,7 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, useSpanState } from '../components/ListFilters';
 import { PageHead, subNavTabBar } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 后台「返佣 › 返佣方案」（第 5 批 B5-1；原型 内部后台.html 的 plans / qedit 页，说明书 09 ⑨-1～⑨-10）。
@@ -541,10 +542,13 @@ function PlanChains({ p }: { p: PlanDetail }) {
   const [span, setSpan] = useSpanState('plans.chains');
   const tooLong = rangeTooLong(span);
   const spanOn = !!span.span && span.span !== 'all';
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的链
+    const live = after ? latest.join() : latest.begin();
     if (tooLong) {
       setRows([]); setStats({}); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -560,17 +564,19 @@ function PlanChains({ p }: { p: PlanDetail }) {
       if (after) qs.set('after', after);
       if (query) qs.set('q', query);
       const r = await api<Page<ChainView>>(`/api/admin/rebate/plans/${p.id}/chains?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...r.items] : r.items));
       setStats(r.stats);
       setNext(r.next);
     } catch (e) {
       // 第一页出错不留上一次的链（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setStats({}); setNext(null); }
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [p.id, query, t, span, tooLong]);
+  }, [p.id, query, t, span, tooLong, latest]);
   useEffect(() => { void load(); }, [load]);
   if (!loading && !error && !query && !spanOn && !tooLong && rows.length === 0) {
     return <div className="card"><Empty description={t('plans.noChains')} /></div>;
