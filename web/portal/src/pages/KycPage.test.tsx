@@ -306,7 +306,7 @@ test('AC-02-58 双击只发 1 个请求；进度和预估；408 / 断开后文�
   await act(async () => FakeXhr.all[0].upload.onprogress?.({ lengthComputable: true, loaded: 10, total: 100 }));
   expect(screen.getByTestId('upload-progress')).toHaveTextContent('已传 10%');
   await act(async () => FakeXhr.all[0].reply(408, { code: 'UPLOAD_TOO_SLOW' }));
-  expect(await screen.findByTestId('submit-error')).toHaveTextContent('上传太慢或超过 120 秒被中断。你选的文件还在');
+  expect(await screen.findByTestId('submit-error')).toHaveTextContent('上传太慢或超过 300 秒被中断。你选的文件还在');
   await userEvent.click(screen.getByRole('button', { name: '重新提交' }));
   expect(FakeXhr.all).toHaveLength(2);
   expect((FakeXhr.all[1].form!.get('selfie') as File).name).toBe('s2.png');
@@ -320,10 +320,11 @@ test('AC-02-58 双击只发 1 个请求；进度和预估；408 / 断开后文�
   expect(await screen.findByTestId('submit-error')).toHaveTextContent('你有一次提交还在上传');
 });
 
-test('预估：1 秒内不估；按目前速度算剩余秒数，超过 120 秒标慢；时间按服务器偏移显示', () => {
+test('预估：1 秒内不估；按目前速度算剩余秒数，超过 300 秒标慢；时间按服务器偏移显示', () => {
   expect(estimate(10, 100, 500)).toEqual({ pct: 10, secondsLeft: null, slow: false });
   expect(estimate(50, 100, 10_000)).toEqual({ pct: 50, secondsLeft: 10, slow: false });
-  expect(estimate(10, 100, 20_000)).toEqual({ pct: 10, secondsLeft: 180, slow: true });
+  expect(estimate(10, 100, 20_000)).toEqual({ pct: 10, secondsLeft: 180, slow: false }); // 20 + 180 = 200 秒，300 秒以内（120 秒时是慢）
+  expect(estimate(10, 100, 40_000)).toEqual({ pct: 10, secondsLeft: 360, slow: true });
   expect(serverTimeText('2026-12-14T23:30:00', 2)).toBe('2026-12-15 01:30');
   expect(serverTimeText('2026-12-14T23:30:00', null)).toBe('2026-12-14 23:30 UTC');
   expect(serverTimeText(null, 2)).toBe('—');

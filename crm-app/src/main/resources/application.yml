@@ -161,15 +161,17 @@ crm:
   kyc:
     dir: ${CRM_KYC_DIR:./data/kyc}
     # 证件上传的慢速保护（PR #29 第 2 轮 🟡2，SlowUploadValve）：从收完请求头起，超过 max-seconds 断；过了 grace-seconds 平均速度低于
-    # min-bytes-per-second 断（都回 408）。120 秒传完 45 MB 上限要 ≈ 3 Mbps 上行，常见的 2～3 个 5 MB 照片 ≈ 1 Mbps；更慢的网络要分几次传或压缩照片
+    # min-bytes-per-second 断（都回 408）。总时长 Amos 01-01 定从 120 秒放宽到 300 秒（照片照旧不压缩）：300 秒传完 45 MB 上限要 ≈ 1.2 Mbps 上行，3 张 5 MB 照片 ≈ 0.4 Mbps
     # crm-a-batch#1#6（遗留 crm-a-batch-1 第 4 条）：三个数改成可以用环境变量调（CRM_KYC_UPLOAD_MAX_SECONDS / _GRACE_SECONDS / _MIN_BYTES_PER_SECOND），
     # 默认不变。为什么在应用层、不在 Nginx：Nginx 只有"两次收到数据之间"的 client_body_timeout（已设 15 秒），没有平均速度、也没有请求体总时长，
-    # 管不住"每 14 秒发 1 个字节"；Tomcat 这一层能按字节记账（SlowUploadValve）。为什么不调高最低速度：120 秒总时长对正常客户已经是更紧的那道
-    # （5 MB 照片要 ≈ 43 KB/s 才传得完），最低速度只砍"故意慢传"；调到 32 KB/s 也只让占满 4 个名额从 40 KB/s 变成 128 KB/s，挡不住人，反而会断掉
+    # 管不住"每 14 秒发 1 个字节"；Tomcat 这一层能按字节记账（SlowUploadValve）。为什么不调高最低速度：300 秒总时长对正常客户已经是更紧的那道
+    # （3 张 5 MB 照片要 ≈ 51 KB/s 才传得完），最低速度只砍"故意慢传"；调到 32 KB/s 也只让占满 4 个名额从 40 KB/s 变成 128 KB/s，挡不住人，反而会断掉
     # 弱网下传小文件的正常客户。真正挡多账号的是"每个账号同时 1 个"（KycUploadGuard）和注册按地址限数（下面 portal.register）。
-    # 改了 max-seconds 要同时改门户 web/portal/src/config/limits.ts 的 KYC_UPLOAD_MAX_SECONDS（"按这个速度会超时"的提示用它）
+    # 改了 max-seconds 要同时改门户 web/portal/src/config/limits.ts 的 KYC_UPLOAD_MAX_SECONDS（"按这个速度会超时"的提示用它）和 deploy/compose.yml、deploy/compose.prod.yml 里的默认值
+    # （web/portal/src/config/limits.test.ts 核四处一致）。上传路上别的超时都是"两次收到数据之间"、不是总时长，不会比它先断：Nginx client_body_timeout 15 秒、
+    # Tomcat 读超时（connectionTimeout，没配 = 60 秒）；Nginx 的 proxy_read_timeout / proxy_send_timeout 见 web/nginx.conf 的 @kyc_upload
     upload:
-      max-seconds: ${CRM_KYC_UPLOAD_MAX_SECONDS:120}
+      max-seconds: ${CRM_KYC_UPLOAD_MAX_SECONDS:300}
       grace-seconds: ${CRM_KYC_UPLOAD_GRACE_SECONDS:10}
       min-bytes-per-second: ${CRM_KYC_UPLOAD_MIN_BYTES_PER_SECOND:10240}
       # crm-a-batch#1#9：三个数启动时核对（KycUploadConfig.check）：总时长 2～3600 秒、宽限期 1 秒到小于总时长、速度 1 字节～100 MB / 秒，不对 crm-app 起不来

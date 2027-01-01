@@ -2688,7 +2688,7 @@ TOOL_REPO=dollar3651314/crm
 # 工具版本号（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：只增不减，安全相关的改动（门禁、校验、tool-verify 本身）加 1。
 # tool-verify 拒绝换成读不到这一行的工具（这一行加进来之前的都是）和版本号比本机小的工具：受信分支上的旧提交也不能把有漏洞的旧工具装回去。
 # 这一行必须正好一行、顶格、只有数字（tool-verify 按 ^TOOL_SERIAL=[0-9]{1,9}$ 读下载的那份）
-TOOL_SERIAL=3
+TOOL_SERIAL=4
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
@@ -2805,8 +2805,8 @@ except Exception:
 # crm-compose-gate#5（#305 方案第 4 轮 B 第 4 节）：镜像标签可能被攻破镜像的人写，换进来的编排只认这版工具里写死的 sha256（同一提交的
 # deploy/compose.yml、deploy/compose.prod.yml；scripts/paste-block.test.mjs 核两者一致，改编排不改这里 CI 就红）。标签里的 .sha256 只当提示。
 # 编排改了以后的顺序：先 crm tool-verify 换工具（新值跟着进来），再 crm update-compose
-KNOWN_COMPOSE_TEST=e1ff62cdcd4233d1445663c5c2c9df933e11043f6881c25fec93ad573a22b82c
-KNOWN_COMPOSE_PROD=f524e9ec9616129455f847980a3b1346287bac055c8e6690aba0868b240c2fe3
+KNOWN_COMPOSE_TEST=9c5e6a50fd17ac2604e033f76d29d8598f3c6443ceb19b87c63632c757194ab0
+KNOWN_COMPOSE_PROD=b429543c8bcf054375bda806a3fe234d66cc4493c5caf16e8cacdfeeebb7b8d6
 COMPOSE_TAG_TEST=app.crm.deploy-compose
 COMPOSE_TAG_PROD=app.crm.deploy-compose-prod
 known_compose() { if [ "$(deploy_mode)" = production ]; then printf '%s' "$KNOWN_COMPOSE_PROD"; else printf '%s' "$KNOWN_COMPOSE_TEST"; fi; }
