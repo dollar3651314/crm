@@ -653,7 +653,8 @@ public class TransferService {
                 + ". Nothing was changed automatically; the order is waiting for a manual check and the frozen amount stays."));
   }
 
-  private void notifySuccess(FundTx f, WalletOps.State state) {
+  /** 划转完成的站内信（同单号多笔选一笔通过时 {@link TransferDupPickService#approved} 也用；调用方已锁客户行） */
+  void notifySuccess(FundTx f, WalletOps.State state) {
     if (f.type() == FundTxType.WALLET_TO_MT5) {
       customers.addNotice(f.customerId(), "E-16", "划转完成", "Transfer completed",
           "已从钱包划转 " + money(f.amount()) + " 到交易账号 " + f.login() + "。",
@@ -798,6 +799,8 @@ public class TransferService {
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);
       if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标完成");
+      // 资金第 4 条：同单号多笔选一笔待复核时不能再标完成（复核通过会按选中的那笔记完成）
+      if (TransferDupPickService.pendingLocked(jdbc, id)) throw TransferDupPickService.pendingExists();
       WalletOps.State state = null;
       if (f.type() == FundTxType.WALLET_TO_MT5) state = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
       else if (f.type() == FundTxType.MT5_TO_WALLET) state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
@@ -822,6 +825,7 @@ public class TransferService {
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);
       if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标失败");
+      if (TransferDupPickService.pendingLocked(jdbc, id)) throw TransferDupPickService.pendingExists();
       FundTx after = funds.transition(id, FundTxStatus.FAILED, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
           String.valueOf(id), "资金单标失败", before(f), after(after), Map.of("reason", why, "stillFrozen", f.type() == FundTxType.WALLET_TO_MT5),

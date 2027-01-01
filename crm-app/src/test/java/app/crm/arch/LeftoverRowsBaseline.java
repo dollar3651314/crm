@@ -27,9 +27,10 @@ final class LeftoverRowsBaseline {
   /** 冻结时的条目数、总行数（只许变小，LeftoverRowsGuardTest 核） */
   /** 127 → 128：Amos 2026-12-24 同意第二批 3 条（新增 2 个类，IbPromoDbTest 已删），见 #145 PR 正文"第二批"一节；之后照旧只许变小 */
   /** 128 → 129：crm-transfer-child-manual#1 新类 TransferChildManualDbTest（主会话 2026-12-29 批准，依据 Amos 2026-12-24 授权） */
-  static final int FROZEN_ENTRIES = 129;
+  /** 129 → 130：资金第 4 条新类 TransferDupPickTest（主会话 2027-01-01 批准，依据 Amos 2026-12-24 授权：复核通过结算写只增表 wallet_ledger，全类共用 1 个客户） */
+  static final int FROZEN_ENTRIES = 130;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
-  static final int FROZEN_TOTAL = 4872; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）
+  static final int FROZEN_TOTAL = 4873; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；资金第 4 条 TransferDupPickTest 主会话批准 +1（→ 4873）
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -85,6 +86,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.admin.auth.TopUpMakeupTest", "customer", 21, "staff", 1),
       // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
       e("app.crm.admin.auth.TopUpPayoutReconTest", "customer", 11, "staff", 16, "fund_tx", 33, ACTIVE, 3),
+      // 资金第 4 条（主会话 2027-01-01 批准，依据 Amos 2026-12-24 授权）：复核通过结算写只增的 wallet_ledger，全类共用的 1 个客户删不掉
+      e("app.crm.admin.auth.TransferDupPickTest", "customer", 1),
       e("app.crm.admin.auth.TransferRejudgeTest", "customer", 4, "staff", 6, "fund_tx", 5),
       e("app.crm.customer.FirstDepositDbTest", "customer", 9, "fund_tx", 47),
       e("app.crm.customer.internal.CustomerNoClashTest", "customer", 10),

@@ -60,6 +60,12 @@ public interface ReconDiffs {
    * <b>可能影响佣金</b>（登录号、类型、时间变了没有自动扣回或补算的路径，#228 审查 🟡3），核实后处理，处理完标已处理。
    */
   String DEAL_CONFLICT = "DEAL_CONFLICT";
+  /**
+   * MT5 同单号多笔、财务选了其中一笔记完成后剩下的那几笔（资金第 4 条，Amos 01-01 定；crm-batch-b#1）：复核通过时每笔记一条，
+   * ref_no = 这笔的 deal 号，server_day = 通过那一刻的服务器日，fund_tx_id = 那张划转单，party_amount = 这笔按 crm 方向的金额，detail 写选中的是哪一笔。
+   * <b>不自动退款</b>：多出来的钱在 MT5 上，人工核实处理（例如在 MT5 后台冲回）后核实标已处理。
+   */
+  String MT5_DUP_DEAL = "MT5_DUP_DEAL";
 
   // ---- 恢复点之后的孤儿差异（第 7 批 B7-5，R-43-08；server_day = 对方记录时刻的服务器日；对方有、库里没有对应单子）
   /** TopUP 付款库里没有（财务导入 TopUP 后台导出的付款清单比出来；处理中、审核中的也算）：ref_no = TopUP 提现号，crm_amount = 付款金额（多拿的钱） */

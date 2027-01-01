@@ -72,6 +72,8 @@ class TableOwnershipTest {
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"),
       // 第 3 批 B3-1 / B3-2 登记：入金地址归 payment（DepositAddressService），资金单归 funds（FundTxService）
       Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"), Map.entry("withdraw_address_block", "funds"),
+      // 资金第 4 条（crm-batch-b#1，V81）：MT5 同单号多笔选一笔记完成的待复核记录归 funds（TransferDupPickService 唯一写入口）
+      Map.entry("transfer_dup_pick", "funds"),
       // 第 3 批 B3-3 登记（V24）：回调记录归 payment（技术方案 1.4"payment = 支付接口层"、5.7 / 5.8 每次回调记一行）；
       // 业绩事件归 sales（1.4"sales 管分配段、业绩事件、业绩日快照"、7.7）。别的模块写 perf_event（回调入账、以后返佣引擎）经 sales 的 api，不加例外
       Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"), Map.entry("perf_daily", "sales"),

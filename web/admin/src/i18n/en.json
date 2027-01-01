@@ -161,6 +161,13 @@
     "rebindWhere": "The code will be sent to {{email}}. Bind before {{deadline}} (server time)."
   },
   "err": {
+    "TICKET_REQUIRED": "Pick one MT5 deal.",
+    "NOT_DUP": "Only a wallet ↔ MT5 transfer waiting for manual handling because of duplicate MT5 deals can have one deal picked (it may already be marked done or failed). Please refresh.",
+    "NOT_DUP_NOW": "MT5 no longer returns several deals for this order number. Refresh and handle the order as it is now.",
+    "NOT_SENT": "This order was never sent, so MT5 has no deal for it.",
+    "PICK_PENDING": "This order already has a pick waiting for review. Wait until that review ends (or is withdrawn).",
+    "TICKET_AMOUNT": "The amount of the picked deal does not match the order. Pick a deal whose amount matches.",
+    "TICKET_NOT_FOUND": "The picked deal is not among the deals MT5 returns for this order number. Please refresh.",
     "AMOUNT_INVALID_TOO_LARGE": "The amount is too large. The maximum per request is {{max}}",
     "NOT_IB": "This customer is not an IB; commission cannot be frozen",
     "WALLET_KIND_INVALID": "Wallet must be main or commission",
@@ -1800,6 +1807,19 @@
     "confirm": "Confirm",
     "warnDone": "Marking done settles the transfer and writes a high-risk audit entry.",
     "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount (including leg 2 of an account transfer) stays frozen until the daily reconciliation confirms MT5 has no such deal.",
+    "pickDeal": {
+      "open": "Pick one deal",
+      "title": "Duplicate MT5 deals: pick one to complete",
+      "warn": "Another colleague with the same permission must approve this in the approval center: the order is then completed with the deal you picked; the other deals become reconciliation differences for manual handling. Nothing is refunded automatically.",
+      "order": "Order {{no}}, amount {{amount}}. Deals MT5 now returns for this order number:",
+      "deal": "Deal {{ticket}} · amount {{profit}}",
+      "noMatch": "amount does not match, cannot be picked",
+      "notDup": "MT5 no longer returns several deals; handle the order as it is now.",
+      "pending": "This order already has a pick waiting for review (approval {{no}}). Submit again after that review ends.",
+      "needTicket": "Pick a deal whose amount matches",
+      "submit": "Submit for review",
+      "sent": "Submitted for review, approval {{no}}. The order is completed only after another colleague approves."
+    },
     "total": "{{n}} records",
     "more": "Load more",
     "txNo": "No.",
@@ -2408,6 +2428,7 @@
     },
     "type": {
       "MT5_NON_CRM_BALANCE": "MT5 back-office balance (comment not CRM#)",
+      "MT5_DUP_DEAL": "Extra MT5 deal with the same order number (another one was picked)",
       "MT5_MISSING": "In CRM, missing in MT5",
       "CRM_NOT_DONE": "In MT5, not completed in CRM",
       "AMOUNT_MISMATCH": "Amount mismatch",
