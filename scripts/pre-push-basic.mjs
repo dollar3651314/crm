@@ -3,12 +3,19 @@
 // 步骤不在这里另抄：直接读 .github/workflows/ci.yml 的 jobs.basic.steps，按顺序跑每个 run:（bash -e），uses: 的步骤（检出、装 node、上传报告、gitleaks）跳过并列出。
 // 环境变量和 CI 一样给：BASE_REF（默认 staging）、HEAD_REF（默认当前分支）、PR_BODY（默认空）。
 // 用法：node scripts/pre-push-basic.mjs [--base staging] [--with-npm] [--list] [--body <PR 正文文件>]
+//       node scripts/pre-push-basic.mjs --sync-vitest [--base staging] [--merge <同步合并提交>]
+//   --sync-vitest（crm-tools#1；问题索引 CI与测试设施 #264 / #268 那一行第 3 次：同步 staging 后前端用例没跟上，#264、#268、#332 都是 CI 才拦住）：
+//     只跑这一项、不跑 basic。找最近一次"把 <base> 合进来"的合并提交（或 --merge 指定），算出本分支这边和 <base> 那边从分叉点起各改了哪些文件，
+//     web/admin、web/portal 里两边都碰过的文件用 `vitest related --run` 跑依赖它们的用例；<base> 那边碰过这个前端时，本分支改过的 vitest 文件也一起跑
+//     （#264：staging 改了文案、本 PR 新写的断言还是旧字）；两边都碰过 src/ 以外的文件（package.json、vite.config.ts…）或 src/setupTests 时整套跑。
+//     两边没有都碰过同一个前端 → 打印"跳过"、退出码 0。要先装好 web/<app>/node_modules（npm ci --prefix web/<app>）。
 //   --body：PR 正文（Markdown 文件）当 PR_BODY 给读正文的检查（check-shrink-only、check-revert-proof）；不给时用环境变量 PR_BODY，再没有就是空
 //   --with-npm：也跑 npm ci / npm audit（要联网，默认跳过：本机 scripts/node_modules 已装好时不用重装）
 //   --list：只列要跑的步骤，不跑
 // 先在本机准备好：git fetch origin <base>；scripts/node_modules 装好（npm ci --prefix scripts --ignore-scripts）。
 // 退出码：全部通过 0；有步骤失败 1（失败的照样跑完后面的，最后列出）；参数错 2。
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
@@ -29,16 +36,104 @@ export function shouldRun(step, withNpm) {
   return true;
 }
 
+export const FRONT_APPS = ['admin', 'portal'];
+export const isVitestFile = (p) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(p);
+
+/**
+ * 同步后要跑哪些前端用例（crm-tools#1）。ours / theirs：本分支 / base 从分叉点起改过的文件（仓库相对路径）；exists(p)：文件在当前工作区还在不在。
+ * 返回 { 应用名: { full: true, why: [...] } | { full: false, files: [应用内相对路径], both: [...] } }；没有的应用 = 跳过。
+ */
+export function planSyncVitest(ours, theirs, exists = () => true) {
+  const plan = {};
+  for (const app of FRONT_APPS) {
+    const pre = `web/${app}/`;
+    const inApp = (p) => p.startsWith(pre) && !p.includes('/node_modules/');
+    const mine = [...new Set(ours.filter(inApp))];
+    const other = new Set(theirs.filter(inApp));
+    if (!mine.length || !other.size) continue;
+    const both = mine.filter((p) => other.has(p)).sort();
+    const why = both.filter((p) => !p.startsWith(`${pre}src/`) || /\/setupTests\.[cm]?[jt]sx?$/.test(p));
+    if (why.length) {
+      plan[app] = { full: true, why };
+      continue;
+    }
+    const files = [...new Set([...both, ...mine.filter(isVitestFile)])].filter(exists).map((p) => p.slice(pre.length)).sort();
+    if (files.length) plan[app] = { full: false, files, both };
+  }
+  return plan;
+}
+
+/** run(args) → { status, stdout }（git）。找最近一次把 baseRef 合进来的合并提交：第一父链上、第二个父提交在 baseRef 里的合并；没有返回 null */
+export function findSyncMerge(run, baseRef, merge) {
+  const parentsOf = (c) => run(['rev-list', '--parents', '-n', '1', c]).stdout.trim().split(/\s+/).slice(1);
+  const cands = merge ? [merge] : run(['rev-list', '--first-parent', '--merges', 'HEAD', `^${baseRef}`]).stdout.split('\n').filter(Boolean);
+  for (const m of cands) {
+    const p = parentsOf(m);
+    if (p.length !== 2) continue;
+    if (merge || run(['merge-base', '--is-ancestor', p[1], baseRef]).status === 0) return { merge: m, ours: p[0], theirs: p[1] };
+  }
+  return null;
+}
+
+/** --sync-vitest 的主体：返回退出码。cwd 仓库根；log 打印 */
+export function syncVitest({ cwd, base = 'staging', merge = null, log = console.log }) {
+  const run = (args) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    return { status: r.status, stdout: r.stdout ?? '' };
+  };
+  const baseRef = run(['rev-parse', '--verify', '-q', `origin/${base}`]).status === 0 ? `origin/${base}` : base;
+  const m = findSyncMerge(run, baseRef, merge);
+  if (!m) {
+    log(`跳过：当前分支上找不到把 ${baseRef} 合进来的合并提交（还没同步过，或用了 rebase；要指定就加 --merge <提交>）`);
+    return 0;
+  }
+  const mb = run(['merge-base', m.ours, m.theirs]).stdout.trim();
+  const names = (a, b) => run(['diff', '--name-only', a, b]).stdout.split('\n').filter(Boolean);
+  const ours = [...names(mb, m.ours), ...names(m.merge, 'HEAD')];
+  const theirs = names(mb, m.theirs);
+  const plan = planSyncVitest(ours, theirs, (p) => existsSync(join(cwd, p)));
+  log(`同步合并 ${m.merge.slice(0, 8)}（本分支 ${m.ours.slice(0, 8)} + ${baseRef} ${m.theirs.slice(0, 8)}，分叉点 ${mb.slice(0, 8)}）`);
+  const apps = Object.keys(plan);
+  if (!apps.length) {
+    log('跳过：两边没有都碰过同一个前端（web/admin、web/portal），不用跑 vitest');
+    return 0;
+  }
+  let bad = 0;
+  for (const app of apps) {
+    const dir = join(cwd, 'web', app);
+    const bin = join(dir, 'node_modules', '.bin', 'vitest');
+    const p = plan[app];
+    if (!existsSync(bin)) {
+      log(`失败  web/${app}：没装依赖，先跑 npm ci --prefix web/${app}`);
+      bad++;
+      continue;
+    }
+    const args = p.full ? ['run'] : ['related', '--run', '--passWithNoTests', ...p.files];
+    log(p.full ? `web/${app}：两边都碰过 ${p.why.join('、')}，整套跑` : `web/${app}：两边都碰过 ${p.both.length ? p.both.join('、') : '（无，只跑本分支改过的用例）'}；vitest related ${p.files.join(' ')}`);
+    const r = spawnSync(bin, args, { cwd: dir, stdio: 'inherit' });
+    if (r.status === 0) log(`通过  web/${app}`);
+    else {
+      log(`失败  web/${app}（退出码 ${r.status}）`);
+      bad++;
+    }
+  }
+  return bad ? 1 : 0;
+}
+
 function main(argv) {
   let base = 'staging';
   let withNpm = false;
   let list = false;
   let body = process.env.PR_BODY ?? '';
+  let sync = false;
+  let merge = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--base' && argv[i + 1]) base = argv[++i];
     else if (a === '--with-npm') withNpm = true;
     else if (a === '--list') list = true;
+    else if (a === '--sync-vitest') sync = true;
+    else if (a === '--merge' && argv[i + 1]) merge = argv[++i];
     else if (a === '--body' && argv[i + 1]) body = readFileSync(argv[++i], 'utf8');
     else {
       console.error(`不认识的参数 ${a}（用法见文件开头）`);
@@ -46,6 +141,7 @@ function main(argv) {
     }
   }
   const root = fileURLToPath(new URL('..', import.meta.url));
+  if (sync) return syncVitest({ cwd: root, base, merge });
   const steps = basicSteps(readFileSync(`${root}.github/workflows/ci.yml`, 'utf8'));
   let head = '';
   try {
