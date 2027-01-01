@@ -15,15 +15,18 @@
 //                                                          旧条目等迁移 PR 一次补齐标记后，CI 改成不带 --base-ref 的全量检查。
 //                                                          发版 PR（目标 main、环境变量 HEAD_REF 正好是 staging）跳过并打印理由：条目在合进 staging 时已经查过。
 //   node scripts/check-leftover-board.mjs --list [--out 文件]   导出所有条目的 CSV（迁移时给人工分档用；--out 写文件，带 BOM 方便 Excel 打开）。
+//   node scripts/check-leftover-board.mjs --print [--ref origin/staging] [--name 显示名] [--now 时间]
+//                                                          直接读 ref 里的遗留文件（不看工作区）生成总表、打印到屏幕；有条目缺标记就不打、退出码 1。
+//                                                          主会话要看总表就跑这个（任何分支上都行，先 git fetch）。推到 staging 时 CI basic 用它写进 Job Summary。
 //   node scripts/check-leftover-board.mjs --write [--ref origin/staging] [--now 时间]
-//                                                          生成总表写进 项目索引/遗留总表.md；有条目缺标记就不写、退出码 1。
-//   node scripts/check-leftover-board.mjs --print [--ref …]   同 --write，但打印到屏幕、不写文件（主会话现场取数）。
+//                                                          读工作区生成总表写进 项目索引/遗留总表.md，本机看；这个文件在 .gitignore 里，不进仓库。
 //   node scripts/check-leftover-board.mjs --migrate 分档.csv [分档2.csv …]
 //                                                          一次性迁移（crm-leftover-board#3）：按 CSV 的"指纹"列给还没标的条目写上【档位 状态】（CSV 要有 指纹、档位、状态 三列，带不带 BOM 都行）。
 //                                                          不猜：没标的条目在 CSV 里找不到、CSV 里的指纹在仓库里找不到、档位或状态写错、同一指纹两个 CSV 给的不一样——
 //                                                          全部列出来、退出码 1、一个文件都不改。写之前自证：每个文件去掉标记后和迁移前逐行一样（行数、每行内容），不一样也不写。
 //   总表开头写"生成于 staging <ref 的版本号>，<UTC 时间>"；工作区里的遗留文件和 ref 不一样时加一句"工作区和它有差别"。
-//   功能 PR 不改总表（主会话每天开一个只刷新总表的 PR，发版 PR 里再刷一次），所以 CI 只跑 --check，不比总表。
+//   总表不进仓库（crm-leftover-board-gen#1，主会话 01-01 选做法 1）：以前每个 PR 都带着改总表，每合一个 PR，其余开着的 PR 就都要在它上面同步一次。
+//   --check 先查 项目索引/遗留总表.md 有没有被 git 跟踪，有就红（不许再提交）；合并时遇到"一边删、一边改"，一律 git rm 掉它。
 //
 // 什么算一条：遗留文件里的表格行（表头行、分隔行除外）、顶格的列表项。HTML 注释、``` 代码块里的不算。
 //
@@ -31,10 +34,12 @@
 //   拦了（反例在 .test.mjs）：没写标记；标记写错（小写档位、E 档、全角空格、"未修复"、少了括号）；标记不在格子开头（写在句子中间）；
 //     一行两个标记；条目写成列表项而不是表格行；新加的文件；行首有空格的表格行；
 //     标记写在序号格或建议格、正文格没标（#281 审查 🟡1 / 🟢3）；省掉行首竖线的表格行（表头分隔行之后、空行之前有竖线的行）、
-//     "+ " 列表项、"1) " 编号项、扩展名大写的 .MD 文件（#281 审查 🟡2）。
+//     "+ " 列表项、"1) " 编号项、扩展名大写的 .MD 文件（#281 审查 🟡2）；
+//     总表 项目索引/遗留总表.md 又被提交（git add 了就算，crm-leftover-board-gen#1）。
 //   拦不了（只能靠审查）：条目写成普通段落、缩进的列表项（含列表项下的续行）、写进 HTML 注释或代码块；
 //     没有表头分隔行、也没有行首竖线的"表格"（Markdown 本身也不认它是表格）；扩展名不是 .md 的文件（.markdown、.txt）；
-//     档位定错（脚本不知道该是几档）；状态改成已修但其实没修；标题写得看不懂。
+//     档位定错（脚本不知道该是几档）；状态改成已修但其实没修；标题写得看不懂；
+//     把生成的总表换个文件名或路径提交（只认 项目索引/遗留总表.md 这一个路径）。
 import { readFileSync, readdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -232,6 +237,27 @@ export function leftoverFiles(root) {
   return out.sort();
 }
 
+/**
+ * 直接读某个 git 版本（ref）里的遗留文件，不看工作区（crm-leftover-board-gen#1：总表不再进仓库，`--print --ref origin/staging` 在任何分支上都能拿到
+ * staging 上最新的总表）。文件挑法同 {@link leftoverFiles}：遗留目录下所有扩展名是 .md（不分大小写）的文件，按路径排序。
+ */
+export function filesAt(root, ref) {
+  const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const files = git('ls-tree', '-r', '--name-only', '-z', ref, '--', LEFT_DIR).split('\0')
+    .filter((f) => f && f.toLowerCase().endsWith('.md')).sort();
+  return { files, read: (f) => git('show', `${ref}:${f}`) };
+}
+
+/** 总表文件有没有被 git 跟踪（crm-leftover-board-gen#1 起不许再提交：每个 PR 都带着改，其余开着的 PR 就都要同步一次） */
+export function boardTracked(root) {
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', BOARD], { cwd: root, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 模块名 = 遗留目录下第一层文件夹；直接放在遗留目录下的算"其他" */
 export function moduleOf(file) {
   const rest = file.slice(LEFT_DIR.length + 1).split('/');
@@ -263,11 +289,12 @@ export function newOnly(problems, items, baseText) {
 }
 
 /** 读整个遗留目录：返回 { items（带 file、module、fp）, problems（带 file） } */
-export function collect(root) {
+export function collect(root, at = null) {
   const items = [];
   const problems = [];
-  for (const file of leftoverFiles(root)) {
-    const r = parseFile(readFileSync(join(root, file), 'utf8'));
+  const files = at ? at.files : leftoverFiles(root);
+  for (const file of files) {
+    const r = parseFile(at ? at.read(file) : readFileSync(join(root, file), 'utf8'));
     const seen = new Map();
     for (const it of r.items) {
       const body = it.text;
@@ -332,7 +359,7 @@ export function board(items, { ref, sha, now, dirty }) {
   const out = [];
   const count = (g, s) => items.filter((it) => (!g || it.grade === g) && (!s || it.state === s)).length;
   out.push('# 遗留总表');
-  out.push('<!-- 脚本生成，不要手改：node scripts/check-leftover-board.mjs --write。条目改 项目索引/遗留/ 下的文件。 -->');
+  out.push('<!-- 脚本生成，不进仓库：node scripts/check-leftover-board.mjs --print --ref origin/staging。条目改 项目索引/遗留/ 下的文件。 -->');
   out.push('');
   out.push(`生成于 ${ref} \`${sha}\`，${now} UTC${dirty ? '（工作区里的遗留文件和它有差别）' : ''}。共 ${items.length} 条：未修 ${count('', '未修')}、已修 ${count('', '已修')}、不改 ${count('', '不改')}。`);
   out.push('');
@@ -494,7 +521,9 @@ export function main(argv, root = process.cwd(), log = console.log) {
     log(`迁移完：${r.files.size} 个文件、${r.count} 条写上了标记；每个文件去掉标记后和迁移前逐行一样`);
     return 0;
   }
-  const { items, problems } = collect(root);
+  const printing = argv.includes('--print');
+  const printRef = arg(argv, '--ref') || 'origin/staging';
+  const { items, problems } = collect(root, printing ? filesAt(root, printRef) : null);
   if (argv.includes('--list')) {
     const csv = toCsv(items);
     const out = arg(argv, '--out');
@@ -503,6 +532,11 @@ export function main(argv, root = process.cwd(), log = console.log) {
     return 0;
   }
   if (argv.includes('--check')) {
+    if (boardTracked(root)) {
+      console.error(`${BOARD} 不许再提交（crm-leftover-board-gen#1）：总表改成随时生成——node scripts/check-leftover-board.mjs --print --ref origin/staging；`
+        + '推到 staging 时 CI 把它写进这次运行的 Job Summary。合并时遇到"一边删、一边改"，一律 git rm 掉这个文件。');
+      return 1;
+    }
     const baseRef = arg(argv, '--base-ref');
     let found = problems;
     if (baseRef) {
@@ -528,20 +562,23 @@ export function main(argv, root = process.cwd(), log = console.log) {
       console.error(`有 ${problems.length} 处缺标记或写错，先改好再生成总表`);
       return 1;
     }
-    const ref = arg(argv, '--ref') || 'origin/staging';
+    const ref = printRef;
     const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
     const sha = git('rev-parse', '--short=8', ref);
+    // --print 读的就是 ref 里的文件，不会有差别；--write 读工作区（本机看，文件不进仓库，.gitignore 里有）
     let dirty = false;
-    try { git('diff', '--quiet', ref, '--', LEFT_DIR); } catch { dirty = true; }
-    if (!dirty && git('ls-files', '--others', '--exclude-standard', '--', LEFT_DIR)) dirty = true;
+    if (!printing) {
+      try { git('diff', '--quiet', ref, '--', LEFT_DIR); } catch { dirty = true; }
+      if (!dirty && git('ls-files', '--others', '--exclude-standard', '--', LEFT_DIR)) dirty = true;
+    }
     const now = arg(argv, '--now') || new Date().toISOString().slice(0, 16).replace('T', ' ');
-    const name = ref.startsWith('origin/') ? ref.slice('origin/'.length) : ref;
+    const name = arg(argv, '--name') || (ref.startsWith('origin/') ? ref.slice('origin/'.length) : ref);
     const md = board(items, { ref: name, sha, now, dirty });
-    if (argv.includes('--print')) process.stdout.write(md);
-    else { writeFileSync(join(root, BOARD), md); log(`写好了 ${BOARD}：${items.length} 条`); }
+    if (printing) process.stdout.write(md);
+    else { writeFileSync(join(root, BOARD), md); log(`写好了 ${BOARD}（本机看，不进仓库）：${items.length} 条`); }
     return 0;
   }
-  console.error('用法：--check | --list [--out 文件] | --write [--ref origin/staging] [--now 时间] | --print | --migrate 分档.csv …');
+  console.error('用法：--check | --list [--out 文件] | --print [--ref origin/staging] [--name 显示名] [--now 时间] | --write [--ref …] | --migrate 分档.csv …');
   return 2;
 }
 
