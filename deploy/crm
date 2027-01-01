@@ -1420,7 +1420,7 @@ LOADTEST_FILES=(seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json
 LOADTEST_NOTE='loadtest（crm loadtest run 临时加，压完自动删）'
 # scripts/loadtest/ 的 sha256（改了脚本不改这里，deploy/crm.test.mjs 就红，并打印新清单）
 LOADTEST_SHA256='9b6bfd490b181353014bf48525843a1de97d17d59f7837ba24dc7ee597712122  seed.mjs
-48fa46e4ba08abd3e413994e5d4415793c0a640f7bb1fd1e4792296347ce55c5  run.mjs
+b122b9780718cdd9138743b74d07e5c2dc87c4988db3c2f495ba0d4fc626ddf0  run.mjs
 bc4de4a07390e49e87595da9e1091f1a277c1553e098127230312cbcf6f1075f  guard.mjs
 1eb290ab2d1073e257d083a8e3d1e8f68ee29d690335e6c0f5d57972d9a2a8b9  report.mjs
 c49ddbccef4f83dfbd9e43cd1dbb67642ea3620272b06106ff1f299aa0a7cb2d  lists.k6.js
@@ -2688,7 +2688,7 @@ TOOL_REPO=dollar3651314/crm
 # 工具版本号（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：只增不减，安全相关的改动（门禁、校验、tool-verify 本身）加 1。
 # tool-verify 拒绝换成读不到这一行的工具（这一行加进来之前的都是）和版本号比本机小的工具：受信分支上的旧提交也不能把有漏洞的旧工具装回去。
 # 这一行必须正好一行、顶格、只有数字（tool-verify 按 ^TOOL_SERIAL=[0-9]{1,9}$ 读下载的那份）
-TOOL_SERIAL=2
+TOOL_SERIAL=3
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
