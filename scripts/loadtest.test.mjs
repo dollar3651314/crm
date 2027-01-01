@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { createDecipheriv, createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -701,29 +701,48 @@ test('crm-e2e-redis137#2（crm-batch-b#1）压测前清 rl:* 不 exec 进 redis 
 const LT_FILES_RE = /^LOADTEST_FILES=\(([^)]*)\)$/m;
 const LT_SHA_RE = /^LOADTEST_SHA256='([^']*)'$/m;
 
-/** deploy/crm 的文本 + 读压测脚本的函数 → 对不上的地方（空数组 = 一致） */
-export function loadtestManifestProblems(crmSrc, readLt) {
+/**
+ * deploy/crm 的文本 + 读压测脚本的函数 + scripts/loadtest/ 目录里的文件名 → 对不上的地方（空数组 = 一致）。
+ * 目录里的文件（去掉测试文件 *.test.*）要和 LOADTEST_FILES 完全一致（#338 审查 crm-review#61 🟡2：新加 helper.mjs 被 run.mjs import、
+ * 却不进清单，原来全绿，部署到服务器上找不到模块）
+ */
+export function loadtestManifestProblems(crmSrc, readLt, dirFiles) {
   const files = crmSrc.match(LT_FILES_RE);
   const sums = crmSrc.match(LT_SHA_RE);
   if (!files || !sums) return ['deploy/crm 里找不到 LOADTEST_FILES=(…) 或 LOADTEST_SHA256=\'…\''];
   const names = files[1].trim().split(/\s+/);
+  const onDisk = dirFiles.filter((f) => !/\.test\./.test(f)).sort();
+  const listed = [...names].sort();
+  if (onDisk.join('\n') !== listed.join('\n')) {
+    const extra = onDisk.filter((f) => !listed.includes(f));
+    const gone = listed.filter((f) => !onDisk.includes(f));
+    return [`scripts/loadtest/ 里的文件和 deploy/crm 的 LOADTEST_FILES 不一致：目录里多了 ${extra.join('、') || '（无）'}，清单里多了 ${gone.join('、') || '（无）'}`
+      + '——部署只下发清单里的文件，漏进清单的会在服务器上找不到'];
+  }
   const want = names.map((f) => `${createHash('sha256').update(readLt(f)).digest('hex')}  ${f}`).join('\n');
   return sums[1] === want ? [] : [`scripts/loadtest/ 改过了：把 deploy/crm 的 LOADTEST_SHA256 改成\n${want}\n（同一提交还要升 TOOL_SERIAL、改项目地图整段里 deploy/crm 的校验值）`];
 }
 
+const LT_DIR_FILES = () => readdirSync(join(ROOT, 'scripts/loadtest'));
+
 test('deploy/crm 的 LOADTEST_SHA256 和 scripts/loadtest/ 现在的文件一致（basic 里就红，不等 e2e）', () => {
-  const problems = loadtestManifestProblems(read('deploy/crm'), (f) => readFileSync(join(ROOT, 'scripts/loadtest', f)));
+  const problems = loadtestManifestProblems(read('deploy/crm'), (f) => readFileSync(join(ROOT, 'scripts/loadtest', f)), LT_DIR_FILES());
   assert.deepEqual(problems, []);
 });
 
-test('必拦自测：run.mjs 改了一个字、清单少一行、找不到清单 → 都报；原样 → 不报', () => {
+test('必拦自测：run.mjs 改了一个字、清单少一行、找不到清单、目录里多一个没进清单的文件、清单里的文件目录里没有 → 都报；原样、多一个测试文件 → 不报', () => {
   const crm = read('deploy/crm');
   const real = (f) => readFileSync(join(ROOT, 'scripts/loadtest', f));
-  assert.deepEqual(loadtestManifestProblems(crm, real), []);
+  const dir = LT_DIR_FILES();
+  assert.deepEqual(loadtestManifestProblems(crm, real, dir), []);
+  assert.deepEqual(loadtestManifestProblems(crm, real, [...dir, 'helper.test.mjs']), [], '测试文件不下发，不算');
   const touched = (f) => (f === 'run.mjs' ? Buffer.concat([real(f), Buffer.from('\n')]) : real(f));
-  assert.match(loadtestManifestProblems(crm, touched).join('\n'), /把 deploy\/crm 的 LOADTEST_SHA256 改成/);
+  assert.match(loadtestManifestProblems(crm, touched, dir).join('\n'), /把 deploy\/crm 的 LOADTEST_SHA256 改成/);
   const dropped = crm.replace(/^[0-9a-f]{64} {2}run\.mjs\n/m, '');
   assert.notEqual(dropped, crm, '自测要真的删掉了一行');
-  assert.match(loadtestManifestProblems(dropped, real).join('\n'), /LOADTEST_SHA256 改成/);
-  assert.match(loadtestManifestProblems(crm.replace(/^LOADTEST_SHA256=/m, 'X_SHA256='), real).join('\n'), /找不到/);
+  assert.match(loadtestManifestProblems(dropped, real, dir).join('\n'), /LOADTEST_SHA256 改成/);
+  assert.match(loadtestManifestProblems(crm.replace(/^LOADTEST_SHA256=/m, 'X_SHA256='), real, dir).join('\n'), /找不到/);
+  // 审查 🟡2 的绕过：新加 helper.mjs（run.mjs import 它）但没进 LOADTEST_FILES
+  assert.match(loadtestManifestProblems(crm, real, [...dir, 'helper.mjs']).join('\n'), /目录里多了 helper\.mjs/);
+  assert.match(loadtestManifestProblems(crm, real, dir.filter((f) => f !== 'report.mjs')).join('\n'), /清单里多了 report\.mjs/);
 });
