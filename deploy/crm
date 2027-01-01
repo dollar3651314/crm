@@ -2688,7 +2688,7 @@ TOOL_REPO=dollar3651314/crm
 # 工具版本号（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：只增不减，安全相关的改动（门禁、校验、tool-verify 本身）加 1。
 # tool-verify 拒绝换成读不到这一行的工具（这一行加进来之前的都是）和版本号比本机小的工具：受信分支上的旧提交也不能把有漏洞的旧工具装回去。
 # 这一行必须正好一行、顶格、只有数字（tool-verify 按 ^TOOL_SERIAL=[0-9]{1,9}$ 读下载的那份）
-TOOL_SERIAL=2
+TOOL_SERIAL=3
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
