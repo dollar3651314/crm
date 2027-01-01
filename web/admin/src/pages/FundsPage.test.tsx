@@ -470,13 +470,16 @@ test('#327 审查 crm-review#57 🟡2：出金详情逐个字段（去掉地址�
   const t = ((k: string) => k) as unknown as (k: string, o?: Record<string, unknown>) => string;
   const d = {
     txNo: 'W-1', customer: { no: 'C1', name: '张三' }, amount: '100.00', chain: 'TRC20', address: 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', payoutNo: 'P-9',
-    txHash: '0xabc', approval: { approval_no: 'AP-3' }, reason: '核实失败', manualCheckResult: 'TopUP 后台截图', createdAt: '2026-12-18T08:00:00',
-    sentAt: '2026-12-18T08:01:00.123', unknownAt: '2026-12-18T08:02:00', refundedAt: '2026-12-19T09:00:00',
+    txHash: '0xabc', approval: { approval_no: 'AP-3', status: 'APPROVED', summary: '出金 100.00' }, reason: '核实失败', manualCheckResult: 'TopUP 后台截图', createdAt: '2026-12-18T08:00:00',
+    sentAt: '2026-12-18T08:01:00.123', unknownAt: '2026-12-18T08:02:00', refundedAt: '2026-12-19T09:00:00', refundedByName: '李四',
   };
   expect(withdrawFields(t, d)).toEqual([
     ['funds.txNo', 'W-1'], ['funds.customer', 'C1 · 张三'], ['funds.amount', '100.00'], ['funds.chain', 'TRC20'],
     ['funds.address', 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv'], ['funds.payoutNo', 'P-9'], ['funds.wdF.txHash', '0xabc'], ['funds.wdF.approvalNo', 'AP-3'],
+    // 资金第 12 条审批状态、摘要，#332 审查 🟡1 谁退回的（和 #327 这条逐格断言合并后补上）
+    ['funds.wdF.approvalStatus', 'apr.st.APPROVED'], ['funds.wdF.approvalSummary', '出金 100.00'],
     ['funds.wdF.reason', '核实失败'], ['funds.wdF.manualCheckResult', 'TopUP 后台截图'], ['funds.createdAt', '2026-12-18 08:00:00'],
     ['funds.wdF.sentAt', '2026-12-18 08:01:00'], ['funds.wdF.unknownAt', '2026-12-18 08:02:00'], ['funds.wdF.refundedAt', '2026-12-19 09:00:00'],
+    ['funds.wdF.refundedBy', '李四'],
   ]);
 });
