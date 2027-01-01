@@ -186,12 +186,17 @@ class KeyedAlerts implements MtAlerts {
     return 0;
   }
 
+  /** 运行监控里单独用模板的几类（crm-batch-b#1：恢复数据待确认 → RESTORE_PENDING，类别名同 monitor.internal.RestorePendingCheck.T_RESTORE）；其余都用 MONITOR_ALERT */
+  static TemplateKey monitorTemplate(String category) {
+    return "MON_RESTORE".equals(category) ? TemplateKey.RESTORE_PENDING : TemplateKey.MONITOR_ALERT;
+  }
+
   private void mail(Alert a, java.util.Set<AlertCategory> categories, boolean security) {
     List<String> to = new ArrayList<>();
     if (security) to.addAll(mailer.securityAlertEmails());
     if (categories != null) for (AlertCategory c : categories) to.addAll(recipients.emailsOf(c));
     boolean high = a.level() == Level.HIGH;
-    int n = mailer.alertList(TemplateKey.MONITOR_ALERT, to, MailVars.of().put("level", high ? "高级" : "普通", high ? "High" : "Normal")
+    int n = mailer.alertList(monitorTemplate(a.category()), to, MailVars.of().put("level", high ? "高级" : "普通", high ? "High" : "Normal")
         .put("what", a.titleZh(), a.titleEn()).put("detail", a.bodyZh(), a.bodyEn()));
     if (n == 0) log.error("监控提醒 {} 没有收件人，邮件没发出去", a.openKey());
   }

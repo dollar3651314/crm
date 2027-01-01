@@ -56,10 +56,16 @@ test('AC-12-01 后台客户主路径（真后端）：运营在客户列表搜�
   await login(page, op);
   await page.goto('/admin/customers');
   await expect(page.getByRole('heading', { name: '客户', exact: true, level: 1 })).toBeVisible();
-  const search = page.getByRole('searchbox', { name: '搜客户号（完整）或姓名开头' });
+  const search = page.getByRole('searchbox', { name: '搜客户号、邮箱、推广码（都要完整）或姓名开头' });
+  const table = page.locator('.dl-table');
+  // crm-batch-b#1（验收 N2.6）：先按完整邮箱（大写也认）搜到这一位，列表里邮箱打码
+  await search.fill(email.toUpperCase());
+  await search.press('Enter');
+  await expect(table.locator('tbody tr')).toHaveCount(1);
+  await expect(table.locator('tbody tr').first()).toContainText(no);
+  await expect(table.locator('tbody tr').first()).not.toContainText(email);
   await search.fill(no);
   await search.press('Enter');
-  const table = page.locator('.dl-table');
   await expect(table.locator('tbody tr')).toHaveCount(1);
   await expect(table.locator('tbody tr').first()).toContainText(no);
   await table.getByRole('link', { name: `客户B2C${tag}`, exact: true }).click();

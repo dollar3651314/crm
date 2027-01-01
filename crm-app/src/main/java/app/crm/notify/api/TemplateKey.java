@@ -102,6 +102,10 @@ public enum TemplateKey {
   // 第 6 批 B6-10（技术方案 98 的 N13；说明书 32 的 E-46 大额审批通过、E-47 审批人当天累计跨 20,000 档、E-48 风控解除限制 / 解冻佣金）：
   // 安全类提醒，只发 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alert}）；只提醒、不拦。只读，V53 种子
   N13_ALERT("N13_ALERT", Audience.SECURITY, "安全提醒：大额审批与风控解除", "Security alert: large approvals and risk releases", List.of("what", "detail"),
+      List.of()),
+  // crm-batch-b#1（遗留部署运维第 1 条，Amos 01-01 定）：恢复数据后、确认前每小时一封的提醒，以前借用 MONITOR_ALERT，单独一个键，标题"数据已恢复，等待确认"。
+  // 收件人同运行监控"恢复数据待确认"那一项（SECURITY_ALERT_EMAILS，{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V78 种子
+  RESTORE_PENDING("RESTORE_PENDING", Audience.SECURITY, "提醒：数据已恢复，等待确认", "Alert: data restored, awaiting confirmation", List.of("level", "what", "detail"),
       List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
