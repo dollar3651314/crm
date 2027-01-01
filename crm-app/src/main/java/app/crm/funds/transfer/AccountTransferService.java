@@ -289,8 +289,12 @@ public class AccountTransferService implements AccountTransferOps {
   @Override
   public int resolveRound() {
     int n = 0;
-    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type='TRANSFER_CHILD'"
-        + " AND status IN ('PROCESSING','UNKNOWN','MANUAL') AND sent_at_utc IS NOT NULL ORDER BY id LIMIT 200", Long.class);
+    // #337 审查 🟡2（crm-batch-b#1，同 TransferService.resolveUnknown）：处理中 / 状态不明、待人工分两个查询，各自最多 200 张；
+    // 以前合在一个 ORDER BY id LIMIT 200 里，积压的旧待人工子单会占满名额，新的状态不明子单轮不到
+    List<Long> ids = new java.util.ArrayList<>(jdbc.queryForList("SELECT id FROM fund_tx WHERE type='TRANSFER_CHILD'"
+        + " AND status IN ('PROCESSING','UNKNOWN') AND sent_at_utc IS NOT NULL ORDER BY id LIMIT " + TransferService.RESOLVE_BATCH, Long.class));
+    ids.addAll(jdbc.queryForList("SELECT id FROM fund_tx WHERE type='TRANSFER_CHILD'"
+        + " AND status = 'MANUAL' AND sent_at_utc IS NOT NULL ORDER BY id LIMIT " + TransferService.RESOLVE_BATCH, Long.class));
     for (Long id : ids) {
       FundTx child = funds.byId(id);
       if (child == null || child.sentAtUtc() == null) continue;
