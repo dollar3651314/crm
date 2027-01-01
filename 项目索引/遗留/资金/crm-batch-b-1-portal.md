@@ -2,5 +2,5 @@
 ### crm-batch-b#1 门户资金 PR 留下的（主流程通了以后再补，C166）
 | # | 事项 | 说明 |
 |---|---|---|
-| 1 | 【C 未修】门户调账原因摘要函数已经没人用了。`FundRecordsService.summary` 和它的单测 `FundRecordsReasonMaskTest` 只在门户显示调账原因时用，#PRNUM 门户不再回原因后成了死代码 | 删掉要连单测一起删（删测试要先问），这次保留；下次动门户资金记录时一起定 |
+| 1 | 【C 未修】门户调账原因摘要函数已经没人用了。`FundRecordsService.summary` 和它的单测 `FundRecordsReasonMaskTest` 只在门户显示调账原因时用，#331 门户不再回原因后成了死代码 | 删掉要连单测一起删（删测试要先问），这次保留；下次动门户资金记录时一起定 |
 | 2 | 【C 未修】门户资金记录的 `status` 字段仍是内部状态名。出金单、划转单的 `status` 原样回（`state` 已是对外状态），门户页面只用 `state` | 这次只按遗留改了出金接口；资金记录要不要去掉 `status` 另定（会改接口形状，e2e、ExternalIdLeak 要一起看） |
