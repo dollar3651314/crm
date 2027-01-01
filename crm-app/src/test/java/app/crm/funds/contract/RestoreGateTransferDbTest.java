@@ -254,7 +254,7 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
   }
 
   @Test
-  @DisplayName("B7-2 调账审批通过：闸门为真 → 已通过·等执行（APPROVED_WAITING），钱包不动、没有流水")
+  @DisplayName("B7-2 调账审批通过：闸门为真 → 已通过·等执行（APPROVED_WAITING），钱包不动、没有流水；确认后执行完成，原因仍是员工写的（后台 B3）")
   void adjustmentWaits() {
     long c = customer("1000.00");
     Reviewer f1 = staff("调账 F1");
@@ -273,7 +273,20 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
     assertThat(jdbc.queryForObject("SELECT reviewed_by FROM fund_tx WHERE id = ?", Long.class, id)).isEqualTo(f2.staffId());
     assertWallet(c, "1000.00", "0.00", "1000.00", "0.00");
     assertThat(ledger(c)).as("没有新流水").hasSize(ledgerBefore);
+    assertThat(jdbc.queryForObject("SELECT reason FROM fund_tx WHERE id = ?", String.class, id)).as("后台 B3：审批通过不覆盖员工写的原因").isEqualTo("恢复期调账");
+
+    // 后台 B3（crm-batch-b#2）：确认后执行完成，原因列仍是员工写的；两句系统说明只进状态变更审计
+    closeGate();
+    assertThat(adjustmentService.executeWaiting(id)).isEqualTo(app.crm.funds.adjustment.AdjustmentService.Executed.DONE);
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, id)).isEqualTo("DONE");
+    assertThat(jdbc.queryForObject("SELECT reason FROM fund_tx WHERE id = ?", String.class, id)).isEqualTo("恢复期调账");
+    assertThat(jdbc.queryForList("SELECT reason FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '资金单状态变更' ORDER BY id",
+        String.class, String.valueOf(id))).containsExactly("调账审批通过；恢复数据待确认，确认后自动执行", "恢复数据确认后执行（审批已通过）");
   }
+
+  @Autowired
+  app.crm.funds.adjustment.AdjustmentService adjustmentService;
+
   @Autowired
   List<RestoreConversion> conversions;
 

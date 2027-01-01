@@ -2,7 +2,6 @@
   "_说明": "资金单的系统说明（fund_tx.reason 里后端写死的中文，例如\"调账审批通过\"\"日结 2026-12-29 佣金入账\"）在英文界面怎么显示（crm-regression-fix-b#1 第 3 项：英文模式残留中文）。两个前端共用（web/admin/src/lib/sysText.ts、web/portal/src/lib/sysText.ts 读它），中文界面原样显示。rules 从上到下第一条匹配的生效：zh 是整句正则（^…$），en 里 $1、$2 换成括号里抓到的（员工写的原因、日期、编号，原样保留）。后端新增系统说明要在这里加一条：scripts/check-sys-text.mjs（CI basic）从 crm-app 的 transition / transitionLocked / reason / toRestoreManual / recordPaidAfterRefund 调用里取出中文说明，必须每条都被某条规则匹配、翻出来不含中文；extraSamples 是经变量传进去、扫描取不到的说明（每条的中文片段必须在 Java 源码里出现）。 summaryRules 是审批摘要（approval.summary 里后端拼的中文，例如\"KYC 认证 v1（C…）\"）的英文，审批中心列表和详情用；同样第一条匹配的生效，检查只核对每条规则里的中文片段在 Java 源码里出现、英文不含中文（摘要拼法分散，没做全量扫描，见项目索引/遗留/后台登录与权限/crm-regression-fix-b-1.md）。",
   "rules": [
     { "zh": "^调账审批通过$", "en": "Adjustment approved" },
-    { "zh": "^调账审批通过；恢复数据待确认，确认后自动执行$", "en": "Adjustment approved; will run automatically once restored data is confirmed" },
     { "zh": "^调账驳回：(.*)$", "en": "Adjustment rejected: $1" },
     { "zh": "^发起人撤回调账$", "en": "Adjustment withdrawn by the initiator" },
     { "zh": "^恢复数据确认后执行：可用余额不足，未动钱，回财务处理$", "en": "Run after restored data was confirmed: insufficient available balance, no money moved, returned to finance" },
