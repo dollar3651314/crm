@@ -39,7 +39,7 @@ class RestorePendingCheckTest {
   @AfterEach
   void clean() {
     jdbc.update("DELETE FROM mt_alert WHERE category = ?", RestorePendingCheck.T_RESTORE);
-    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE); // 只删本项的信，不动别的类留下的
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'RESTORE_PENDING' AND " + MINE); // 只删本项的信，不动别的类留下的
     jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'GATE:MON\\_RESTORE%'");
     jdbc.update("DELETE FROM restore_state");
     clock.set(T0);
@@ -62,7 +62,7 @@ class RestorePendingCheckTest {
   static final String MINE = "body LIKE '%crm restore-confirm%'";
 
   long mails() {
-    return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE, Long.class);
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'RESTORE_PENDING' AND " + MINE, Long.class);
   }
 
   @Test
@@ -82,8 +82,11 @@ class RestorePendingCheckTest {
     job.run(); // 经每分钟的监控任务调到（MonitorJob 接上了这一项）
     assertThat(open()).containsExactly("MON:MON_RESTORE:PENDING:2032-05-06T07:00");
     assertThat(jdbc.queryForObject("SELECT level FROM mt_alert WHERE category = ?", String.class, RestorePendingCheck.T_RESTORE)).isEqualTo("HIGH");
-    assertThat(new TreeSet<>(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE, String.class))).isEqualTo(new TreeSet<>(SECURITY));
-    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE + " LIMIT 1", String.class)).contains("crm restore-confirm").contains("2032-05-06T03:00").doesNotContain("Amos");
+    assertThat(new TreeSet<>(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'RESTORE_PENDING' AND " + MINE, String.class))).isEqualTo(new TreeSet<>(SECURITY));
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'RESTORE_PENDING' AND " + MINE + " LIMIT 1", String.class)).contains("crm restore-confirm").contains("2032-05-06T03:00").doesNotContain("Amos");
+    // crm-batch-b#1（Amos 01-01 定）：单独的模板键，标题"数据已恢复，等待确认"；不再借用运行监控的通用模板
+    assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'RESTORE_PENDING' AND " + MINE + " LIMIT 1", String.class)).isEqualTo("【高级提醒】数据已恢复，等待确认 / [High alert] Data restored, awaiting confirmation");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE, Long.class)).as("不再发通用模板").isZero();
     long m1 = mails();
     // 同一小时再判几次：不加行、不加信
     clock.set(T0.plus(Duration.ofMinutes(30)));

@@ -108,6 +108,119 @@ export function toolSerialProblems(crmText, baseText) {
   return Number(m[0][1]) < base ? [`deploy/crm 的 TOOL_SERIAL 从 ${base} 改小成了 ${m[0][1]}：只增不减（改小了 tool-verify 就挡不住换回旧工具）`] : [];
 }
 
+// ⑩ 安全相关的改动要升 TOOL_SERIAL（crm-batch-b#1，#305 审查 crm-review#39 🟡；范围主会话 01-01 定）：deploy/crm 里下面这些函数或顶格变量的内容
+//    （去掉整行注释和空行后）和目标分支上的不一样，TOOL_SERIAL 就要比目标分支大；别的部分改了可以不升。
+//    范围：下载、校验（sha256、tool-verify、KNOWN_COMPOSE_*）、update-compose、备份和恢复、对外打印容器文字（safe_text）、sudo 和权限。
+//    拦不了：安全相关的代码写在名单外的函数里（新函数要自己判断算不算、算就加进名单）；名单里的函数改名（旧名消失也算改了，会报）。
+export const SECURITY_FUNCS = [
+  // 下载、校验
+  'install_docker', 'tool_version_check', 'tool_fetch', 'tool_verify_manual', 'cmd_tool_verify', 'known_compose',
+  'loadtest_path_ok', 'loadtest_check_scripts', 'loadtest_sha_ok', 'loadtest_stage', 'loadtest_docker_cli',
+  // update-compose
+  'compose_tag', 'compose_which', 'compose_record_path', 'compose_alerted_path', 'compose_record', 'compose_app_cid', 'compose_state', 'compose_problem',
+  'compose_state_path', 'compose_state_save', 'compose_state_load', 'compose_check', 'compose_label_decode', 'compose_extract', 'compose_extract_problem',
+  'compose_diff', 'cmd_update_compose',
+  // 对外打印容器文字
+  'safe_text',
+  // 备份和恢复（含证件密钥核对、写回）
+  'crm_dump', 'crm_mysql_bk', 'crm_dump_full', 'crm_mysql_rs', 'binlog_cat', 'kyc_out', 'kyc_in', 'table_counts', 'backup_dest_valid', 'backup_config_check',
+  'backup_lock', 'backup_sweep', 'backup_cleanup', 'backup_failed', 'backup_seal', 'backup_meta_full', 'backup_full', 'backup_due_full', 'backup_binlog',
+  'backup_upload_pending', 'backup_prune', 'backup_usage', 'cmd_backup', 'backup_test_only', 'restore_cleanup', 'restore_untar', 'restore_plan',
+  'restore_open_encrypted', 'restore_skip_account_stmts', 'restore_export_audit', 'restore_meta', 'restore_count_check', 'restore_sql', 'restore_refused_sql',
+  'restore_vars', 'cmd_restore', 'restore_verify_overlay', 'restore_verify_start', 'confirm_wait_s', 'ask_count', 'restore_listing', 'restore_refusal',
+  'restore_confirm_body', 'cmd_restore_confirm', 'verify_keys_body', 'verify_keys_print', 'secret_cmd_args', 'cmd_verify_keys', 'doc_keys_check', 'cmd_set_doc_keys',
+  // sudo 和权限（谁能执行、记成谁、允许名单）
+  'is_root', 'guard_paths', 'pin_crm_home', 'real_uid', 'login_uid', 'uid_name', 'tty_nr', 'tty_name', 'is_console_tty', 'sshd_ancestors', 'has_login_ancestor',
+  'ssh_fingerprint', 'ssh_auth_log', 'from_timer', 'nightly_invocation', 'loginuid_locked', 'harden_loginuid', 'file_owner_ok', 'proc_dir', 'self_pid',
+  'operators_path', 'operators_temp_path', 'operators_check_file', 'operators_lines', 'operator_name_of', 'operator_listed', 'operators_temp_count',
+  'operators_console_only', 'cmd_operators', 'identify', 'refuse', 'check_operator',
+];
+/** 顶格变量：名字正好是这些，或以 _ 结尾的前缀开头（TOOL_SERIAL 自己除外） */
+export const SECURITY_VARS = ['TOOL_', 'KNOWN_COMPOSE_', 'COMPOSE_TAG_', 'COMPOSE_MAX', 'RESTORE_', 'BACKUP_ITEMS', 'AGE_', 'LOADTEST_SHA256', 'LOADTEST_FILES',
+  'LOADTEST_NODE_IMAGE', 'LOADTEST_DOCKER_CLI_IMAGE', 'UNSET_UID'];
+
+/** deploy/crm 的文本 → Map(名字 → 内容)：名单里的函数（从 "名字() {" 那行到下一个顶格函数定义或顶格变量赋值之前；函数后面跟着的顶格代码也算进去，宁可多报）
+ *  和顶格变量（引号、括号没配完的连到配完为止）；整行注释、空行不算 */
+export function securityParts(text) {
+  const lines = text.split('\n');
+  const out = new Map();
+  const keep = (a) => a.filter((l) => l.trim() && !l.trim().startsWith('#')).join('\n');
+  const isVar = (n) => n !== 'TOOL_SERIAL' && SECURITY_VARS.some((v) => (v.endsWith('_') ? n.startsWith(v) : n === v));
+  const FUNC = /^([a-z_][a-z0-9_]*)\(\) \{/;
+  const VAR = /^([A-Z][A-Z0-9_]*)=(.*)$/;
+  for (let i = 0; i < lines.length; i++) {
+    const f = FUNC.exec(lines[i]);
+    if (f) {
+      let j = i;
+      while (j + 1 < lines.length && !FUNC.test(lines[j + 1]) && !VAR.test(lines[j + 1])) j++;
+      if (SECURITY_FUNCS.includes(f[1])) out.set(`${f[1]}()`, (out.get(`${f[1]}()`) ?? '') + keep(lines.slice(i, j + 1)));
+      i = j;
+      continue;
+    }
+    const v = VAR.exec(lines[i]);
+    if (v && isVar(v[1])) {
+      let j = i;
+      const val = v[2];
+      const open = (q) => val.startsWith(q) && val.split(q).length % 2 === 0;
+      if (open("'")) while (j + 1 < lines.length && !lines[++j].includes("'"));
+      else if (open('"')) while (j + 1 < lines.length && !lines[++j].includes('"'));
+      else if (val.startsWith('(') && !val.includes(')')) while (j + 1 < lines.length && lines[++j].trim() !== ')');
+      out.set(v[1], (out.get(v[1]) ?? '') + keep(lines.slice(i, j + 1)));
+      i = j;
+    }
+  }
+  return out;
+}
+
+/** 安全相关的部分改了、TOOL_SERIAL 没比目标分支大 → 报（baseText 空或没有 TOOL_SERIAL 的旧版不比） */
+export function toolSerialBumpProblems(crmText, baseText) {
+  const serial = (t) => Number(/^TOOL_SERIAL=([0-9]{1,9})$/m.exec(t ?? '')?.[1] ?? NaN);
+  const base = serial(baseText), now = serial(crmText);
+  if (!Number.isFinite(base) || !Number.isFinite(now) || now > base) return [];
+  const a = securityParts(baseText), b = securityParts(crmText);
+  const changed = [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k)).sort();
+  return changed.length
+    ? [`deploy/crm 安全相关的部分改了（${changed.join('、')}），TOOL_SERIAL 还是 ${now}：要改成 ${base + 1}（不升的话 tool-verify 挡不住换回同号的旧工具）`]
+    : [];
+}
+
+test('deploy/crm 安全相关的部分（下载、校验、update-compose、备份和恢复、safe_text、sudo 和权限）改了就要升 TOOL_SERIAL（crm-batch-b#1）', () => {
+  const ref = process.env.GITHUB_BASE_REF || (process.env.GITHUB_REF_NAME === 'main' ? 'main' : 'staging');
+  const g = spawnSync('git', ['show', `origin/${ref}:deploy/crm`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 });
+  assert.equal(g.status, 0, `读不到 origin/${ref} 上的 deploy/crm（先 git fetch origin ${ref}）：${g.stderr}`);
+  assert.deepEqual(toolSerialBumpProblems(readFileSync(join(root, 'deploy', 'crm'), 'utf8'), g.stdout), []);
+});
+
+test('名单里的函数在 deploy/crm 里都找得到（改名、删了要同步改名单，不然那一段就不管了）', () => {
+  const found = [...securityParts(readFileSync(join(root, 'deploy', 'crm'), 'utf8')).keys()];
+  assert.deepEqual(SECURITY_FUNCS.filter((f) => !found.includes(`${f}()`)), []);
+  for (const v of ['TOOL_REPO', 'KNOWN_COMPOSE_TEST', 'KNOWN_COMPOSE_PROD', 'LOADTEST_SHA256', 'BACKUP_ITEMS', 'RESTORE_ACKS']) assert.ok(found.includes(v), v);
+  assert.ok(!found.includes('TOOL_SERIAL'), 'TOOL_SERIAL 自己不算');
+});
+
+test('反例：安全相关的函数、多行变量（引号、括号）、一行函数改了不升 → 报；升了、只改注释 / 名单外的函数、目标分支没有 TOOL_SERIAL → 不报', () => {
+  const base = [
+    '#!/bin/bash', 'TOOL_SERIAL=3', "LOADTEST_SHA256='aaa  seed.mjs", "bbb  run.mjs'", 'BACKUP_ITEMS=(', '  a', ')', 'KNOWN_COMPOSE_TEST=111',
+    'safe_text() { printf x; }', 'tool_fetch() {', '  curl "$1"', '}', 'say_hi() {', '  echo hi', '}', '',
+  ].join('\n');
+  const edit = (from, to) => base.replace(from, to);
+  for (const [bad, what] of [
+    [edit('  curl "$1"', '  curl -k "$1"'), 'tool_fetch()'],
+    [edit('bbb  run.mjs', 'ccc  run.mjs'), 'LOADTEST_SHA256'],
+    [edit('  a\n)', '  a\n  b\n)'), 'BACKUP_ITEMS'],
+    [edit('KNOWN_COMPOSE_TEST=111', 'KNOWN_COMPOSE_TEST=222'), 'KNOWN_COMPOSE_TEST'],
+    [edit('safe_text() { printf x; }', 'safe_text() { printf y; }'), 'safe_text()'],
+    [edit('tool_fetch() {\n  curl "$1"\n}', ''), 'tool_fetch()'],
+  ]) {
+    assert.match(toolSerialBumpProblems(bad, base).join('\n'), new RegExp(`${what.replace(/[()]/g, '\\$&')}.*TOOL_SERIAL 还是 3：要改成 4`), what);
+    assert.deepEqual(toolSerialBumpProblems(bad.replace('TOOL_SERIAL=3', 'TOOL_SERIAL=4'), base), [], `${what} 升了就不报`);
+  }
+  for (const ok of [edit('  curl "$1"', '  # 注释\n  curl "$1"'), edit('  echo hi', '  echo hello'), edit('TOOL_SERIAL=3', 'TOOL_SERIAL=3\n# x')]) {
+    assert.deepEqual(toolSerialBumpProblems(ok, base), [], ok);
+  }
+  assert.deepEqual(toolSerialBumpProblems(edit('  curl "$1"', '  curl -k "$1"'), base.replace('TOOL_SERIAL=3\n', '')), [], '目标分支是没有版本号的旧版：不比（由 ⑨ 管格式）');
+});
+
 /** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停用 crm-deploy.timer（要 disable --now：只 stop 的话服务器重启后定时器又起来，PR #11 产品复审 🟢3）
  *  再停正在跑的 crm-deploy.service（oneshot 的 crm update 跑完会再 up -d，PR #11 运维安全终审 🟡C） */
 export function stopWithoutTimer(text) {
