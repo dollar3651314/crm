@@ -11,6 +11,7 @@ import app.crm.funds.api.WithdrawalPayoutOps;
 import app.crm.funds.withdraw.WithdrawSettings;
 import app.crm.funds.withdraw.WithdrawalPayoutService;
 import app.crm.payment.deposit.DepositExceptionService;
+import app.crm.testsupport.DispatchIdle;
 import app.crm.testsupport.MutableClock;
 import app.crm.testsupport.TestClockConfig;
 import java.math.BigDecimal;
@@ -288,6 +289,8 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   @DisplayName("X09 扫同类：出金设置的每日上限超过金额上限（9999999999.99）→ 400 WITHDRAW_DAY_MAX_INVALID reason=TOO_LARGE，设置不变、审计不变；正好等于上限能存")
   void settingsDayMaxTooLarge() {
     WithdrawSettings.Snapshot before = settings.snapshot();
+    // crm-flaky-audit#2（#321 审查 🟡2）：本类别的用例审批通过出金会发 TopUP；tx() 已经等过，数整张表前再等一次，计数不依赖夹具写法
+    DispatchIdle.await(dispatcher);
     long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
     for (String day : java.util.List.of("10000000000.00", "12345678901234567890")) {
       assertThatThrownBy(() -> settings.update(true, m("10.00"), m("100.00"), m(day), 24, 3, 24, "调上限", 1L, "测试", "127.0.0.1"))
@@ -297,6 +300,7 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
             assertThat(e.extra()).containsEntry("reason", "TOO_LARGE");
           });
       assertThat(settings.snapshot()).as(day + "：设置不变").isEqualTo(before);
+      DispatchIdle.await(dispatcher);
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).as(day + "：审计不变").isEqualTo(audits);
     }
     settings.update(true, m("10.00"), m("100.00"), m("9999999999.99"), 24, 3, 24, "调到上限", 1L, "测试", "127.0.0.1");
