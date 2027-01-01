@@ -527,3 +527,46 @@ test('#327 审查 crm-review#57 🟡2：出金详情逐个字段（去掉地址�
     ['funds.wdF.refundedBy', '李四'],
   ]);
 });
+
+test('#346 复审 crm-review#83 🟡1：执行失败的调账详情有"已核（附说明）"：说明空着点 → 提示、不发请求；写了说明 → 发 note、显示谁核的和说明；已完成的单没有这块', async () => {
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07'] };
+  const row = { ...ADJ, status: 'EXEC_FAILED', direction: 'SUBTRACT' };
+  let acked = false;
+  const f = loggedIn({
+    '/api/admin/funds/adjustments?size=20&span=30d&status=EXEC_FAILED': () => json({ items: [row], total: 1, size: 20, next: null, stats: {} }),
+    [`/api/admin/funds/adjustments/${ADJ.id}`]: () => json({ ...row, execFailedAck: acked ? { actorName: '财务甲', at: '2027-01-01 10:00:00', reason: '已补发 ADJ-2' } : null }),
+    [`/api/admin/funds/adjustments/${ADJ.id}/ack-exec-failed`]: () => {
+      acked = true;
+      return json({ ...row, execFailedAck: { actorName: '财务甲', at: '2027-01-01 10:00:00', reason: '已补发 ADJ-2' } });
+    },
+  }, FIN2);
+  const ackCalls = () => f.mock.calls.filter(([u]) => u === `/api/admin/funds/adjustments/${ADJ.id}/ack-exec-failed`);
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust&status=EXEC_FAILED']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  await userEvent.click(await screen.findByTestId('adj-ack-btn', {}, LONG));
+  expect(await screen.findByText('请写说明')).toBeInTheDocument();
+  expect(ackCalls()).toHaveLength(0);
+  await userEvent.type(screen.getByTestId('adj-ack-note'), '  已补发 ADJ-2 ');
+  await userEvent.click(screen.getByTestId('adj-ack-btn'));
+  expect(await screen.findByTestId('adj-ack-info', {}, LONG)).toHaveTextContent('已核：财务甲，2027-01-01 10:00:00：已补发 ADJ-2');
+  expect(ackCalls()).toHaveLength(1);
+  expect(JSON.parse(String((ackCalls()[0][1] as RequestInit).body))).toEqual({ note: '已补发 ADJ-2' });
+  expect(screen.queryByTestId('adj-ack-btn')).toBeNull();
+});
+
+test('#346 复审 crm-review#83 🟡1：不是执行失败的调账（已完成）详情里没有"已核"', async () => {
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07'] };
+  loggedIn({
+    '/api/admin/funds/adjustments?size=20&span=30d': () => json({ items: [{ ...ADJ, status: 'DONE' }], total: 1, size: 20, next: null, stats: {} }),
+    [`/api/admin/funds/adjustments/${ADJ.id}`]: () => json({ ...ADJ, status: 'DONE', execFailedAck: null }),
+  }, FIN2);
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  expect(await screen.findByTestId('adjustment-detail', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('adj-ack-btn')).toBeNull();
+  expect(screen.queryByTestId('adj-ack-info')).toBeNull();
+});

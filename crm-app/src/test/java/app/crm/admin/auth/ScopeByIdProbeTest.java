@@ -213,7 +213,7 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
 
   /** 名下范围、带这批接口要的权限点的员工（没有一位客户归他，所以下面造的客户都在他范围外） */
   Who prober() throws Exception {
-    return own(List.of("ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-08", "ZJ-09", "FK-01", "FK-02", "FY-06", "KH-01", "KH-03", "KH-04", "KH-06", "KH-07",
+    return own(List.of("ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-07", "ZJ-08", "ZJ-09", "FK-01", "FK-02", "FY-06", "KH-01", "KH-03", "KH-04", "KH-06", "KH-07",
         "KH-10", "KH-11", "KH-12", "KH-13", "KH-18", "XS-02", "SP-01", "SP-02"));
   }
 
@@ -310,6 +310,21 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
         Map.of("reason", "退回", "manualCheckResult", "TopUP 查无"), true, () -> assertThat(fundStatus(wd)).isEqualTo("PAYOUT_UNKNOWN"));
     inScopeFound(by, count("SELECT customer_id FROM fund_tx WHERE id = ?", wd), "POST", "/api/admin/funds/withdrawals/" + wd + "/refund",
         Map.of("reason", "退回", "manualCheckResult", "TopUP 查无"));
+  }
+
+  @Test
+  @app.crm.arch.ScopeProbe({"POST /api/admin/funds/adjustments/{id}/ack-exec-failed"})
+  @DisplayName("#346 复审 crm-review#83 🟡1 调账执行失败标已核：范围外的执行失败调账和不存在的响应一样（404），记越权访问，没有已核审计")
+  void adjustmentAck() throws Exception {
+    Who by = prober();
+    long adj = fund("ADJUSTMENT", customer(), "EXEC_FAILED");
+    String base = "/api/admin/funds/adjustments/";
+    Runnable same = () -> {
+      assertThat(fundStatus(adj)).isEqualTo("EXEC_FAILED");
+      assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '调账执行失败已核'", String.valueOf(adj))).isZero();
+    };
+    probe("POST", by, base + adj + "/ack-exec-failed", base + MISSING + "/ack-exec-failed", Map.of("note", "核过了"), true, same);
+    inScopeFound(by, count("SELECT customer_id FROM fund_tx WHERE id = ?", adj), "POST", base + adj + "/ack-exec-failed", Map.of("note", ""));
   }
 
   @Test

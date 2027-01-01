@@ -363,6 +363,9 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [diffId, setDiffId] = useState<number | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  // #346 复审 crm-review#83 🟡1：执行失败·可用不足的调账"已核（附说明）"，首页待办只数没核过的
+  const [ackNote, setAckNote] = useState('');
+  const [ackErr, setAckErr] = useState('');
 
   const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
@@ -416,9 +419,20 @@ function Adjustments({ canView }: { canView: boolean }) {
     } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
   const openDetail = async (r: AdjRow) => {
+    setAckNote(''); setAckErr('');
     try { setDetail(await api<Record<string, unknown>>(`/api/admin/funds/adjustments/${r.id}`)); }
     catch (e) { setError(errorText(t, e, 'funds')); }
   };
+  const ackExecFailed = async () => {
+    if (!detail) return;
+    if (!ackNote.trim()) return setAckErr(t('funds.adjAck.noteRequired'));
+    setBusy(true); setAckErr('');
+    try {
+      setDetail(await api<Record<string, unknown>>(`/api/admin/funds/adjustments/${String(detail.id)}/ack-exec-failed`, { note: ackNote.trim() }));
+      setAckNote('');
+    } catch (e) { setAckErr(errorText(t, e, 'funds')); } finally { setBusy(false); }
+  };
+  const ack = (detail?.execFailedAck && typeof detail.execFailedAck === 'object' ? detail.execFailedAck : null) as Record<string, unknown> | null;
 
   if (!canView) return null;
   const cols = [
@@ -469,6 +483,18 @@ function Adjustments({ canView }: { canView: boolean }) {
       </Modal>
       <Modal open={!!detail} title={t('funds.adjDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
         {detail && <FieldList testId="adjustment-detail" fields={adjFields(t, detail)} />}
+        {detail?.status === 'EXEC_FAILED' && (ack
+          ? <Alert data-testid="adj-ack-info" type="info" showIcon style={{ marginTop: 12 }}
+            message={t('funds.adjAck.done', { name: String(ack.actorName ?? ''), at: String(ack.at ?? ''), note: String(ack.reason ?? '') })} />
+          : (
+            <Space direction="vertical" style={{ width: '100%', marginTop: 12 }}>
+              <Alert type="warning" showIcon message={t('funds.adjAck.hint')} />
+              <Input.TextArea data-testid="adj-ack-note" rows={2} maxLength={500} placeholder={t('funds.adjAck.notePh')} value={ackNote}
+                onChange={(e) => setAckNote(e.target.value)} />
+              {ackErr && <Alert type="error" showIcon message={ackErr} />}
+              <Button data-testid="adj-ack-btn" onClick={() => void ackExecFailed()} loading={busy}>{t('funds.adjAck.btn')}</Button>
+            </Space>
+          ))}
       </Modal>
     </>
   );

@@ -162,6 +162,10 @@
     "rebindWhere": "The code will be sent to {{email}}. Bind before {{deadline}} (server time)."
   },
   "err": {
+    "ADJ_ACK_NOTE_REQUIRED": "Please write a note (what you checked: which adjustment was re-issued, or why not).",
+    "ADJ_ACK_NOTE_TOO_LONG": "The note can be at most 500 characters.",
+    "ADJ_NOT_EXEC_FAILED": "Only adjustments that failed for insufficient balance need to be marked reviewed.",
+    "ADJ_ALREADY_ACKED": "Someone has already marked this adjustment as reviewed.",
     "TICKET_REQUIRED": "Pick one MT5 deal.",
     "NOT_DUP": "Only a wallet ↔ MT5 transfer waiting for manual handling because of duplicate MT5 deals can have one deal picked (it may already be marked done or failed). Please refresh.",
     "NOT_DUP_NOW": "MT5 no longer returns several deals for this order number. Refresh and handle the order as it is now.",
@@ -1762,6 +1766,13 @@
     "limitsDone": "Withdrawal limits saved."
   },
   "funds": {
+    "adjAck": {
+      "btn": "Mark reviewed (with note)",
+      "hint": "Execution failed: not enough available balance. Re-issue an adjustment if needed, then mark this one reviewed with a note; the home to-do counts it until then.",
+      "notePh": "What you checked: which adjustment was re-issued, or why not",
+      "noteRequired": "Please write a note",
+      "done": "Reviewed by {{name}} at {{at}}: {{note}}"
+    },
     "wdF": {
       "txHash": "Transaction hash",
       "approvalNo": "Approval no.",
