@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -174,13 +175,21 @@ public class CustomerProfileService {
     where.append(" AND ").append(scope.sql());
     args.addAll(scope.args());
     if (q != null && !q.isBlank()) {
-      // 🟢4：客户号精确；姓名只做前缀（邮箱只在有 KH-02 时另走专用查询，不在列表模糊搜）
       String key = q.strip();
-      where.append(" AND (c.customer_no = ? OR c.name LIKE ?" + app.crm.common.web.Like.ESCAPE + ")");
-      // 客户号先规范化（小写、全角、分段空格、O/I/L 都认，crm-regression-fix-b#1 第 5 项）；认不出就按原样比（旧号、半截号查不到也不报错）
-      args.add(app.crm.customer.api.CustomerNo.normalize(key).orElse(key));
-      // 姓名里的 % _ 按字面找（crm-accept-fix#1 🟢1：以前搜 "%" 等于不筛、"_" 匹配任意一个字）
-      args.add(app.crm.common.web.Like.escape(key) + "%");
+      if (key.contains("@")) {
+        // crm-batch-b#1（遗留 客户与门户 B2，验收 N2.6，Amos 01-01 定"要"）：带 @ 的按邮箱完整匹配（不区分大小写、不模糊）；
+        // 仍在上面的数据范围里（看不到的客户按不存在），列表里邮箱照旧打码
+        where.append(" AND c.email_lc = ?");
+        args.add(key.toLowerCase(Locale.ROOT));
+      } else {
+        // 🟢4：客户号精确；姓名只做前缀；crm-batch-b#1 加注册时用的推广码（完整，去空格、横杠，不区分大小写，和 IB 列表同一个规范）
+        where.append(" AND (c.customer_no = ? OR c.name LIKE ?" + app.crm.common.web.Like.ESCAPE + " OR c.promo_code = ?)");
+        // 客户号先规范化（小写、全角、分段空格、O/I/L 都认，crm-regression-fix-b#1 第 5 项）；认不出就按原样比（旧号、半截号查不到也不报错）
+        args.add(app.crm.customer.api.CustomerNo.normalize(key).orElse(key));
+        // 姓名里的 % _ 按字面找（crm-accept-fix#1 🟢1：以前搜 "%" 等于不筛、"_" 匹配任意一个字）
+        args.add(app.crm.common.web.Like.escape(key) + "%");
+        args.add(key.replace(" ", "").replace("-", "").toUpperCase(Locale.ROOT));
+      }
     }
     if (status != null && !status.isBlank()) {
       where.append(" AND c.status = ?");
