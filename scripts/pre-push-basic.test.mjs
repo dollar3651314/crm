@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, chmodSync,
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { basicSteps, shouldRun, planSyncVitest, syncVitest } from './pre-push-basic.mjs';
+import { basicSteps, shouldRun, planSyncVitest, syncVitest, isVitestFile } from './pre-push-basic.mjs';
 
 const SAMPLE = `
 jobs:
@@ -82,6 +82,8 @@ test('planSyncVitest：staging 碰过这个前端时，本分支改过的用例�
   );
   assert.deepEqual(planSyncVitest(['web/portal/package.json'], ['web/portal/package.json']), { portal: { full: true, why: ['web/portal/package.json'] } });
   assert.deepEqual(planSyncVitest(['web/admin/src/setupTests.ts'], ['web/admin/src/setupTests.ts']).admin.full, true);
+  assert.deepEqual(planSyncVitest(['web/admin/src/a/setupTests.tsx'], ['web/admin/src/a/setupTests.tsx']).admin.full, true);
+  assert.deepEqual(['a.test.tsx', 'x/b.spec.ts', 'c.test.mjs', 'test.tsx', 'a.tsx', 'a.test.json', 'spec/a.ts'].map(isVitestFile), [true, true, true, false, false, false, false]);
   assert.deepEqual(planSyncVitest(['web/admin/src/a.tsx', 'web/admin/src/gone.tsx'], ['web/admin/src/a.tsx', 'web/admin/src/gone.tsx'], (f) => !f.includes('gone')).admin.files, ['src/a.tsx']);
   assert.deepEqual(planSyncVitest(['web/admin/node_modules/x/a.js'], ['web/admin/node_modules/x/a.js']), {}, 'node_modules 不算');
 });

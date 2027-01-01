@@ -37,7 +37,17 @@ export function shouldRun(step, withNpm) {
 }
 
 export const FRONT_APPS = ['admin', 'portal'];
-export const isVitestFile = (p) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(p);
+const JS_EXT = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts'];
+/** 文件名（不含目录）按点拆开：最后一段是 JS / TS 扩展名 */
+const nameParts = (p) => p.slice(p.lastIndexOf('/') + 1).split('.');
+export const isVitestFile = (p) => {
+  const a = nameParts(p);
+  return a.length >= 3 && JS_EXT.includes(a[a.length - 1]) && ['test', 'spec'].includes(a[a.length - 2]);
+};
+const isSetupTests = (p) => {
+  const a = nameParts(p);
+  return a.length === 2 && a[0] === 'setupTests' && JS_EXT.includes(a[1]);
+};
 
 /**
  * 同步后要跑哪些前端用例（crm-tools#1）。ours / theirs：本分支 / base 从分叉点起改过的文件（仓库相对路径）；exists(p)：文件在当前工作区还在不在。
@@ -52,7 +62,7 @@ export function planSyncVitest(ours, theirs, exists = () => true) {
     const other = new Set(theirs.filter(inApp));
     if (!mine.length || !other.size) continue;
     const both = mine.filter((p) => other.has(p)).sort();
-    const why = both.filter((p) => !p.startsWith(`${pre}src/`) || /\/setupTests\.[cm]?[jt]sx?$/.test(p));
+    const why = both.filter((p) => !p.startsWith(`${pre}src/`) || isSetupTests(p));
     if (why.length) {
       plan[app] = { full: true, why };
       continue;
@@ -65,7 +75,7 @@ export function planSyncVitest(ours, theirs, exists = () => true) {
 
 /** run(args) → { status, stdout }（git）。找最近一次把 baseRef 合进来的合并提交：第一父链上、第二个父提交在 baseRef 里的合并；没有返回 null */
 export function findSyncMerge(run, baseRef, merge) {
-  const parentsOf = (c) => run(['rev-list', '--parents', '-n', '1', c]).stdout.trim().split(/\s+/).slice(1);
+  const parentsOf = (c) => run(['rev-list', '--parents', '-n', '1', c]).stdout.trim().split(' ').filter(Boolean).slice(1);
   const cands = merge ? [merge] : run(['rev-list', '--first-parent', '--merges', 'HEAD', `^${baseRef}`]).stdout.split('\n').filter(Boolean);
   for (const m of cands) {
     const p = parentsOf(m);
