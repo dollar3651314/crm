@@ -141,5 +141,7 @@ class WithdrawalPayoutTg1DbTest extends WithdrawalPayoutContractSupport {
     Map<String, Object> detail = svc.adminDetail(v.id(), admin());
     assertThat(detail.get("refundable")).isEqualTo(false);
     assertThat(String.valueOf(detail.get("refundBlockedReason"))).contains("对不上");
+    assertThat(detail.get("refundBlockedCode")).as("crm-batch-b#1：原因码").isEqualTo("MISMATCH");
+    assertThat(detail.get("refundBlockedDiff")).isNull();
   }
 }
