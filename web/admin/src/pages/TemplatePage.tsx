@@ -169,6 +169,7 @@ export function SettingsIndex() {
  * B147：时钟告警发给提醒邮箱"MT5 异常"那一类现在的收件人（ALERT_LIST）。
  * B6-6：E-44 只发客户站内信、不发邮件（CUSTOMER_NOTICE）。
  * #225 审查 🟡1："系统参数被改"发给安全提醒邮箱 + 全部在职超管（SECURITY_AND_SA）。
+ * crm-batch-b#1（遗留 通知 B2）：运行监控按提醒项发给提醒邮箱对应那一类，部分再加安全提醒邮箱（MONITOR_ROUTE）。
  */
 export function audienceText(t: (k: string) => string, audience: string): string {
   if (audience === 'STAFF') return t('tpl.toStaff');
@@ -179,6 +180,7 @@ export function audienceText(t: (k: string) => string, audience: string): string
   if (audience === 'SECURITY_AND_SA') return t('tpl.toSecurityAndSa');
   if (audience === 'ALERT_LIST') return t('tpl.toAlertList');
   if (audience === 'CUSTOMER_NOTICE') return t('tpl.toCustomerNotice');
+  if (audience === 'MONITOR_ROUTE') return t('tpl.toMonitorRoute');
   return audience;
 }
 

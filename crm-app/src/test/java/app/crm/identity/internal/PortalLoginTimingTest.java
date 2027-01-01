@@ -77,7 +77,7 @@ class PortalLoginTimingTest {
     when(customers.byEmailLc(EMAIL)).thenReturn(null);
     expectBadCredentials("Whatever-1");
     verify(encoder, times(1)).matches(any(), any());
-    verify(failures).record(null, EMAIL, "198.51.100.7", "NO_ACCOUNT", NOW);
+    verify(failures).record(null, EMAIL, "198.51.100.7", null, "NO_ACCOUNT", NOW);
   }
 
   @Test
@@ -88,8 +88,8 @@ class PortalLoginTimingTest {
     when(customers.locked(eq(c), any())).thenReturn(true);
     expectBadCredentials("Whatever-1");
     verify(encoder, times(1)).matches(any(), any());
-    verify(failures).record(7L, EMAIL, "198.51.100.7", "LOCKED", NOW);
-    verify(failures, never()).record(any(), any(), any(), eq("WRONG_PASSWORD"), any());
+    verify(failures).record(7L, EMAIL, "198.51.100.7", null, "LOCKED", NOW);
+    verify(failures, never()).record(any(), any(), any(), any(), eq("WRONG_PASSWORD"), any());
     verify(customers, never()).loginOk(anyLong(), any());
   }
 
@@ -101,7 +101,7 @@ class PortalLoginTimingTest {
     when(customers.locked(eq(c), any())).thenReturn(false);
     expectBadCredentials("Whatever-1");
     verify(encoder, times(1)).matches(any(), any());
-    verify(failures).record(7L, EMAIL, "198.51.100.7", "WRONG_PASSWORD", NOW);
+    verify(failures).record(7L, EMAIL, "198.51.100.7", null, "WRONG_PASSWORD", NOW);
   }
 
   @Test

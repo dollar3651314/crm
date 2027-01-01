@@ -419,7 +419,7 @@ public class CustomerProfileService {
 
   /**
    * 客户档案"登录记录"块（B6-11a，KH-08；原型 内部后台.html 第 1399 行）：门户登录的时刻（服务器时间）、IP、成功 / 失败和原因，按时间倒序、游标翻页，
-   * 只回最近 {@link #LOGIN_LOG_DAYS} 天。原型里的"国家 / 地区""设备"表里没有存（customer_login_log 只有 IP、结果、原因），回 null、记待办清单。
+   * 只回最近 {@link #LOGIN_LOG_DAYS} 天。"设备"按登录时的 User-Agent 记（crm-batch-b#1，V80 之前的记录是空）；"国家 / 地区"没存，回 null（Amos 01-01 定：接了 CDN 再用 CDN 给的地区）。
    * 能不能看这位客户由调用方先核（{@link #checkVisible}）。
    */
   public app.crm.common.web.Paging.Page<Map<String, Object>> loginLogs(long customerId, app.crm.common.web.Paging p) {
@@ -429,7 +429,7 @@ public class CustomerProfileService {
     String keyset = p.keyset(LOGIN_CURSOR, false, args);
     args.add(p.fetch());
     List<app.crm.common.web.Paging.Cursor> cursors = new java.util.ArrayList<>();
-    List<Map<String, Object>> items = jdbc.query("SELECT l.id, l.at_utc, l.ip, l.ok, l.reason FROM customer_login_log l WHERE l.customer_id = ? AND l.at_utc >= ?"
+    List<Map<String, Object>> items = jdbc.query("SELECT l.id, l.at_utc, l.ip, l.device, l.ok, l.reason FROM customer_login_log l WHERE l.customer_id = ? AND l.at_utc >= ?"
         + keyset + " ORDER BY l.at_utc DESC, l.id DESC LIMIT ?", (rs, i) -> {
           java.time.LocalDateTime at = rs.getTimestamp("at_utc").toLocalDateTime();
           cursors.add(new app.crm.common.web.Paging.Cursor(at, rs.getLong("id")));
@@ -438,7 +438,7 @@ public class CustomerProfileService {
               .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
           m.put("ip", rs.getString("ip"));
           m.put("country", null);
-          m.put("device", null);
+          m.put("device", rs.getString("device"));
           m.put("ok", rs.getBoolean("ok"));
           m.put("reason", rs.getString("reason"));
           return m;
