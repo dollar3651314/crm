@@ -458,7 +458,7 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("B7-5 ② 顺序②：日对账先记了 MT5_NON_CRM_BALANCE，再比对 → 照样记孤儿成交，日对账那条自动关闭（处理方式 CLOSE）；认领被拒（不建 MT5_BALANCE 单）；"
+  @DisplayName("B7-5 ② 顺序②：日对账先记了 MT5_NON_CRM_BALANCE，再比对 → 照样记孤儿成交，日对账那条自动关闭（处理方式 CLOSE，已处理完的不改）；认领被拒（不建 MT5_BALANCE 单）；"
       + "两边合计只有孤儿成交这一张扣回调账")
   void dailyReconFirstThenOrphan() throws Exception {
     Who scanner = who("fn", "财务比对");
@@ -469,13 +469,21 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     restore();
     refillDone(d1);
     long deal = seen(d1, l, 2, "100.00", DocNo.mt5Comment(txNo(DocNo.Type.W2M, d1)));
+    long handledDeal = seen(d1, l, 2, "7.00", DocNo.mt5Comment(txNo(DocNo.Type.W2M, d1)));
     recon.runMt5(d1);
     long nonCrm = jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type = 'MT5_NON_CRM_BALANCE' AND ref_no = ?", Long.class, String.valueOf(deal));
     post(DIFFS + "/" + nonCrm + "/claim", f1).andExpect(status().isOk());
+    // 另一笔日对账那条比对前已经有人处理完（已处理、处理方式 ACKNOWLEDGE、处理人 F2）：比对只关没处理完的，不改它
+    long handled = jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type = 'MT5_NON_CRM_BALANCE' AND ref_no = ?", Long.class, String.valueOf(handledDeal));
+    jdbc.update("UPDATE recon_diff SET status = 'DONE', handle_method = 'ACKNOWLEDGE', handled_by = ?, handle_reason = '已核' WHERE id = ?", f2.id(), handled);
 
     JsonNode r = scan(scanner);
-    assertThat(r.get("orphansNew").asInt()).isEqualTo(1);
-    assertThat(r.get("nonCrmClosed").asInt()).isEqualTo(1);
+    assertThat(r.get("orphansNew").asInt()).isEqualTo(2);
+    assertThat(r.get("nonCrmClosed").asInt()).as("已处理完的那条不算").isEqualTo(1);
+    Map<String, Object> kept = jdbc.queryForMap("SELECT status, handle_method, handled_by, handle_reason FROM recon_diff WHERE id = ?", handled);
+    assertThat(kept.get("handle_method")).as("已处理完的不被比对改写").isEqualTo("ACKNOWLEDGE");
+    assertThat(((Number) kept.get("handled_by")).longValue()).isEqualTo(f2.id());
+    assertThat(kept.get("handle_reason")).isEqualTo("已核");
     Map<String, Object> closed = jdbc.queryForMap("SELECT status, handle_method, handled_by FROM recon_diff WHERE id = ?", nonCrm);
     assertThat(closed.get("status")).isEqualTo("DONE");
     assertThat(closed.get("handle_method")).isEqualTo("CLOSE");
