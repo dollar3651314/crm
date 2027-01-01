@@ -342,7 +342,7 @@ test('谁都不能禁用自己（Amos 2026-12-11）：自己的详情没有"禁�
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('不能禁用自己，请另一位有权限的人来操作');
 });
 
-test('已邀请（没激活）的员工也能禁用（crm-accept-fix#1）：详情有"禁用"，弹窗提示"邀请链接立刻失效、不能恢复"，不说"可以恢复"；确认后调禁用接口', async () => {
+test('已邀请（没激活）的员工也能禁用（crm-accept-fix#1）：详情有"禁用"，弹窗提示"邀请链接立刻失效、不能恢复、同一邮箱能重新邀请、发错的邀请用这里"（crm-accept-fix#2），不说"可以恢复"；确认后调禁用接口', async () => {
   let disabled = false;
   const f = loggedIn(
     {
@@ -360,8 +360,14 @@ test('已邀请（没激活）的员工也能禁用（crm-accept-fix#1）：详�
   await userEvent.click(await screen.findByRole('button', { name: '禁用' }, LONG));
   const dialog = await screen.findByRole('dialog');
   expect(within(dialog).getByText(/禁用后邀请链接立刻失效/)).toBeInTheDocument();
-  expect(dialog.textContent).toContain('从没激活过的禁用后不能恢复');
+  // crm-accept-fix#2：不能恢复，但同一邮箱能重新邀请；发错的邀请就用这里（审查 #38 🟡2：没有单独的"作废邀请"按钮）
+  expect(dialog.textContent).toContain('不能恢复，但可以用同一个邮箱重新邀请');
+  expect(dialog.textContent).toContain('发错的邀请就在这里禁用');
   expect(dialog.textContent).not.toContain('可以恢复。');
+  expect(dialog.textContent).not.toContain('离职或停用');
+  await act(() => i18n.changeLanguage('en'));
+  expect(screen.getByRole('dialog').textContent).toContain('you can invite the same email again. Use this to cancel an invite sent by mistake.');
+  await act(() => i18n.changeLanguage('zh-CN'));
   await userEvent.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '发错人了');
   await userEvent.click(within(dialog).getByRole('checkbox'));
   await userEvent.click(within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '禁用')!);

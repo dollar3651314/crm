@@ -316,6 +316,28 @@ class StaffAuthRepo {
     return jdbc.update("UPDATE staff SET email_lc = CONCAT('voided:', id) WHERE id = ? AND status = 'VOIDED'", id) == 1;
   }
 
+  /**
+   * 同一邮箱要新建员工时，把"已禁用、从没激活过"的旧记录的 email_lc 换成占位 disabled:员工号，腾出唯一索引 uk_staff_email
+   *（crm-accept-fix#2，Amos 定方案 A：发错的邀请禁用后能用同一邮箱重新邀请；旧记录保留、状态仍是已禁用、审计可查）。
+   * 和 {@link #releaseVoidedEmail} 一样只改 email_lc、占位里没有 @（{@link #byEmail} 永远取不到它）。
+   * 条件更新只认已禁用、没绑过 2FA、没登录过的行；"没用掉过邀请链接"由调用方先用 {@link #neverActivated} 判
+   *（已禁用、没激活过的不会再变成激活过：接受邀请拒已禁用的，恢复要求激活过）
+   */
+  boolean releaseDisabledEmail(long id) {
+    return jdbc.update("UPDATE staff SET email_lc = CONCAT('disabled:', id) WHERE id = ? AND status = 'DISABLED'"
+        + " AND totp_secret_enc IS NULL AND last_login_at IS NULL", id) == 1;
+  }
+
+  /**
+   * 从没激活过（crm-accept-fix#2 腾邮箱用）：没用掉过邀请链接，而且没绑过 2FA、没登录过——三样都要，比 {@link #everActivated} 严
+   *（激活过又被禁用的绝不能被当成"没激活过"腾走邮箱，宁可不腾）
+   */
+  boolean neverActivated(long id) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff s WHERE s.id = ? AND s.totp_secret_enc IS NULL AND s.last_login_at IS NULL"
+        + " AND NOT EXISTS (SELECT 1 FROM staff_invite i WHERE i.staff_id = s.id AND i.used_at IS NOT NULL)", Integer.class, id);
+    return n != null && n == 1;
+  }
+
   /** 已邀请的员工作废：改成"邀请已作废"（VOIDED，不算已禁用：不能再激活、不能重发邀请、不能恢复；Amos 12-10 按默认） */
   boolean voidInvited(long id) {
     return jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE id = ? AND status = 'INVITED'", id) == 1;

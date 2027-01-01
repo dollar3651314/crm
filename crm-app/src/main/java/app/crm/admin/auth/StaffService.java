@@ -302,10 +302,17 @@ public class StaffService {
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff same = repo.byEmail(lc);
     Long replaced = null;
-    if (same != null && VOIDED.equals(same.status())) {
+    Long replacedDisabled = null;
+    String freed = same == null ? null : releasable(same);
+    // 腾是条件更新，没改到（状态刚变）→ 409 请刷新
+    if (VOIDED.equals(freed) && !repo.releaseVoidedEmail(same.id())) throw stateChanged();
+    if ("DISABLED".equals(freed) && !repo.releaseDisabledEmail(same.id())) throw stateChanged();
+    if (VOIDED.equals(freed)) {
       // 查重不算"邀请已作废"的：旧记录保留（腾出邮箱），新建一条新的（Amos 12-10 默认②）。锁顺序：角色行 → 员工行
-      if (!repo.releaseVoidedEmail(same.id())) throw stateChanged();
       replaced = same.id();
+    } else if (freed != null) {
+      // 也不算"已禁用、从没激活过"的（crm-accept-fix#2，Amos 定方案 A）；激活过又被禁用的照旧算占用
+      replacedDisabled = same.id();
     } else if (same != null) {
       throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     }
@@ -323,6 +330,7 @@ public class StaffService {
     if (team != null) after.put("team", team.name());
     after.put("status", "INVITED");
     if (replaced != null) after.put("voidedBefore", replaced);
+    if (replacedDisabled != null) after.put("disabledBefore", replacedDisabled);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "新建员工", null, after, null, ctx.ip(),
         reason.strip(), true));
     String token = issueInvite(id);
@@ -330,6 +338,17 @@ public class StaffService {
     mail.alert(TemplateKey.STAFF_NEW, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("email", AdminAuthService.maskEmail(lc))
         .put("role", role.name()).put("reason", reason.strip()));
     return id;
+  }
+
+  /**
+   * 同一邮箱要新建员工时，按邮箱找到的旧记录能不能腾出邮箱（只读，腾由调用方在拿着邮箱锁的方法里做，EmailClaimRuleTest 的调用规则）：
+   * 邀请已作废的（Amos 12-10 默认②）→ VOIDED；已禁用且从没激活过的（没用掉过邀请、没绑过 2FA、没登录过；crm-accept-fix#2，Amos 定方案 A）→ DISABLED；
+   * 别的（在职、已邀请、激活过又被禁用的）→ null（调用方报邮箱已存在）
+   */
+  private String releasable(StaffAuthRepo.Staff same) {
+    if (VOIDED.equals(same.status())) return VOIDED;
+    if ("DISABLED".equals(same.status()) && repo.neverActivated(same.id())) return "DISABLED";
+    return null;
   }
 
   /** 重发邀请（AC-14-54）：只给"已邀请"的；旧链接作废 */
@@ -654,10 +673,15 @@ public class StaffService {
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff existing = repo.byEmail(lc);
     // 邀请已作废的旧记录不算占用：腾出邮箱、旧记录保留，下面新建一条（Amos 12-10 默认②，和后台新建员工一样）
+    // 已禁用、从没激活过的同样腾出（crm-accept-fix#2，和后台新建员工一样）
     Long replaced = null;
-    if (existing != null && VOIDED.equals(existing.status())) {
-      if (!repo.releaseVoidedEmail(existing.id())) throw stateChanged();
-      replaced = existing.id();
+    Long replacedDisabled = null;
+    String freed = existing == null ? null : releasable(existing);
+    if (VOIDED.equals(freed) && !repo.releaseVoidedEmail(existing.id())) throw stateChanged();
+    if ("DISABLED".equals(freed) && !repo.releaseDisabledEmail(existing.id())) throw stateChanged();
+    if (freed != null) {
+      if (VOIDED.equals(freed)) replaced = existing.id();
+      else replacedDisabled = existing.id();
       existing = null;
     }
     if (existing != null && (!"sa".equals(existing.roleCode()) || !"INVITED".equals(existing.status()))) {
@@ -689,6 +713,7 @@ public class StaffService {
     after.put("revokedOldLinks", revoked);
     // 和后台新建员工一样记下腾走了哪条作废记录的邮箱（PR #14 运维安全审查 🟢2）
     if (replaced != null) after.put("voidedBefore", replaced);
+    if (replacedDisabled != null) after.put("disabledBefore", replacedDisabled);
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
         identity.isEmpty() ? null : identity, null, null, true));
     String token = issueInvite(id);
