@@ -1,3 +1,22 @@
+test('deploy/crm 的 TOOL_SERIAL 正好一行、不比目标分支上的小（crm-compose-gate#6 防降级）', () => {
+  const ref = process.env.GITHUB_BASE_REF || (process.env.GITHUB_REF_NAME === 'main' ? 'main' : 'staging');
+  const g = spawnSync('git', ['show', `origin/${ref}:deploy/crm`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 });
+  assert.equal(g.status, 0, `读不到 origin/${ref} 上的 deploy/crm（先 git fetch origin ${ref}）：${g.stderr}`);
+  assert.deepEqual(toolSerialProblems(readFileSync(join(root, 'deploy', 'crm'), 'utf8'), g.stdout), []);
+});
+
+test('反例：TOOL_SERIAL 没有、两行、缩进、0、带字母、10 位 → 报；比目标分支小 → 报；目标分支没有这一行（旧版）或相等、更大 → 不报', () => {
+  const crm = (v) => `#!/bin/bash\n${v}\nset -e\n`;
+  for (const bad of ['', 'TOOL_SERIAL=1\nTOOL_SERIAL=2', '  TOOL_SERIAL=1', 'TOOL_SERIAL=0', 'TOOL_SERIAL=1a', 'TOOL_SERIAL=1234567890', 'TOOL_SERIAL=01', 'TOOL_SERIAL="1"']) {
+    assert.match(toolSerialProblems(crm(bad), '').join('\n'), /TOOL_SERIAL= 应当正好一行/, JSON.stringify(bad));
+  }
+  assert.match(toolSerialProblems(crm('TOOL_SERIAL=2'), crm('TOOL_SERIAL=3')).join('\n'), /从 3 改小成了 2：只增不减/);
+  assert.match(toolSerialProblems(crm('TOOL_SERIAL=9'), crm('TOOL_SERIAL=10')).join('\n'), /从 10 改小成了 9/, '按数字比，不按字符串');
+  for (const [now, base] of [['TOOL_SERIAL=1', '# 旧版没有这一行'], ['TOOL_SERIAL=3', 'TOOL_SERIAL=3'], ['TOOL_SERIAL=4', 'TOOL_SERIAL=3']]) {
+    assert.deepEqual(toolSerialProblems(crm(now), crm(base)), [], `${now} / ${base}`);
+  }
+});
+
 // 项目地图"环境"一节里给 Amos 粘贴的整段（首次部署 + 域名和 HTTPS）的机器检查（PR #10 运维安全审查 🟡③、C158）：
 //   ① 整段里写的三个部署文件校验值 = 仓库里 deploy/ 对应文件的 SHA-256（改了部署文件不更新项目地图就红）；
 //   ② 整段能被 bash 解析（bash -n）；
@@ -10,6 +29,8 @@
 //   ⑦ 第 ① 步查 AAAA：没有记录算没有，别的报错只提醒不停下、提醒要打出来（运维安全终审 🟡D）。
 //   ⑧ deploy/crm 里写死的编排校验值（KNOWN_COMPOSE_TEST / _PROD，crm-compose-gate#5，#305 方案第 4 轮 B 4.3）= 同一提交 deploy/compose.yml / compose.prod.yml 的 SHA-256：
 //      update-compose 只认这两个值，改编排不改工具就红；compose.public.yml 不在白名单里（本机叠加文件，来自工具同目录），改它不报。
+//   ⑨ deploy/crm 的工具版本号 TOOL_SERIAL（crm-compose-gate#6，#305 审查 crm-review#37 🔴1 防降级）：正好一行 TOOL_SERIAL=<1～9 位正整数>（tool-verify 按这个格式读），
+//      且不比目标分支（PR 的 base；push 到 main 比 main，其他比 staging）上的小——只增不减，tool-verify 才能拿它挡"受信分支上的旧提交"。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -76,6 +97,15 @@ export function knownComposeProblems(crmText, files) {
     if (m[0][1] !== real) out.push(`deploy/${file} 改过了：把 deploy/crm 里的 ${name} 改成 ${real}（再按"编排改了以后先 crm tool-verify 换工具，再 update-compose"上线）`);
   }
   return out;
+}
+
+/** deploy/crm 的 TOOL_SERIAL 的问题（baseText：目标分支上的 deploy/crm，没有这一行的旧版当 0） */
+export function toolSerialProblems(crmText, baseText) {
+  const m = [...crmText.matchAll(/^TOOL_SERIAL=(.*)$/gm)];
+  if (m.length !== 1 || !/^[1-9][0-9]{0,8}$/.test(m[0][1])) return [`deploy/crm 里 TOOL_SERIAL= 应当正好一行、顶格、1～9 位正整数（找到 ${m.length} 行）`];
+  const b = [...(baseText ?? '').matchAll(/^TOOL_SERIAL=([0-9]{1,9})$/gm)];
+  const base = b.length ? Number(b[0][1]) : 0;
+  return Number(m[0][1]) < base ? [`deploy/crm 的 TOOL_SERIAL 从 ${base} 改小成了 ${m[0][1]}：只增不减（改小了 tool-verify 就挡不住换回旧工具）`] : [];
 }
 
 /** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停用 crm-deploy.timer（要 disable --now：只 stop 的话服务器重启后定时器又起来，PR #11 产品复审 🟢3）

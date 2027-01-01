@@ -2638,6 +2638,10 @@ tool_version_check() {
 #   ③ 按这个提交下载 deploy/crm 和同一提交的《项目地图》，下载文件的 sha256 必须等于项目地图里唯一那行"<64 位>  crm"（paste-block 测试保证两者一致）；
 #   ④ 都通过才打印 sudo install 命令；任一步失败：删掉下载的文件，只打印人工核对步骤，退出码 1
 TOOL_REPO=dollar3651314/crm
+# 工具版本号（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：只增不减，安全相关的改动（门禁、校验、tool-verify 本身）加 1。
+# tool-verify 拒绝换成读不到这一行的工具（这一行加进来之前的都是）和版本号比本机小的工具：受信分支上的旧提交也不能把有漏洞的旧工具装回去。
+# 这一行必须正好一行、顶格、只有数字（tool-verify 按 ^TOOL_SERIAL=[0-9]{1,9}$ 读下载的那份）
+TOOL_SERIAL=1
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
@@ -2652,16 +2656,22 @@ tool_fetch() {
 }
 tool_verify_manual() {
   say "  没有给出替换命令。人工核对（在自己的电脑上）："
-  say "    ① 浏览器打开 https://github.com/$TOOL_REPO/compare/$1...$2 ，页面要写着 identical 或 behind（这个提交在 $1 上）；"
+  say "    ① 在本机的仓库里：git fetch origin $1 && git merge-base --is-ancestor $2 origin/$1 && echo 在 $1 上"
+  say "       （打印\"在 $1 上\"才算；没打印 = 不在这个分支上。网页版：打开 https://github.com/$TOOL_REPO/commits/$1 翻到这个提交才算）；"
   say "    ② 打开 https://github.com/$TOOL_REPO/blob/$2/项目地图.md ，记下\"<64 位>  crm\"那一行的校验值；"
-  say "    ③ 下载 https://raw.githubusercontent.com/$TOOL_REPO/$2/deploy/crm ，sha256sum 等于上一步的值才替换 $CRM_HOME/crm"
+  say "    ③ 下载 https://raw.githubusercontent.com/$TOOL_REPO/$2/deploy/crm ，sha256sum 等于上一步的值；"
+  say "    ④ 下载的那份里要有正好一行 TOOL_SERIAL=<数字>，且不小于本机工具的 ${mine:-$TOOL_SERIAL}（没有这一行或更小 = 旧工具，不能换回去）；四步都对才替换 $CRM_HOME/crm"
 }
 cmd_tool_verify() {
   pin_crm_home tool-verify
-  local sha="${1:-}" branches b ok="" st t want have n
+  local sha="${1:-}" branches b ok="" st t want have n serial sn info="" mine inst
   [ $# -eq 1 ] && [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { say "$TOOL_VERIFY_USAGE"; exit 2; }
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm tool-verify <提交号>）"; exit 2; }
   if [ "$(deploy_mode)" = production ]; then branches="$TOOL_BRANCHES_PROD"; else branches="$TOOL_BRANCHES_TEST"; fi
+  # 本机的版本号：正在跑的这份和装好的 $CRM_HOME/crm 取大的（从别处跑 tool-verify 时也不许比装好的旧）
+  mine=$TOOL_SERIAL
+  inst="$(grep -E '^TOOL_SERIAL=[0-9]{1,9}$' "$CRM_HOME/crm" 2>/dev/null | sed -n 1p | cut -d= -f2 || true)"
+  if [ -n "$inst" ] && [ $((10#$inst)) -gt "$mine" ]; then mine=$((10#$inst)); fi
   t="$(mktemp -d)"
   TV_TMP=$t
   trap 'if [ -n "$TV_TMP" ]; then rm -rf "$TV_TMP"; fi' EXIT
@@ -2669,12 +2679,19 @@ cmd_tool_verify() {
     st=""
     if tool_fetch "$TOOL_API/compare/$b...$sha" "$t/compare.json" 5242880 -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28'; then
       st="$(python3 -c '
-import json, sys
+import json, re, sys
 try:
     d = json.load(open(sys.argv[1], encoding="utf-8"))
     s = d.get("status")
     mb = (d.get("merge_base_commit") or {}).get("sha")
-    print("OK:" + s if s in ("behind", "identical") and mb == sys.argv[2] else "拒:" + str(s)[:20])
+    if s in ("behind", "identical") and mb == sys.argv[2]:
+        by = d.get("behind_by")
+        date = ((d.get("merge_base_commit") or {}).get("commit") or {}).get("committer") or {}
+        date = str(date.get("date") or "")
+        print("OK:%s %s %s" % (s, by if isinstance(by, int) and not isinstance(by, bool) and by >= 0 else "?",
+                               date if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z", date) else "?"))
+    else:
+        print("拒:" + str(s)[:20])
 except Exception:
     print("拒:读不懂")' "$t/compare.json" "$sha" 2>/dev/null || true)"
     else
@@ -2682,8 +2699,12 @@ except Exception:
     fi
     rm -f "$t/compare.json"
     case "$st" in
-      OK:*) ok=$b; say "✓ GitHub 核实：提交 $sha 在 $b 上（compare 结果 ${st#OK:}）"; break ;;
-      *) say "  $b：没核实（${st#拒:}；ahead / diverged = 不在这个分支上，取不到 = 离线、限流或提交不存在）" ;;
+      OK:*)
+        ok=$b; read -r st sn info <<<"${st#OK:}"
+        say "✓ GitHub 核实：提交 $sha 在 $b 上（compare 结果 $st；落后 $b 顶端 $sn 个提交，提交日期 $info）"
+        break ;;
+      # GitHub 回的 status 是外面来的文字，过 safe_text 再打（#305 审查 🟢3）
+      *) say "  $b：没核实（$(printf '%s' "${st#拒:}" | safe_text)；ahead / diverged = 不在这个分支上，取不到 = 离线、限流或提交不存在）" ;;
     esac
   done
   if [ -z "$ok" ]; then
@@ -2706,10 +2727,23 @@ except Exception:
     tool_verify_manual "$ok" "$sha"
     exit 1
   fi
+  # 防降级（crm-compose-gate#6）：分支只证明"这个提交合进过受信分支"，旧提交同样合进过；再按工具版本号核，旧工具不能换回去
+  n="$(grep -cE '^TOOL_SERIAL=[0-9]{1,9}$' "$t/crm" || true)"
+  serial="$(grep -E '^TOOL_SERIAL=[0-9]{1,9}$' "$t/crm" | sed -n 1p | cut -d= -f2 || true)"
+  if [ "$n" != 1 ]; then
+    say "拒绝：下载的工具里\"TOOL_SERIAL=<数字>\"有 ${n:-0} 行（应为 1 行）：没有这一行的是加防降级之前的旧工具（本机是 $mine 版），不能换回去"
+    tool_verify_manual "$ok" "$sha"
+    exit 1
+  fi
+  if [ $((10#$serial)) -lt "$mine" ]; then
+    say "拒绝：下载的工具是 $((10#$serial)) 版，比本机的 $mine 版旧（降级会把修过的漏洞装回去）；要更新就用更新的提交号"
+    tool_verify_manual "$ok" "$sha"
+    exit 1
+  fi
   chmod 700 "$t"; rm -f "$t/map.md"
   TV_TMP=""
   trap - EXIT
-  say "✓ 下载的 deploy/crm sha256 = $have，等于同一提交《项目地图》里记的"
+  say "✓ 下载的 deploy/crm sha256 = $have，等于同一提交《项目地图》里记的；工具版本 $((10#$serial))（本机 $mine，不是降级）"
   say "  替换（Amos 执行）：sudo install -m 755 $t/crm $CRM_HOME/crm && rm -rf $t"
   say "  替换后下一轮 crm update 不再提示工具旧；编排也旧了的话再按提示执行 sudo crm update-compose --operator <姓名>"
 }

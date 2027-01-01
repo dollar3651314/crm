@@ -4253,15 +4253,15 @@ test('crm-compose-gate#5 镜像标签限量取：标签超过 360 KB 不解码�
 
 test('crm-compose-gate#5 sha 对上以后的差别输出也过滤控制字符（ESC / OSC 52、CSI、回车、DEL、C1、U+2028、方向控制、坏的 UTF-8 都换成看得见的 \\x.. / \\u....）', () => {
   const app = 'crm-crm-app-1 crm\n';
-  const body = Buffer.concat([Buffer.from('name: crm\nservices: {}\n# a\x1b]52;c;cm0gLXJmIH4=\x07b\x1b[2Jc\rd\x7fe\u009bf\u2028g\u202eh\tI\n'), Buffer.from([0x23, 0xff, 0x0a])]);
+  const body = Buffer.concat([Buffer.from('name: crm\nservices: {}\n# a\x1b]52;c;cm0gLXJmIH4=\x07b\x1b[2Jc\rd\x7fe\u009bf\u2028g\u202eh\tI\u200bi\u200fj\u2066k\u2069l\ufeffm\u2029n\u202ao\n'), Buffer.from([0x23, 0xff, 0x0a])]);
   const tag = { label: `${sha256(body)} ${COMPOSE_REV}`, body: gzipSync(body).toString('base64') };
   const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
   for (const args of [['--diff'], ['--operator', 'Amos']]) {
     const d = fakeDocker(app, resolvedProd(), { compose: { prod: tag } });
     const r = uc(args, { d, home, known: sha256(body) });
     assert.ok([0, 2].includes(r.status), `${args}：${r.stdout}`);
-    assert.doesNotMatch(r.stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\ufffd]/, `${args}：输出里没有控制字符`);
-    assert.ok(r.stdout.includes('+# a\\x1b]52;c;cm0gLXJmIH4=\\x07b\\x1b[2Jc\\x0dd\\x7fe\\x9bf\\u2028g\\u202eh\\x09I'), `${args}：${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufffd]/, `${args}：输出里没有控制字符`);
+    assert.ok(r.stdout.includes('+# a\\x1b]52;c;cm0gLXJmIH4=\\x07b\\x1b[2Jc\\x0dd\\x7fe\\x9bf\\u2028g\\u202eh\\x09I\\u200bi\\u200fj\\u2066k\\u2069l\\ufeffm\\u2029n\\u202ao'), `${args}：${r.stdout}`);
     assert.ok(r.stdout.includes('+#\\xff'), '坏的 UTF-8 字节照 \\x.. 写');
     assert.match(r.stdout, /^-# 装机时那一版$/m, '正常的中文、换行不动');
   }
@@ -4340,11 +4340,14 @@ test('crm-compose-gate#5 主流程（真实 docker compose 解析）：测试服
 
 // ---- crm tool-verify ----
 const TV_SHA = '0123456789abcdef0123456789abcdef01234567';
-const TV_TOOL = '#!/usr/bin/env bash\n# 新版工具\n';
+const TV_TOOL = '#!/usr/bin/env bash\n# 新版工具\nTOOL_SERIAL=1\n';
+const TV_DATE = '2026-12-31T08:09:10Z';
 const TV_API = 'https://api.github.com/repos/dollar3651314/crm/compare/';
 const TV_RAW = `https://raw.githubusercontent.com/dollar3651314/crm/${TV_SHA}/`;
 const tvMap = (lines) => `# 项目地图\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n`;
-const tvCompare = (status, mb = TV_SHA) => JSON.stringify({ status, merge_base_commit: { sha: mb }, commits: [] });
+const tvCompare = (status, mb = TV_SHA, extra = {}) => JSON.stringify({ status, behind_by: 134, merge_base_commit: { sha: mb, commit: { committer: { date: TV_DATE } } }, commits: [], ...extra });
+// 下载的工具换成 body，项目地图里的校验值跟着换（只测版本号那道核对）
+const tvTool = (body) => ({ [`${TV_RAW}deploy/crm`]: body, [`${TV_RAW}%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md`]: tvMap([`${sha256(body)}  crm`]) });
 /** 假的 curl（放进 bin 目录）：按 URL 回 routes[url]（没有 = 失败，退出码 22），把参数记到 curlcalls */
 function fakeGithub(routes, bin) {
   mkdirSync(join(bin, 'r'));
@@ -4354,24 +4357,25 @@ function fakeGithub(routes, bin) {
   return { bin, calls: () => (existsSync(join(bin, 'curlcalls')) ? readFileSync(join(bin, 'curlcalls'), 'utf8').trim().split('\n').filter(Boolean) : []) };
 }
 const tvOk = (branch = 'main', over = {}) => ({ [`${TV_API}${branch}...${TV_SHA}`]: tvCompare('behind'), [`${TV_RAW}deploy/crm`]: TV_TOOL, [`${TV_RAW}%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md`]: tvMap([`${sha256(TV_TOOL)}  crm`, `${'c'.repeat(64)}  compose.yml`]), ...over });
-function tv(args, { routes, home = prodHome(), ruid = 0 }) {
+const TV_OLD = '#!/bin/sh\n# 旧版工具\n';
+function tv(args, { routes, home = prodHome(), ruid = 0, installed = TV_OLD }) {
   const d = fakeDocker('crm-crm-app-1 crm\n');
   const c = fakeGithub(routes, d.bin); // 和假 docker 放同一个目录（b8 的 PATH 只加这一个）
   const tmpdir = tmp('crm-tvtmp-');
-  writeFileSync(join(home, 'crm'), '#!/bin/sh\n# 旧版工具\n', { mode: 0o755 });
+  writeFileSync(join(home, 'crm'), installed, { mode: 0o755 });
   const before = readdirSync(home).sort();
   const r = b8(['tool-verify', ...args], { fake: sys({ ruid }), d, home, env: { TMPDIR: tmpdir } });
   // 只读：不碰 docker、不记审计、不动家目录，工具不替换
   assert.equal(d.calls(), '', 'tool-verify 不调 docker、不记审计');
   assert.deepEqual(readdirSync(home).sort(), before, '家目录没动');
-  assert.equal(readFileSync(join(home, 'crm'), 'utf8'), '#!/bin/sh\n# 旧版工具\n', '不自动替换工具');
+  assert.equal(readFileSync(join(home, 'crm'), 'utf8'), installed, '不自动替换工具');
   return { ...r, curl: c.calls(), tmpdir, left: readdirSync(tmpdir).map((f) => join(tmpdir, f)) };
 }
 test('crm-compose-gate#5 crm tool-verify：生产只认 main，提交在 main 上（behind / identical）且下载的工具 = 同一提交《项目地图》里记的 → 打印替换命令；测试服 staging 或 main 任一个通过；只读、不调 docker、不替换', () => {
   let r = tv([TV_SHA], { routes: tvOk('main') });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`✓ GitHub 核实：提交 ${TV_SHA} 在 main 上（compare 结果 behind）`));
-  assert.match(r.stdout, new RegExp(`✓ 下载的 deploy/crm sha256 = ${sha256(TV_TOOL)}，等于同一提交《项目地图》里记的`));
+  assert.match(r.stdout, new RegExp(`✓ GitHub 核实：提交 ${TV_SHA} 在 main 上（compare 结果 behind；落后 main 顶端 134 个提交，提交日期 ${TV_DATE}）`));
+  assert.match(r.stdout, new RegExp(`✓ 下载的 deploy/crm sha256 = ${sha256(TV_TOOL)}，等于同一提交《项目地图》里记的；工具版本 1（本机 1，不是降级）`));
   const m = r.stdout.match(/替换（Amos 执行）：sudo install -m 755 (\S+)\/crm (\S+)\/crm && rm -rf (\S+)/);
   assert.ok(m, r.stdout);
   assert.equal(readFileSync(join(m[1], 'crm'), 'utf8'), TV_TOOL, '打印的路径里就是核过的那份');
@@ -4386,6 +4390,17 @@ test('crm-compose-gate#5 crm tool-verify：生产只认 main，提交在 main �
   // identical 也认
   r = tv([TV_SHA], { routes: tvOk('main', { [`${TV_API}main...${TV_SHA}`]: tvCompare('identical') }) });
   assert.equal(r.status, 0, r.stdout);
+  // crm-compose-gate#6：版本号比本机大也认；GitHub 回的 behind_by / 日期不像样的打成 ?
+  const newer = TV_TOOL.replace('TOOL_SERIAL=1', 'TOOL_SERIAL=7');
+  r = tv([TV_SHA], { routes: tvOk('main', { ...tvTool(newer), [`${TV_API}main...${TV_SHA}`]: tvCompare('behind', TV_SHA, { behind_by: '1\x1b[2J', merge_base_commit: { sha: TV_SHA, commit: { committer: { date: '2026\x1b]52;c;eA==\x07' } } } }) }) });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /（compare 结果 behind；落后 main 顶端 \? 个提交，提交日期 \?）/);
+  assert.match(r.stdout, /工具版本 7（本机 1，不是降级）/);
+  assert.doesNotMatch(r.stdout, /\x1b/);
+  // 装好的工具是 3 版、下载的也是 3 版：认（等于不算降级）
+  r = tv([TV_SHA], { routes: tvOk('main', tvTool(TV_TOOL.replace('TOOL_SERIAL=1', 'TOOL_SERIAL=3'))), installed: '#!/bin/sh\nTOOL_SERIAL=3\n' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /工具版本 3（本机 3，不是降级）/);
   // 测试服：staging 不在（ahead）、main 在 → 通过；staging 在 → 不再问 main
   r = tv([TV_SHA], { home: homeWithEnv({}), routes: tvOk('main', { [`${TV_API}staging...${TV_SHA}`]: tvCompare('ahead', 'f'.repeat(40)) }) });
   assert.equal(r.status, 0, r.stdout);
@@ -4397,7 +4412,7 @@ test('crm-compose-gate#5 crm tool-verify：生产只认 main，提交在 main �
   assert.equal(r.curl.filter((c) => c.includes('/compare/')).length, 1, 'staging 通过就不问 main');
 });
 
-test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大写 / 多参数、不是 root、生产机上只在 staging 上、ahead / diverged / 404 / 离线、merge_base 不是这个提交、读不懂的回复、下载不到、超过大小、项目地图里的校验值对不上或有 0 / 2 行——都不给替换命令、只打印人工核对步骤、不留下载的文件', () => {
+test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大写 / 多参数、不是 root、生产机上只在 staging 上、ahead / diverged / 404 / 离线、merge_base 不是这个提交、读不懂的回复、下载不到、超过大小、项目地图里的校验值对不上或有 0 / 2 行、下载的工具读不到 TOOL_SERIAL 或比本机小（crm-compose-gate#6 防降级）——都不给替换命令、只打印人工核对步骤、不留下载的文件', () => {
   for (const args of [['0123456'], ['main'], [TV_SHA.toUpperCase()], [TV_SHA, 'x'], [], [`${TV_SHA}0`]]) {
     const r = tv(args, { routes: tvOk() });
     assert.equal(r.status, 2, `${args}：${r.stdout}`);
@@ -4415,7 +4430,9 @@ test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大
     assert.deepEqual(readdirSync(r.tmpdir), [], `${why}：下载的文件删了`);
     assert.match(r.stdout, re, why);
     assert.match(r.stdout, /没有给出替换命令。人工核对（在自己的电脑上）：/, why);
-    assert.match(r.stdout, new RegExp(`① 浏览器打开 https://github\\.com/dollar3651314/crm/compare/\\w+\\.\\.\\.${TV_SHA} ，页面要写着 identical 或 behind`), why);
+    assert.match(r.stdout, new RegExp(`① 在本机的仓库里：git fetch origin \\w+ && git merge-base --is-ancestor ${TV_SHA} origin/\\w+ && echo 在 \\w+ 上`), why);
+    assert.match(r.stdout, /④ 下载的那份里要有正好一行 TOOL_SERIAL=<数字>，且不小于本机工具的 \d+（/, why);
+    assert.doesNotMatch(r.stdout, /identical 或 behind/, `${why}：网页 compare 页不出现这两个词（#305 审查 🟡1）`);
     assert.doesNotMatch(r.stdout, /sudo install/, `${why}：不给替换命令`);
   };
   const notTrusted = /拒绝：没能向 GitHub 核实提交 \S+ 在受信分支（main）上/;
@@ -4430,6 +4447,8 @@ test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大
     ['behind 但 merge_base 不是这个提交', tvCompare('behind', 'f'.repeat(40)), /main：没核实（behind；/],
     ['404 / 离线', null, /main：没核实（取不到；/],
     ['读不懂的回复', '<html>rate limited</html>', /main：没核实（读不懂；/],
+    // GitHub 回的 status 过 safe_text 再打（#305 审查 🟢3）
+    ['status 里有控制字符', tvCompare('a\x1b[2Jb\u202ec'), /main：没核实（a\\x1b\[2Jb\\u202ec；/],
   ]) {
     r = tv([TV_SHA], { routes: tvOk('main', { [`${TV_API}main...${TV_SHA}`]: over }) });
     refused(why, r, re);
@@ -4451,6 +4470,21 @@ test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大
   ]) {
     r = tv([TV_SHA], { routes: tvOk('main', over) });
     refused(why, r, re);
+    assert.doesNotMatch(r.stdout, /\x1b/, why);
+  }
+  // 防降级（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：受信分支上的旧提交也是"在分支上"，按工具版本号拒
+  for (const [why, tool, installed, re] of [
+    ['旧工具没有 TOOL_SERIAL（#305 之前的所有版本）', '#!/usr/bin/env bash\n# 旧版，有漏洞\n', TV_OLD, /拒绝：下载的工具里"TOOL_SERIAL=<数字>"有 0 行（应为 1 行）：没有这一行的是加防降级之前的旧工具（本机是 1 版），不能换回去/],
+    ['版本号不是数字', '#!/usr/bin/env bash\nTOOL_SERIAL=1a\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 0 行/],
+    ['版本号缩进了', '#!/usr/bin/env bash\n  TOOL_SERIAL=9\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 0 行/],
+    ['版本号有两行', '#!/usr/bin/env bash\nTOOL_SERIAL=1\nTOOL_SERIAL=9\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 2 行/],
+    ['比正在跑的这份小', '#!/usr/bin/env bash\nTOOL_SERIAL=0\n', TV_OLD, /拒绝：下载的工具是 0 版，比本机的 1 版旧（降级会把修过的漏洞装回去）/],
+    ['比装好的工具小（装好的 5 版）', '#!/usr/bin/env bash\nTOOL_SERIAL=4\n', '#!/bin/sh\nTOOL_SERIAL=5\n', /拒绝：下载的工具是 4 版，比本机的 5 版旧/],
+    ['前导 0 按十进制比（010 = 10 < 11）', '#!/usr/bin/env bash\nTOOL_SERIAL=010\n', '#!/bin/sh\nTOOL_SERIAL=11\n', /拒绝：下载的工具是 10 版，比本机的 11 版旧/],
+  ]) {
+    r = tv([TV_SHA], { routes: tvOk('main', tvTool(tool)), installed });
+    refused(why, r, re);
+    assert.equal(r.curl.length, 3, `${why}：核实、下载都做了，拒在版本号`);
   }
 });
 
