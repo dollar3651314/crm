@@ -55,6 +55,13 @@ class JobRunsFundsTest {
     job.queryUnknown();
     assertThat(runs.lastOk("TRANSFER_STALE_SCAN")).isEmpty();
     assertThat(runs.lastOk("TRANSFER_UNKNOWN_QUERY")).isEmpty();
+    // 正常路径（#329 审查 🟡3：以前只测了恢复待确认跳过那条）：不再出错 → 跑成记
+    org.mockito.Mockito.reset(t);
+    job.markStale();
+    job.queryUnknown();
+    assertThat(runs.lastOk("TRANSFER_STALE_SCAN")).contains(clock.instant());
+    assertThat(runs.lastOk("TRANSFER_UNKNOWN_QUERY")).contains(clock.instant());
+    clock.advance(java.time.Duration.ofSeconds(60));
     when(g.pending()).thenReturn(true);
     job.markStale();
     job.queryUnknown();

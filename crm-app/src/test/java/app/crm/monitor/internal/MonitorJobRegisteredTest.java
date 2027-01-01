@@ -57,4 +57,35 @@ class MonitorJobRegisteredTest {
         "TRANSFER_UNKNOWN_QUERY", "WITHDRAW_PAYOUT_QUERY", "WITHDRAW_PAYOUT_REDISPATCH", "WITHDRAW_PAYOUT_RETRY");
     assertThat(runs.jobs()).allSatisfy(j -> assertThat(j.interval().toMillis()).as(j.name()).isPositive());
   }
+
+  @Test
+  @DisplayName("#329 审查 🟢4：登记时用的占位符（构造函数 @Value）和 @Scheduled 里的是同一批、默认值一字不差（两处手写同一个数字，改一处漏一处就对不上）")
+  void moneyJobDefaultsMatch() throws ClassNotFoundException {
+    for (String n : java.util.List.of("app.crm.rebate.internal.CommissionCalcJob", "app.crm.rebate.internal.SettlementJob", "app.crm.funds.transfer.TransferJobs",
+        "app.crm.funds.withdraw.WithdrawalPayoutJob", "app.crm.payment.deposit.TopUpReconScan")) {
+      Class<?> c = Class.forName(n); // 有的类不是 public，按名字取
+      java.util.Map<String, String> sched = new java.util.TreeMap<>(), ctor = new java.util.TreeMap<>();
+      for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+        org.springframework.scheduling.annotation.Scheduled a = m.getAnnotation(org.springframework.scheduling.annotation.Scheduled.class);
+        if (a == null) continue;
+        for (String ph : java.util.List.of(a.fixedDelayString(), a.fixedRateString(), a.initialDelayString())) placeholder(ph, sched);
+      }
+      for (java.lang.reflect.Constructor<?> k : c.getDeclaredConstructors()) {
+        for (java.lang.reflect.Parameter p : k.getParameters()) {
+          org.springframework.beans.factory.annotation.Value v = p.getAnnotation(org.springframework.beans.factory.annotation.Value.class);
+          if (v != null && !v.value().contains("enabled")) placeholder(v.value(), ctor);
+        }
+      }
+      assertThat(sched).as(c.getSimpleName()).isNotEmpty();
+      assertThat(ctor).as(c.getSimpleName() + "：构造函数登记用的占位符和默认值 = @Scheduled 里的").isEqualTo(sched);
+    }
+  }
+
+  /** "${key:default}" → key=default 放进 out（空串不放） */
+  private static void placeholder(String ph, java.util.Map<String, String> out) {
+    if (ph == null || ph.isEmpty()) return;
+    assertThat(ph).startsWith("${").endsWith("}").contains(":");
+    String body = ph.substring(2, ph.length() - 1);
+    out.put(body.substring(0, body.indexOf(':')), body.substring(body.indexOf(':') + 1));
+  }
 }
