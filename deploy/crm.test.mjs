@@ -65,7 +65,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       `case "$*" in compose*' logs '*) [ -f "${bin}/logs" ] && cat "${bin}/logs"; exit 0 ;; esac\n` +
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
       // 第 8 批 B8-2：进 mysql 容器 cat binlog 回 binlogdata；SHOW BINARY LOGS 回 binlogs、@@server_uuid 回 uuid；opts.binlogFail 让回放 binlog 那次失败
-      `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
+      `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) umask >> "${bin}/dumpumask"; cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
       `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM deposit_address d JOIN customer c'*) cat "${bin}/topupaddrs" ;; *'FROM mt_account ORDER BY login'*) case " $* " in *' -r '*) cat "${bin}/simaccounts" ;; *) "${bin}/mysqlesc" "${bin}/simaccounts" ;; esac ;; *'FROM deal_copy'*) cat "${bin}/dealfloor" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
       `case "$in" in *'restore.sql'*) [ -f "${bin}/mysqlfail" ] && exit 1 ;; esac; exit 0 ;; esac\n` +
       // 第 8 批 B8-2：证件卷（compose run crm-app）：打包回 kyc，解包把标准输入记到 kycin
@@ -6900,7 +6900,7 @@ test('crm-batch-b#1 restore-confirm 调确认接口超时：提示"结果不明"
   assert.equal(r.error, undefined);
   assert.equal(r.status, 4, r.stdout + r.stderr);
   assert.match(r.stdout, /等了 2 秒 crm-app 没回话：确认结果不明/);
-  assert.match(r.stdout, /红条没了 = 已确认，不要再执行/);
+  assert.match(r.stdout, /等 2～3 分钟，看后台审计里有没有"恢复数据确认"[^\n]*再决定：有 = 已确认，不要再执行/);
   assert.doesNotMatch(r.stdout, /调不通 crm-app/);
   assert.equal(fake.calls(), 'ps\npreview\nps\nconfirm\n', '确认只发了一次：超时后不自动重发');
 });
@@ -6952,8 +6952,16 @@ test('crm-batch-b#1 loadtest run --out：写路径的压完拷到那里（600）
   const r4 = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', join(dest, 'old.md')], loadtestSys(), fakeDocker('', resolved(), { exec: IP_ROWS([]) }), { SUDO_USER: 'amos', CRM_HOME: home });
   assert.match(r4.stdout, /没有生成报告/);
   assert.equal(existsSync(join(dest, 'old.md')), false);
+  // #333 审查 🟡2：压的过程中目标位置冒出同名文件 / 软链接 → 不覆盖，报告留在工作目录
+  const fake2 = loadtestSys();
+  writeFileSync(fake2, readFileSync(fake2, 'utf8') + `loadtest_node() { [ "$1" = run ] && printf '这一轮的报告' > "$(loadtest_work)/\${@: -1}" && printf '别人的' > '${join(dest, 'late.md')}'; return 0; }\n`);
+  const r5 = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', join(dest, 'late.md')], fake2, fakeDocker('', resolved(), { exec: IP_ROWS([]) }), { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.match(r5.stdout, /压测期间出现了同名文件：不覆盖，报告留在工作目录/);
+  assert.equal(readFileSync(join(dest, 'late.md'), 'utf8'), '别人的');
   mkdirSync(join(dest, 'adir'));
-  for (const [out, why] of [[join(dest, 'no', 'r.md'), /目录 .* 不存在/], [join(dest, 'adir'), /是目录或软链接/], ['-x.md', /文件名不能以 - 或 \. 开头/], [`${dest}/`, /不能以 \/ 结尾/]]) {
+  writeFileSync(join(dest, 'exists.md'), '别人的文件');
+  for (const [out, why] of [[join(dest, 'no', 'r.md'), /目录 .* 不存在/], [join(dest, 'adir'), /是目录或软链接/], ['-x.md', /文件名不能以 - 或 \. 开头/], [`${dest}/`, /不能以 \/ 结尾/],
+    [join(dest, 'exists.md'), /已经存在：不覆盖/]]) {
     const dd = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
     const rr = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', out], loadtestSys(), dd, { SUDO_USER: 'amos', CRM_HOME: home });
     assert.equal(rr.status, 2, `${out}：${rr.stdout}`);
@@ -6961,6 +6969,7 @@ test('crm-batch-b#1 loadtest run --out：写路径的压完拷到那里（600）
     assert.deepEqual(ltRun(dd), [], `${out}：不起压测容器`);
     assert.deepEqual(dd.execIn(), [], `${out}：不碰白名单`);
   }
+  assert.equal(readFileSync(join(dest, 'exists.md'), 'utf8'), '别人的文件', '已有的文件原样');
 });
 
 test('crm-batch-b#1 crm restore 没配备份公钥（测试环境）：删表前把备份时刻之后的审计导出到备份目录（600，只导 at_utc >= 备份时刻的行），恢复报告列出文件名；导出失败 → 不恢复、库没动', () => {
@@ -6968,12 +6977,17 @@ test('crm-batch-b#1 crm restore 没配备份公钥（测试环境）：删表前
   const tables = 'sys_param\tBASE TABLE\nrestore_state\tBASE TABLE\naudit_log\tBASE TABLE\n';
   const d = fakeDocker('', resolved(), { tables, dump: '-- 假的审计导出\nINSERT INTO audit_log VALUES (7);\n' });
   const home = tmp('crm-home-');
+  mkdirSync(join(home, 'backups'), { mode: 0o755 }); // 先有个 755 的目录：导出前改成 700（#333 审查 🟡1）
+  chmodSync(join(home, 'backups'), 0o755);
   const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n', { env: { CRM_HOME: home } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const exp = readdirSync(join(home, 'backups')).filter((x) => /^audit-before-restore-\d{8}T\d{6}Z\.sql\.gz$/.test(x));
   assert.equal(exp.length, 1, readdirSync(join(home, 'backups')).join(','));
   const p = join(home, 'backups', exp[0]);
   assert.equal(statSync(p).mode & 0o777, 0o600, '个人信息：只有 root 能读');
+  assert.equal(statSync(join(home, 'backups')).mode & 0o777, 0o700, '目录 700');
+  // #333 审查 🟢1：导出的那一段（写临时文件）在 umask 077 下跑——中间文件一出生就是 600，不是写完才改
+  assert.equal(readFileSync(join(d.bin, 'dumpumask'), 'utf8').trim(), '0077');
   assert.match(execFileSync('gzip', ['-dc', p], { encoding: 'utf8' }), /INSERT INTO audit_log VALUES \(7\);/);
   const dump = d.calls().split('\n').find((c) => c.includes('mysqldump'));
   assert.match(dump, /--no-create-info --where="\$1" -ucrm_migrate crm audit_log _ at_utc >= '2026-12-22 03:00:00'$/, '只导备份时刻之后的行');

@@ -31,6 +31,7 @@ test('反例：TOOL_SERIAL 没有、两行、缩进、0、带字母、10 位 →
 //      update-compose 只认这两个值，改编排不改工具就红；compose.public.yml 不在白名单里（本机叠加文件，来自工具同目录），改它不报。
 //   ⑨ deploy/crm 的工具版本号 TOOL_SERIAL（crm-compose-gate#6，#305 审查 crm-review#37 🔴1 防降级）：正好一行 TOOL_SERIAL=<1～9 位正整数>（tool-verify 按这个格式读），
 //      且不比目标分支（PR 的 base；push 到 main 比 main，其他比 staging）上的小——只增不减，tool-verify 才能拿它挡"受信分支上的旧提交"。
+import { TOOL_SERIAL_EXEMPT } from './tool-serial-exempt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -111,11 +112,17 @@ export function toolSerialProblems(crmText, baseText) {
 // ⑩ 安全相关的改动要升 TOOL_SERIAL（crm-batch-b#1，#305 审查 crm-review#39 🟡；范围主会话 01-01 定）：deploy/crm 里下面这些函数或顶格变量的内容
 //    （去掉整行注释和空行后）和目标分支上的不一样，TOOL_SERIAL 就要比目标分支大；别的部分改了可以不升。
 //    范围：下载、校验（sha256、tool-verify、KNOWN_COMPOSE_*）、update-compose、备份和恢复、对外打印容器文字（safe_text）、sudo 和权限。
-//    拦不了：安全相关的代码写在名单外的函数里（新函数要自己判断算不算、算就加进名单）；名单里的函数改名（旧名消失也算改了，会报）。
+//    函数定义只许顶格写成 `名字() {` 或 `名字() (`（子 shell；一行函数 `名字() { …; }` 也行）；`function 名字`、`名字(){`、`名字 () {`、缩进的（嵌套）定义、同名函数定义两次直接报
+//    （#333 审查 crm-review#54 🔴1：别的写法认不出，会被算进前一个函数的区段，在文件末尾重新定义 safe_text、在 main 里重定义 guard_paths 都查不出）。
+//    名字以 restore_、backup_、tool_、compose_、operators_、loadtest_、ops_ 开头的函数要么在名单里，要么在 TOOL_SERIAL_EXEMPT 里（scripts/tool-serial-exempt.mjs，那张表不能加条目，规矩写在那个文件开头）。
+//    拦不了：安全相关的代码写在名单外、前缀也不在上面的函数里（新函数要自己判断算不算、算就加进名单）；eval / source 拼出来的定义；heredoc 里以 # 开头的行（整行注释一律不比，遗留）。
 export const SECURITY_FUNCS = [
   // 下载、校验
   'install_docker', 'tool_version_check', 'tool_fetch', 'tool_verify_manual', 'cmd_tool_verify', 'known_compose',
-  'loadtest_path_ok', 'loadtest_check_scripts', 'loadtest_sha_ok', 'loadtest_stage', 'loadtest_docker_cli',
+  'loadtest_path_ok', 'loadtest_check_scripts', 'loadtest_sha_ok', 'loadtest_stage', 'loadtest_docker_cli', 'loadtest_work', 'loadtest_unstage',
+  'loadtest_out_check', 'loadtest_out_copy', 'cmd_loadtest',
+  // 进 crm-app 容器调内部接口（时限、锁文件）
+  'ops_call', 'ops_timeout', 'ops_lockfile',
   // update-compose
   'compose_tag', 'compose_which', 'compose_record_path', 'compose_alerted_path', 'compose_record', 'compose_app_cid', 'compose_state', 'compose_problem',
   'compose_state_path', 'compose_state_save', 'compose_state_load', 'compose_check', 'compose_label_decode', 'compose_extract', 'compose_extract_problem',
@@ -126,7 +133,7 @@ export const SECURITY_FUNCS = [
   'crm_dump', 'crm_mysql_bk', 'crm_dump_full', 'crm_mysql_rs', 'binlog_cat', 'kyc_out', 'kyc_in', 'table_counts', 'backup_dest_valid', 'backup_config_check',
   'backup_lock', 'backup_sweep', 'backup_cleanup', 'backup_failed', 'backup_seal', 'backup_meta_full', 'backup_full', 'backup_due_full', 'backup_binlog',
   'backup_upload_pending', 'backup_prune', 'backup_usage', 'cmd_backup', 'backup_test_only', 'restore_cleanup', 'restore_untar', 'restore_plan',
-  'restore_open_encrypted', 'restore_skip_account_stmts', 'restore_export_audit', 'restore_meta', 'restore_count_check', 'restore_sql', 'restore_refused_sql',
+  'restore_open_encrypted', 'restore_skip_account_stmts', 'restore_export_audit', 'restore_export_audit_plain', 'restore_meta', 'restore_count_check', 'restore_sql', 'restore_refused_sql',
   'restore_vars', 'cmd_restore', 'restore_verify_overlay', 'restore_verify_start', 'confirm_wait_s', 'ask_count', 'restore_listing', 'restore_refusal',
   'restore_confirm_body', 'cmd_restore_confirm', 'verify_keys_body', 'verify_keys_print', 'secret_cmd_args', 'cmd_verify_keys', 'doc_keys_check', 'cmd_set_doc_keys',
   // sudo 和权限（谁能执行、记成谁、允许名单）
@@ -135,6 +142,29 @@ export const SECURITY_FUNCS = [
   'operators_path', 'operators_temp_path', 'operators_check_file', 'operators_lines', 'operator_name_of', 'operator_listed', 'operators_temp_count',
   'operators_console_only', 'cmd_operators', 'identify', 'refuse', 'check_operator',
 ];
+export const SECURITY_PREFIXES = ['restore_', 'backup_', 'tool_', 'compose_', 'operators_', 'loadtest_', 'ops_'];
+
+/** 函数定义写法不对、同名定义两次、带安全前缀却不在名单也不在排除名单 → 报 */
+export function funcDefProblems(text) {
+  const out = [];
+  const seen = new Map();
+  text.split('\n').forEach((l, i) => {
+    const n = i + 1;
+    if (/^\s*function\s+[A-Za-z_]/.test(l)) out.push(`第 ${n} 行用 function 关键字定义函数：只许顶格写成"名字() {"（${l.trim().slice(0, 60)}）`);
+    else if (/^\s*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)/.test(l) && !/^[a-z_][a-z0-9_]*\(\) [{(]/.test(l)) {
+      out.push(`第 ${n} 行的函数定义写法不对：只许顶格写成"名字() {"，不许缩进（嵌套定义）、不许"名字(){"、"名字 () {"（${l.trim().slice(0, 60)}）`);
+    }
+    const f = /^([a-z_][a-z0-9_]*)\(\) [{(]/.exec(l);
+    if (!f) return;
+    if (seen.has(f[1])) out.push(`函数 ${f[1]} 定义了两次（第 ${seen.get(f[1])} 行、第 ${n} 行）：后一个会覆盖前一个`);
+    else seen.set(f[1], n);
+    if (SECURITY_PREFIXES.some((p) => f[1].startsWith(p)) && !SECURITY_FUNCS.includes(f[1]) && !Object.hasOwn(TOOL_SERIAL_EXEMPT, f[1])) {
+      out.push(`函数 ${f[1]}（第 ${n} 行）名字像安全相关的，既不在 SECURITY_FUNCS 也不在 TOOL_SERIAL_EXEMPT：算安全相关就加进 SECURITY_FUNCS`);
+    }
+  });
+  return out;
+}
+
 /** 顶格变量：名字正好是这些，或以 _ 结尾的前缀开头（TOOL_SERIAL 自己除外） */
 export const SECURITY_VARS = ['TOOL_', 'KNOWN_COMPOSE_', 'COMPOSE_TAG_', 'COMPOSE_MAX', 'RESTORE_', 'BACKUP_ITEMS', 'AGE_', 'LOADTEST_SHA256', 'LOADTEST_FILES',
   'LOADTEST_NODE_IMAGE', 'LOADTEST_DOCKER_CLI_IMAGE', 'UNSET_UID'];
@@ -146,7 +176,7 @@ export function securityParts(text) {
   const out = new Map();
   const keep = (a) => a.filter((l) => l.trim() && !l.trim().startsWith('#')).join('\n');
   const isVar = (n) => n !== 'TOOL_SERIAL' && SECURITY_VARS.some((v) => (v.endsWith('_') ? n.startsWith(v) : n === v));
-  const FUNC = /^([a-z_][a-z0-9_]*)\(\) \{/;
+  const FUNC = /^([a-z_][a-z0-9_]*)\(\) [{(]/;
   const VAR = /^([A-Z][A-Z0-9_]*)=(.*)$/;
   for (let i = 0; i < lines.length; i++) {
     const f = FUNC.exec(lines[i]);
@@ -189,6 +219,39 @@ test('deploy/crm 安全相关的部分（下载、校验、update-compose、备�
   const g = spawnSync('git', ['show', `origin/${ref}:deploy/crm`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 });
   assert.equal(g.status, 0, `读不到 origin/${ref} 上的 deploy/crm（先 git fetch origin ${ref}）：${g.stderr}`);
   assert.deepEqual(toolSerialBumpProblems(readFileSync(join(root, 'deploy', 'crm'), 'utf8'), g.stdout), []);
+});
+
+test('deploy/crm 的函数定义都是顶格"名字() {"、没有重名；带安全前缀的函数都在名单或排除名单里（#333 审查 crm-review#54 🔴1）', () => {
+  const text = readFileSync(join(root, 'deploy', 'crm'), 'utf8');
+  assert.deepEqual(funcDefProblems(text), []);
+  const defined = new Set([...text.matchAll(/^([a-z_][a-z0-9_]*)\(\) [{(]/gm)].map((m) => m[1]));
+  assert.deepEqual(Object.keys(TOOL_SERIAL_EXEMPT).filter((f) => !defined.has(f)), [], '排除名单里的函数都还在（删了就从排除名单删掉）');
+  assert.deepEqual(Object.keys(TOOL_SERIAL_EXEMPT).filter((f) => SECURITY_FUNCS.includes(f)), [], '不能同时在两张名单里');
+});
+
+test('反例（#333 审查 crm-review#54 🔴1 的 A～H）：以真的 deploy/crm 为基准、版本号不升，这几种改法都要被拦', () => {
+  const real = readFileSync(join(root, 'deploy', 'crm'), 'utf8');
+  const caught = (bad) => toolSerialBumpProblems(bad, real).length > 0 || funcDefProblems(bad).length > 0;
+  const swap = (from, to) => {
+    assert.ok(real.includes(from), `基准里找不到：${from}`);
+    return real.replace(from, to);
+  };
+  const cases = {
+    'A 文件末尾 safe_text(){ cat; } 覆盖': real + '\nsafe_text(){ cat; }\n',
+    'A2 文件末尾 safe_text() { cat; }（顶格同名再定义）': real + '\nsafe_text() { cat; }\n',
+    'B 文件末尾 function tool_fetch { curl -k "$@"; }': real + '\nfunction tool_fetch { curl -k "$@"; }\n',
+    'C ops_call 去掉 timeout': swap('timeout -k 5 "$(ops_timeout "$path")" docker exec', 'docker exec'),
+    'D restore_export_audit_plain 去掉 umask 077': swap('if ! (umask 077; crm_dc exec -T mysql sh -c \'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF --no-create-info',
+      'if ! (crm_dc exec -T mysql sh -c \'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF --no-create-info'),
+    'E loadtest_out_copy 改成 install -m 644': swap('install -m 600 -- "$src" "$LOADTEST_OUT_DEST"', 'install -m 644 -- "$src" "$LOADTEST_OUT_DEST"'),
+    'H main 里（缩进）重新定义 guard_paths() { :; }': swap('\nmain() {\n', '\nmain() {\n  guard_paths() { :; }\n'),
+    'H2 新加带安全前缀、名单外的函数': real + '\nbackup_side_door() {\n  :\n}\n',
+  };
+  for (const [what, bad] of Object.entries(cases)) {
+    assert.notEqual(bad, real, what);
+    assert.ok(caught(bad), `${what} 没被拦`);
+  }
+  assert.ok(!caught(real), '原样不报');
 });
 
 test('名单里的函数在 deploy/crm 里都找得到（改名、删了要同步改名单，不然那一段就不管了）', () => {

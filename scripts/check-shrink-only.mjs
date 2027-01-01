@@ -66,6 +66,7 @@ export const LISTS = [
   { file: ARCH + 'CurrencyUnitTest.java', kind: 'int', field: 'LAST_LEGACY_VERSION', what: '模板种子允许写 USD 的最后一个迁移版本（调大等于放过新种子）' },
   { file: 'scripts/check-usdt.mjs', kind: 'jsKeys', field: 'ALLOW', what: '前端可以单独写 USD 的文件豁免' },
   { file: 'scripts/check-latest-request.mjs', kind: 'jsKeys', field: 'EXEMPT', what: '列表加载不用 useLatestRequest 的豁免（crm-latest-request#1）' },
+  { file: 'scripts/tool-serial-exempt.mjs', kind: 'jsKeys', field: 'TOOL_SERIAL_EXEMPT', what: 'deploy/crm 带安全前缀但不算安全相关的函数（升 TOOL_SERIAL 检查的排除名单，#333 审查 crm-review#54 🔴1）' },
   { file: 'crm-app/src/test/java/app/crm/admin/auth/AuditCategoriesTest.java', kind: 'set', field: 'KNOWN_EXTRA_HIGH', what: '权限点不是 ★、审计却标高危的已知名单' },
   { file: 'web/admin/src/config/listCatalog.json', kind: 'catalogGap', what: '列表时间筛选缺口（timeDefault 为 gap 的列表）' },
   { file: 'crm-app/src/test/java/app/crm/portal/ExternalIdLeakContractTest.java', coveredBy: 'check-leak-baseline.mjs', what: '编号泄露已知问题（PENDING / BASELINE）' },

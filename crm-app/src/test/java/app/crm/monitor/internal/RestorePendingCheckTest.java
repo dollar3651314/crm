@@ -87,6 +87,10 @@ class RestorePendingCheckTest {
     // crm-batch-b#1（Amos 01-01 定）：单独的模板键，标题"数据已恢复，等待确认"；不再借用运行监控的通用模板
     assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'RESTORE_PENDING' AND " + MINE + " LIMIT 1", String.class)).isEqualTo("【高级提醒】数据已恢复，等待确认 / [High alert] Data restored, awaiting confirmation");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND " + MINE, Long.class)).as("不再发通用模板").isZero();
+    // 正文最后一行（主会话 01-01 定，#333 审查 🟡3）
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'RESTORE_PENDING' AND " + MINE + " LIMIT 1", String.class))
+        .contains("负责人在服务器上执行 crm restore-confirm 确认后，这封提醒自动停止。请到后台 MT5 › 提醒查看。")
+        .contains("This reminder stops automatically once the person in charge runs crm restore-confirm on the server. See the admin console under MT5 › Alerts.");
     long m1 = mails();
     // 同一小时再判几次：不加行、不加信
     clock.set(T0.plus(Duration.ofMinutes(30)));

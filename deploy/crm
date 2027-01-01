@@ -1571,7 +1571,10 @@ loadtest_out_check() {
   dir="${out%/*}"; [ -n "$dir" ] || dir=/
   dir="$(cd "$dir" 2>/dev/null && pwd -P)" || { say "--out 的目录 ${out%/*} 不存在（先建好再压）"; return 1; }
   if [ -d "$dir/$base" ] || [ -L "$dir/$base" ]; then say "--out $out 是目录或软链接，换一个文件名"; return 1; fi
-  [ "$dir" = "$(loadtest_work)" ] || LOADTEST_OUT_DEST="$dir/$base"
+  [ "$dir" = "$(loadtest_work)" ] && return 0
+  # 工作目录以外的已有文件不覆盖（#333 审查 🟡2：--out /etc/hosts 这类）
+  if [ -e "$dir/$base" ]; then say "--out $out 已经存在：不覆盖，换一个文件名或先挪走它"; return 1; fi
+  LOADTEST_OUT_DEST="$dir/$base"
   return 0
 }
 # 压完：写了路径的把工作目录里的报告拷过去（只有 root 能读：报告里有压测管理员邮箱、内部地址段）；屏幕上打报告真正在哪
@@ -1580,6 +1583,8 @@ loadtest_out_copy() {
   src="$(loadtest_work)/$LOADTEST_OUT_NAME"
   if [ -z "$LOADTEST_OUT_DEST" ]; then say "报告：$src"; return 0; fi
   if [ ! -f "$src" ]; then say "没有生成报告（$src 不在：压测没跑到写报告那一步，看上面的输出），没有拷到 $LOADTEST_OUT_DEST"; return 0; fi
+  # 压的这几分钟里有人在目标位置放了文件 / 软链接：照样不覆盖
+  if [ -e "$LOADTEST_OUT_DEST" ] || [ -L "$LOADTEST_OUT_DEST" ]; then say "$LOADTEST_OUT_DEST 压测期间出现了同名文件：不覆盖，报告留在工作目录：$src"; return 0; fi
   if install -m 600 -- "$src" "$LOADTEST_OUT_DEST"; then say "报告：$LOADTEST_OUT_DEST（工作目录里也留了一份：$src）"; return 0; fi
   say "✗ 报告没拷到 $LOADTEST_OUT_DEST（在工作目录里：$src）"; return 1
 }
@@ -4333,6 +4338,8 @@ restore_export_audit_plain() {
   local dir="$CRM_HOME/backups" name tmpf
   name="audit-before-restore-$(date -u +%Y%m%dT%H%M%SZ).sql.gz"; tmpf="$dir/.$name.tmp"
   [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 1
+  # 不靠 backup --test-only 先建过目录（#333 审查 🟡1）：没有就建，有也改成 700
+  mkdir -p -- "$dir" && chmod 700 "$dir" || return 1
   # shellcheck disable=SC2016 # 这段在容器里展开
   if ! (umask 077; crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF --no-create-info --where="$1" -ucrm_migrate crm audit_log' _ "at_utc >= '$1'" < /dev/null | gzip -c > "$tmpf"); then
     rm -f -- "$tmpf"; return 1
@@ -4756,7 +4763,7 @@ cmd_restore_confirm() {
   out="$(ops_call /internal/ops/restore/confirm "$(restore_confirm_body "$op" "$(identity_json)" "$digest" "$n")")" || rc=$?
   if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
     # 超时：请求可能已经到了 crm-app、已经确认了，也可能没有——不要直接重试，先看结果（crm-batch-b#1）
-    say "✗ 等了 $(ops_timeout /internal/ops/restore/confirm) 秒 crm-app 没回话：确认结果不明。先看后台顶部红条\"恢复数据待确认\"还在不在（或审计里有没有\"恢复数据确认\"）：红条没了 = 已确认，不要再执行；红条还在再重新执行 crm restore-confirm"
+    say "✗ 等了 $(ops_timeout /internal/ops/restore/confirm) 秒 crm-app 没回话：确认结果不明（crm-app 可能还在处理）。等 2～3 分钟，看后台审计里有没有\"恢复数据确认\"（或顶部红条\"恢复数据待确认\"还在不在）再决定：有 = 已确认，不要再执行；没有、红条还在，再重新执行 crm restore-confirm"
     exit 4
   fi
   [ "$rc" = 0 ] || { say "调不通 crm-app（没在跑？）"; exit 4; }
