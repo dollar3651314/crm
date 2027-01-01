@@ -1,5 +1,5 @@
 import { act, render, screen, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
@@ -756,4 +756,24 @@ test('审批列表后发先至：先发的标签后回来，不盖掉后切的�
   await settle();
   expect(screen.getByText('新标签的单')).toBeInTheDocument();
   expect(screen.queryByText('旧标签的单')).toBeNull();
+});
+
+// crm-latest-request#3（审查 #45 🟡A）：审批详情页换单时是同一个组件（/approvals/:id 复用），id 变了重新拉。
+// 1 号单压住不回，跳到 2 号单的先回来；等只在新回应里的"第二张单"，再放行 1 号的——不盖掉
+test('审批详情后发先至：换了审批单，上一张的详情后回来不盖掉这一张', async () => {
+  let go: (p: string) => void = () => {};
+  function Nav() { const n = useNavigate(); go = n; return null; }
+  const g = gateFirst(() => json(detail({ summary: '第一张单' })));
+  loggedIn(routes({
+    '/api/admin/approvals/1': g.handler,
+    '/api/admin/approvals/2': () => json(detail({ id: 2, no: 'APR-2026-0002', summary: '第二张单' })),
+  }), CS);
+  render(<MemoryRouter initialEntries={['/approvals/1']}><Providers><App /><Nav /></Providers></MemoryRouter>);
+  await waitFor(() => expect(g.calls()).toBe(1), LONG);
+  act(() => go('/approvals/2'));
+  expect(await screen.findByText('第二张单', {}, LONG)).toBeInTheDocument();
+  g.release();
+  await settle();
+  expect(screen.getByText('第二张单')).toBeInTheDocument();
+  expect(screen.queryByText('第一张单')).toBeNull();
 });

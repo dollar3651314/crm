@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
+import { useLatestRequest } from './useLatestRequest';
 import { MT5_ACCOUNT_LIMIT_DEFAULT, MT5_PASSWORD_MAX, MT5_PASSWORD_MIN } from './config/limits';
 
 // 门户交易账号页的数据（第 2 批 B2-3 / B2-4 / CU-08 的门户接口，后端 tradeacct.web.PortalAccountsController、PortalLeverageController）。
@@ -177,8 +178,10 @@ export function useAccounts() {
   const [lev, setLev] = useState<LeverageOrder[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
-  const alive = useRef(true);
+  const latest = useLatestRequest();
+  // 只认最后一次（每 30 秒自动重读、手动重读、进页那次可能同时在途；卸载后 hook 自己作废）——crm-latest-request#3 审查 #45 🟡B①，原来只有卸载标志
   const load = useCallback(async () => {
+    const live = latest.begin();
     setLoading(true);
     try {
       const [v, t, l] = await Promise.all([
@@ -186,23 +189,19 @@ export function useAccounts() {
         api<{ items: AccountType[] }>('/api/portal/accounts/types'),
         api<{ orders: LeverageOrder[] }>('/api/portal/leverage'),
       ]);
-      if (!alive.current) return;
+      if (!live()) return;
       setView({ accounts: v.accounts ?? [], orders: v.orders ?? [], paused: Boolean(v.paused), serverName: v.serverName || null, accountLimit: typeof v.accountLimit === 'number' ? v.accountLimit : undefined });
       setTypes(t.items ?? []);
       setLev(l.orders ?? []);
       setError(null);
     } catch (e) {
-      if (alive.current) setError(e);
+      if (live()) setError(e);
     } finally {
-      if (alive.current) setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, []);
+  }, [latest]);
   useEffect(() => {
-    alive.current = true;
     void load();
-    return () => {
-      alive.current = false;
-    };
   }, [load]);
   const busy = Boolean(view && (view.orders.some((o) => OPEN_IN_PROGRESS.includes(o.status)) || lev.some((o) => LEVERAGE_IN_PROGRESS.includes(o.status))));
   useEffect(() => {
