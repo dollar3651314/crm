@@ -69,6 +69,7 @@
       "toMain": "My wallet",
       "st": {
         "PENDING": "Under review",
+        "APPROVED_WAITING": "Approved, processing",
         "DONE": "Credited",
         "REJECTED": "Rejected",
         "WITHDRAWN": "Cancelled"

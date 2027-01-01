@@ -410,6 +410,25 @@ public class AuditQuery {
     return Map.of("categories", cats, "actors", actors, "actions", actions);
   }
 
+  /**
+   * 给定对象里，哪些有过某个动作的审计（#346 复审 crm-review#83 🟡1：调账"执行失败已核"，待办只数没核过的；读审计只许在这个类里）。
+   * 按 500 个一组查，走 idx_audit_obj_at（object_type, object_id 打头）。
+   */
+  public java.util.Set<String> objectIdsWithAction(String objectType, java.util.Collection<String> objectIds, String action) {
+    java.util.Set<String> out = new java.util.HashSet<>();
+    List<String> ids = new java.util.ArrayList<>(objectIds);
+    for (int i = 0; i < ids.size(); i += 500) {
+      List<String> chunk = ids.subList(i, Math.min(ids.size(), i + 500));
+      List<Object> args = new java.util.ArrayList<>();
+      args.add(objectType);
+      args.addAll(chunk);
+      args.add(action);
+      out.addAll(jdbc.queryForList("SELECT DISTINCT a.object_id FROM audit_log a WHERE a.object_type = ? AND a.object_id IN ("
+          + String.join(",", java.util.Collections.nCopies(chunk.size(), "?")) + ") AND a.action = ?", String.class, args.toArray()));
+    }
+    return out;
+  }
+
   /** 筛选项里查经办人的 SQL（where 是 {@link #where} 拼好的，第一个条件是数据范围）；公开给执行计划测试 AuditOptionsPlanTest 用 */
   /**
    * 某个对象最近一次某个动作的审计：时间（服务器时间）、经办人、原因；没有回空。B6-11b 解禁弹窗要显示"禁用于什么时候、经办人、原因"

@@ -443,6 +443,44 @@ public class TransferService {
   public Resumed resumeAfterRestore(long id) {
     FundTx f = funds.byId(id);
     if (f == null || f.status() != FundTxStatus.PENDING || (f.type() != FundTxType.WALLET_TO_MT5 && f.type() != FundTxType.MT5_TO_WALLET)) return Resumed.SKIPPED;
+    Look look = lookAfterRestore(f);
+    switch (look.kind()) {
+      case FOUND -> {
+        // MT5 已经有这一笔（备份后发过）：认领成处理中再按已完成结算，不再发
+        if (!claim(id, true)) return Resumed.SKIPPED; // 同一事务清标记（崩了由超时转状态不明 → 按单号查接住）
+        apply(id, new GatewayResult("DONE", "0", null, false, false), look.ticket());
+        return Resumed.DONE_FOUND;
+      }
+      case NOT_FOUND -> {
+        if (!claim(id, true)) return Resumed.SKIPPED;
+        FundTx after = send(id);
+        return after != null && after.status() != FundTxStatus.PENDING ? Resumed.SENT : Resumed.SKIPPED;
+      }
+      case MANUAL -> {
+        return Resumed.MANUAL;
+      }
+      case RETRY -> {
+        return Resumed.RETRY;
+      }
+      default -> {
+        return Resumed.SKIPPED;
+      }
+    }
+  }
+
+  /** 恢复确认后按单号查 MT5 的结论（crm-batch-b#6：划转、互转子单共用） */
+  enum LookKind { FOUND, NOT_FOUND, MANUAL, RETRY, SKIPPED }
+
+  /** {@code ticket}：FOUND 时 MT5 上那一笔的成交号（可能为空） */
+  record Look(LookKind kind, String ticket) {}
+
+  /**
+   * 恢复确认后发一张待发单之前按 {@code CRM#单号} 查 MT5（划转两个方向、互转两段共用，crm-batch-b#6 从 {@link #resumeAfterRestore} 抽出来）：
+   * 时间段 [建单 − 1 小时, 现在]；同单号多笔 / 同号不同额 / 连续 {@value #RESTORE_QUERY_TRIES} 轮查询失败在这里转待人工（{@link #toRestoreManual}）。
+   * 只查、只转人工，不认领、不发；FOUND / NOT_FOUND 由调用方认领（{@link #claimAfterRestore}）后自己结算或发。
+   */
+  Look lookAfterRestore(FundTx f) {
+    long id = f.id();
     List<Map<String, Object>> deals;
     try {
       Instant from = f.createdAt().toInstant(ZoneOffset.UTC).minusSeconds(3600);
@@ -454,33 +492,37 @@ public class TransferService {
         Integer n = jdbc.queryForObject("SELECT restore_query_fails FROM fund_tx WHERE id=?", Integer.class, id);
         return n == null ? 0 : n;
       });
-      if (fails >= RESTORE_QUERY_TRIES && toRestoreManual(id, "恢复确认后按 CRM# 查 MT5 连续 " + fails + " 次失败，转人工")) return Resumed.MANUAL;
-      return Resumed.RETRY;
+      // #346 审查 crm-review#76 🟡2：连续查询失败转人工也发高级提醒，和转人工同一事务、只在转成功这一次发
+      if (fails >= RESTORE_QUERY_TRIES
+          && toRestoreManual(id, "恢复确认后按 CRM# 查 MT5 连续 " + fails + " 次失败，转人工", now -> alertQueryFailed(now, fails))) {
+        return new Look(LookKind.MANUAL, null);
+      }
+      return new Look(LookKind.RETRY, null);
     }
     // crm-fund-dup-detect#1：MT5 已有同单号两笔及以上 → 不发、不记完成，转人工 + 高级提醒
-    SameNoDeals scan = SameNoDeals.of(deals, d -> matches(f, d));
+    // 互转子单按第几段判金额方向（AccountTransferService.matches：第一段 −金额、第二段 +金额），划转按类型
+    SameNoDeals scan = SameNoDeals.of(deals, d -> f.type() == FundTxType.TRANSFER_CHILD ? AccountTransferService.matches(f, d) : matches(f, d));
     if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
-      if (toRestoreManual(id, "恢复确认后在 MT5 找到" + scan.reason() + "，不发，转人工")) {
-        alertDuplicateAlone(f, scan);
-        return Resumed.MANUAL;
-      }
-      return Resumed.SKIPPED;
+      // #346 审查 crm-review#76 🟡2：提醒和转人工同一事务（以前在提交之后另开事务发，发件箱写失败时单子已转人工、提醒却没了）
+      return new Look(toRestoreManual(id, "恢复确认后在 MT5 找到" + scan.reason() + "，不发，转人工", now -> alertDuplicate(now, scan))
+          ? LookKind.MANUAL : LookKind.SKIPPED, null);
     }
     Map<String, Object> match = scan.match();
-    boolean sameNoOtherAmount = scan.kind() == SameNoDeals.Kind.MISMATCH;
     if (match != null) {
-      // MT5 已经有这一笔（备份后发过）：认领成处理中再按已完成结算，不再发
-      if (!claim(id, true)) return Resumed.SKIPPED; // 同一事务清标记（崩了由超时转状态不明 → 按单号查接住）
       Object ticket = value(match, "ticket");
-      apply(id, new GatewayResult("DONE", "0", null, false, false), ticket == null ? null : String.valueOf(ticket));
-      return Resumed.DONE_FOUND;
+      return new Look(LookKind.FOUND, ticket == null ? null : String.valueOf(ticket));
     }
-    if (sameNoOtherAmount) {
-      return toRestoreManual(id, "恢复确认后在 MT5 找到同单号但金额不一致，不发，转人工") ? Resumed.MANUAL : Resumed.SKIPPED;
+    if (scan.kind() == SameNoDeals.Kind.MISMATCH) {
+      // 第 7 批 B7-4 ⑬（crm-batch-b#5）：和"状态不明时查到金额不一致"一样发 E-43 高级提醒，和转待人工同一事务、只在转成功这一次发
+      return new Look(toRestoreManual(id, "恢复确认后在 MT5 找到同单号但金额不一致，不发，转人工", now -> alertAmountMismatch(now, scan.onlyAmount()))
+          ? LookKind.MANUAL : LookKind.SKIPPED, null);
     }
-    if (!claim(id, true)) return Resumed.SKIPPED;
-    FundTx after = send(id);
-    return after != null && after.status() != FundTxStatus.PENDING ? Resumed.SENT : Resumed.SKIPPED;
+    return new Look(LookKind.NOT_FOUND, null);
+  }
+
+  /** 恢复确认后认领（互转子单用，crm-batch-b#6）：锁后仍是待发、仍标着待核对才认领，同一事务清标记、记发出时刻 */
+  boolean claimAfterRestore(long id) {
+    return claim(id, true);
   }
 
   /**
@@ -488,6 +530,11 @@ public class TransferService {
    * 之后走现有人工出口：财务待办（FundManualTodoSource 按 MANUAL 出）、资金单"标完成 / 标失败"（ZJ-04）；按单号查的定时任务只查发出过的，不碰它。
    */
   private boolean toRestoreManual(long id, String why) {
+    return toRestoreManual(id, why, null);
+  }
+
+  /** onMoved：转成功时在同一事务里最后做的事（发提醒，普通读提醒邮箱，放在加锁之后），参数是转完的单子；没转成（已不是待发）不调 */
+  private boolean toRestoreManual(long id, String why, java.util.function.Consumer<FundTx> onMoved) {
     Boolean ok = tx.execute(s -> {
       List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, restore_check FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", id);
       if (rows.isEmpty() || !FundTxStatus.PENDING.name().equals(rows.get(0).get("status")) || !"PENDING_CHECK".equals(rows.get(0).get("restore_check"))) {
@@ -497,6 +544,7 @@ public class TransferService {
       jdbc.update("UPDATE fund_tx SET restore_check='NONE', updated_at=? WHERE id=?", ClockConfig.utc(clock), id);
       audit.write(new Audit.Entry(Audit.Actor.system(), AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "恢复确认后转人工", Map.of("status", "PENDING"),
           Map.of("status", "MANUAL"), null, null, why, true));
+      if (onMoved != null) onMoved.accept(funds.byId(id));
       return true;
     });
     return Boolean.TRUE.equals(ok);
@@ -605,9 +653,23 @@ public class TransferService {
     return Boolean.TRUE.equals(changed);
   }
 
-  /** 事务外单独发（恢复后转人工已在自己的事务里提交） */
-  private void alertDuplicateAlone(FundTx f, SameNoDeals scan) {
-    tx.executeWithoutResult(s -> alertDuplicate(f, scan));
+  /**
+   * 恢复确认后按单号查 MT5 连续失败、转待人工（#346 审查 crm-review#76 🟡2）：E-43 同一类高级提醒（"资金单状态不明"类收件人），
+   * 和转人工同一事务、只在转成功这一次发。钱还冻着，MT5 上有没有执行过不知道，要人工核。
+   */
+  void alertQueryFailed(FundTx f, int fails) {
+    String crm = money(f.amount());
+    String kindZh = f.type() == FundTxType.WALLET_TO_MT5 ? "钱包 → MT5 划转" : "MT5 → 钱包划转";
+    String kindEn = f.type() == FundTxType.WALLET_TO_MT5 ? "wallet → MT5 transfer" : "MT5 → wallet transfer";
+    mailer.alertList(app.crm.notify.api.TemplateKey.FUND_ALERT, alertRecipients.emailsOf(app.crm.alert.api.AlertCategory.UNK), app.crm.notify.api.MailVars.of()
+        .put("level", "高级", "High")
+        .put("what", "恢复后查 MT5 连续 " + fails + " 次失败，转待人工（" + f.txNo() + "）",
+            "MT5 lookup failed " + fails + " times after restore; waiting for a manual check (" + f.txNo() + ")")
+        .put("detail", kindZh + " " + f.txNo() + "（账号 " + f.login() + "，" + crm + "）：恢复确认后按单号查 MT5 连续 " + fails
+                + " 次失败，不知道 MT5 上执行过没有；没有发、已转待人工，冻结不变。请到 MT5 按单号核对后在资金单上标完成或标失败。",
+            "The " + kindEn + " " + f.txNo() + " (account " + f.login() + ", " + crm + "): after the restore was confirmed, looking it up on MT5 failed "
+                + fails + " times in a row, so it is unknown whether MT5 executed it. It was not sent and is waiting for a manual check; the frozen amount stays."
+                + " Check MT5 by order number, then mark the order completed or failed."));
   }
 
   /**

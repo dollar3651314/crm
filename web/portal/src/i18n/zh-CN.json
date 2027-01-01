@@ -69,6 +69,7 @@
       "toMain": "我的钱包",
       "st": {
         "PENDING": "审核中",
+        "APPROVED_WAITING": "已通过·处理中",
         "DONE": "已到账",
         "REJECTED": "已驳回",
         "WITHDRAWN": "已撤回"

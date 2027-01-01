@@ -326,6 +326,8 @@ function Withdrawals({ canView }: { canView: boolean }) {
 }
 
 
+/** 调账状态筛选的选项（也是地址栏 ?status= 认的值） */
+const ADJ_STATUSES = ['PENDING', 'APPROVED_WAITING', 'EXEC_FAILED', 'DONE', 'REJECTED', 'WITHDRAWN'];
 
 interface AdjRow {
   id: number; txNo: string; customerNo: string; customerName: string | null; status: string; amount: string;
@@ -344,7 +346,12 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [span, setSpan] = useSpanState('funds.adjustments');
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
-  const [status, setStatus] = useState<string | undefined>();
+  // 第 7 批 B7-4 ②（crm-batch-b#5）：首页待办"调账执行失败"点进来带 ?status=EXEC_FAILED，按它筛好；不认识的值不带
+  const [urlParams] = useSearchParams();
+  const [status, setStatus] = useState<string | undefined>(() => {
+    const v = urlParams.get('status');
+    return v && ADJ_STATUSES.includes(v) ? v : undefined;
+  });
   const [source, setSource] = useState<string | undefined>();
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [open, setOpen] = useState(false);
@@ -356,6 +363,9 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [diffId, setDiffId] = useState<number | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  // #346 复审 crm-review#83 🟡1：执行失败·可用不足的调账"已核（附说明）"，首页待办只数没核过的
+  const [ackNote, setAckNote] = useState('');
+  const [ackErr, setAckErr] = useState('');
 
   const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
@@ -409,9 +419,20 @@ function Adjustments({ canView }: { canView: boolean }) {
     } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
   const openDetail = async (r: AdjRow) => {
+    setAckNote(''); setAckErr('');
     try { setDetail(await api<Record<string, unknown>>(`/api/admin/funds/adjustments/${r.id}`)); }
     catch (e) { setError(errorText(t, e, 'funds')); }
   };
+  const ackExecFailed = async () => {
+    if (!detail) return;
+    if (!ackNote.trim()) return setAckErr(t('funds.adjAck.noteRequired'));
+    setBusy(true); setAckErr('');
+    try {
+      setDetail(await api<Record<string, unknown>>(`/api/admin/funds/adjustments/${String(detail.id)}/ack-exec-failed`, { note: ackNote.trim() }));
+      setAckNote('');
+    } catch (e) { setAckErr(errorText(t, e, 'funds')); } finally { setBusy(false); }
+  };
+  const ack = (detail?.execFailedAck && typeof detail.execFailedAck === 'object' ? detail.execFailedAck : null) as Record<string, unknown> | null;
 
   if (!canView) return null;
   const cols = [
@@ -433,7 +454,7 @@ function Adjustments({ canView }: { canView: boolean }) {
       <Space wrap style={{ marginBottom: 12 }}>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
-          options={['PENDING', 'APPROVED_WAITING', 'EXEC_FAILED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
+          options={ADJ_STATUSES.map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
         <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
           options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
@@ -462,6 +483,18 @@ function Adjustments({ canView }: { canView: boolean }) {
       </Modal>
       <Modal open={!!detail} title={t('funds.adjDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
         {detail && <FieldList testId="adjustment-detail" fields={adjFields(t, detail)} />}
+        {detail?.status === 'EXEC_FAILED' && (ack
+          ? <Alert data-testid="adj-ack-info" type="info" showIcon style={{ marginTop: 12 }}
+            message={t('funds.adjAck.done', { name: String(ack.actorName ?? ''), at: String(ack.at ?? ''), note: String(ack.reason ?? '') })} />
+          : (
+            <Space direction="vertical" style={{ width: '100%', marginTop: 12 }}>
+              <Alert type="warning" showIcon message={t('funds.adjAck.hint')} />
+              <Input.TextArea data-testid="adj-ack-note" rows={2} maxLength={500} placeholder={t('funds.adjAck.notePh')} value={ackNote}
+                onChange={(e) => setAckNote(e.target.value)} />
+              {ackErr && <Alert type="error" showIcon message={ackErr} />}
+              <Button data-testid="adj-ack-btn" onClick={() => void ackExecFailed()} loading={busy} disabled={busy}>{t('funds.adjAck.btn')}</Button>
+            </Space>
+          ))}
       </Modal>
     </>
   );

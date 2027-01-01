@@ -4,11 +4,12 @@ import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 
 // 真跑的长上传（crm-tools#2；#348 审查 crm-review#77 🟡1，客户与门户第 4 条）：e2e 整套把上传时限缩成 20 秒、慢网用例按比例缩（e2e/tests/portal-kyc.spec.ts），
-// "一次上传超过 60 秒也能传完"就没有真跑的用例了。这里在 e2e-demo 的最后单独跑（只在推到 staging、手动触发时），crm-app 重起成上传时限 90 秒：
+// "一次上传超过 60 秒也能传完"就没有真跑的用例了。这里在 e2e-demo 的最后单独跑（只在推到 staging、手动触发时），crm-app 用默认上传时限 300 秒（compose.yml），
+// 不重建容器（#353 审查 crm-review#87 🔴1：重建会丢旧容器日志，下一步日志扫描扫不到灌数那段；scripts/check-log-scan.mjs 拦）：
 // 慢网客户每秒 16 KB、约 75 秒传完正面、反面、自拍、地址证明，经 Nginx 到 crm-app，照样回 200 SUBMITTED。
 // 防的是链路上任何一环出现"总时长上限"（比如有人把 crm-app 的时限调回 60 秒、或加了别的总时长限制）——
 // 不是防 Nginx 的间隔时限：client_body_timeout / proxy_send_timeout / proxy_read_timeout 都是"两次收发之间"，
-// 本机实测（crm-tools#2）改成 30 秒，每秒发一次、传 75 秒照样 200；间隔时限由 scripts/check-nginx.mjs 把关。
+// 本机实测（crm-tools#2）改成 30 秒，每秒发一次、传 75 秒照样 200；proxy_send / proxy_read 的下限、client_body 的上下限由 scripts/check-nginx.mjs 把关。
 // 证件文件很大，不留 trace。
 test.use({ trace: 'off' });
 
@@ -66,7 +67,7 @@ function kycBody(files: Record<string, Buffer>) {
 
 test('经 Nginx 真跑长上传（#348 审查 crm-review#77 🟡1）：慢网一次传 3 张照片用时 70～80 秒（超过 60 秒），在上传时限以内照样传完、回 200 SUBMITTED', async ({ playwright }) => {
   const max = Number(containerEnv('crm-app', 'CRM_KYC_UPLOAD_MAX_SECONDS') ?? NaN);
-  // 时限是多少由 CI 那一步核（重起成 90 秒）；这里不卡它，回退验证把它改成 60 秒时要红在"回 200"上、不是红在前提上
+  // 时限不卡具体值（默认 300 秒）：回退验证把它改成 60 秒时要红在"回 200"上、不是红在前提上
   expect(Number.isFinite(max), `读得到 crm-app 的上传时限（${max}）`).toBe(true);
   test.setTimeout((max + 60) * 1000);
   resetRateLimits();

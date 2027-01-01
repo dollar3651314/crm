@@ -13,6 +13,7 @@
     "应用方案到 IB": { "zh": "应用方案到 IB / 更换方案", "en": "Apply / change rebate plan" },
     "提交链路额度复核": { "zh": "提交链路额度复核", "en": "Submit chain quota for review" },
     "发起调账": { "zh": "发起调账", "en": "Create adjustment" },
+    "调账执行失败已核": { "zh": "调账执行失败已核", "en": "Failed adjustment reviewed" },
     "补单入账": { "zh": "对账差异补单入账", "en": "Credit missing deposit from reconciliation diff" },
     "出金改判已完成": { "zh": "出金改判已完成（退回后 TopUP 又付了）", "en": "Withdrawal re-judged as completed (paid after refund)" },
     "改出金设置": { "zh": "改出金设置", "en": "Change withdrawal settings" },
