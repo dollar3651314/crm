@@ -1554,6 +1554,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     RefundInfo refund = refundInfo(row, paidDiffBlock(row.customerId(), row.txNo()));
     out.put("refundable", refund.ok());
     out.put("refundBlockedReason", refund.reason());
+    // crm-batch-b#1（遗留 资金 B3）：原因另给一个码 + 参数，英文界面按码翻译（refundBlockedReason 的中文留给旧页面和审计）
+    out.put("refundBlockedCode", refund.code());
+    out.put("refundBlockedDiff", refund.diff());
     out.put("needManualCheck", refund.manualCheck());
     out.put("tg1Online", topUp.tg1Online());
     return out;
@@ -1566,7 +1569,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     RefundInfo info = refundInfo(row, paidDiffBlock(row.customerId(), row.txNo()));
-    if (!info.ok()) throw new BizException(409, "WITHDRAW_REFUND_BLOCKED", info.reason());
+    if (!info.ok()) throw info.blocked();
     String why = reason == null ? "" : reason.strip();
     if (why.isEmpty()) throw new BizException(400, "REFUND_REASON_REQUIRED", "请填写退回原因");
     String manual = manualCheckResult == null ? "" : manualCheckResult.strip();
@@ -1578,12 +1581,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       customers.lockForUpdate(row.customerId());
       // 规则 15 #15（crm-rule15-legacy#1 PR②）："TopUP 已付款、差异没处理完"在锁客户行后马上加锁读（「对账差异」层），
       // 以前锁完出金单后普通读，快照定在那里、之后 unfreeze 还要锁钱包和挂起。客户号、单号建单后不变，用事务外读到的
-      String paid = paidDiffBlockLocked(row.customerId(), row.txNo());
+      Long paid = paidDiffBlockLocked(row.customerId(), row.txNo());
       repo.lockWallet(row.customerId(), Wallets.MAIN);
       WithdrawalRepo.Row locked = repo.lockForUpdate(id);
       if (locked == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
       RefundInfo again = refundInfo(locked, paid);
-      if (!again.ok()) throw new BizException(409, "WITHDRAW_REFUND_BLOCKED", again.reason());
+      if (!again.ok()) throw again.blocked();
       wallet.unfreeze(locked.customerId(), Wallets.MAIN, locked.amount(), locked.id());
       LocalDateTime at = ClockConfig.utc(clock);
       // crm-async-dispatch#2（#276 审查 🟡4）：发送线程 / 补发扫描正抢占着（2 分钟内）的不退：它在发 HTTP 前加锁核对时会看到我们，
@@ -1611,40 +1614,65 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   /** paid：{@link #paidDiffBlock}（事务外）或 {@link #paidDiffBlockLocked}（退回事务里）的结果 */
-  private RefundInfo refundInfo(WithdrawalRepo.Row r, String paid) {
-    if (r.payoutMismatch()) return new RefundInfo(false, MISMATCH_BLOCK, false);
-    if (REFUNDED.equals(r.status())) return new RefundInfo(false, "已经退回钱包", false);
-    if (DONE.equals(r.status())) return new RefundInfo(false, "已完成，不能退回", false);
+  private RefundInfo refundInfo(WithdrawalRepo.Row r, Long paid) {
+    if (r.payoutMismatch()) return RefundInfo.no(RB_MISMATCH, MISMATCH_BLOCK);
+    if (REFUNDED.equals(r.status())) return RefundInfo.no(RB_REFUNDED, "已经退回钱包");
+    if (DONE.equals(r.status())) return RefundInfo.no(RB_DONE, "已完成，不能退回");
     // B6-5（R-13-07、AC-05-54）：对账发现 TopUP 已付款、差异还没处理完 → 不能退回。退回事务里在锁住出金单之后再调一次（锁后再查）
-    if (paid != null) return new RefundInfo(false, paid, false);
+    if (paid != null) return new RefundInfo(false, paidText(paid), false, RB_PAID_DIFF, paid);
     if ("REJECTED".equals(r.payoutState()) || "FAILED".equals(r.payoutState()) || "CLOSED".equals(r.payoutState())) {
-      return new RefundInfo(true, null, false);
+      return new RefundInfo(true, null, false, null, null);
     }
     if ("REJECTED_UNCONFIRMED".equals(r.payoutState())) {
-      return new RefundInfo(false, "TopUP 回调拒绝但查询仍在处理，不能退回", false);
+      return RefundInfo.no(RB_REJECTED_UNCONFIRMED, "TopUP 回调拒绝但查询仍在处理，不能退回");
     }
-    if (WAIT_PAYMENT.equals(r.status())) return new RefundInfo(false, "待付款，TopUP 恢复后自动重发", false);
-    if (!PAYOUT_UNKNOWN.equals(r.status())) return new RefundInfo(false, "当前状态不能退回", false);
-    if (r.unknownAt() == null) return new RefundInfo(false, "进入状态不明的时间缺失", false);
+    if (WAIT_PAYMENT.equals(r.status())) return RefundInfo.no(RB_WAIT_PAYMENT, "待付款，TopUP 恢复后自动重发");
+    if (!PAYOUT_UNKNOWN.equals(r.status())) return RefundInfo.no(RB_BAD_STATUS, "当前状态不能退回");
+    if (r.unknownAt() == null) return RefundInfo.no(RB_UNKNOWN_AT_MISSING, "进入状态不明的时间缺失");
     if (Duration.between(r.unknownAt(), ClockConfig.utc(clock)).getSeconds() < 24 * 3600) {
-      return new RefundInfo(false, "付款状态不明未满 24 小时", false);
+      return RefundInfo.no(RB_UNDER_24H, "付款状态不明未满 24 小时");
     }
-    return new RefundInfo(true, null, !topUp.tg1Online());
+    return new RefundInfo(true, null, !topUp.tg1Online(), null, null);
   }
 
-  private record RefundInfo(boolean ok, String reason, boolean manualCheck) {}
+  /**
+   * 不能退回的原因（crm-batch-b#1，遗留 资金 B3）：code 给前端按码翻译（英文界面不再显示后端中文），reason 是同一句中文（审计、旧页面）；
+   * diff 只在"TopUP 已付款、差异没处理完"时是对账差异号。
+   */
+  private record RefundInfo(boolean ok, String reason, boolean manualCheck, String code, Long diff) {
+    static RefundInfo no(String code, String reason) { return new RefundInfo(false, reason, false, code, null); }
+    BizException blocked() { return refundBlocked(code, reason, diff); }
+  }
+
+  /** 不能退回的 409：extra.reason = 原因码（前端取 err.WITHDRAW_REFUND_BLOCKED_<码>），extra.diff = 对账差异号（没有就不带） */
+  static BizException refundBlocked(String code, String reason, Long diff) {
+    Map<String, Object> extra = new java.util.HashMap<>();
+    extra.put("reason", code);
+    if (diff != null) extra.put("diff", diff);
+    return new BizException(409, "WITHDRAW_REFUND_BLOCKED", reason, extra);
+  }
+
+  static final String RB_MISMATCH = "MISMATCH";
+  static final String RB_REFUNDED = "REFUNDED";
+  static final String RB_DONE = "DONE";
+  static final String RB_PAID_DIFF = "PAID_DIFF";
+  static final String RB_REJECTED_UNCONFIRMED = "REJECTED_UNCONFIRMED";
+  static final String RB_WAIT_PAYMENT = "WAIT_PAYMENT";
+  static final String RB_BAD_STATUS = "BAD_STATUS";
+  static final String RB_UNKNOWN_AT_MISSING = "UNKNOWN_AT_MISSING";
+  static final String RB_UNDER_24H = "UNDER_24H";
 
   private static final String MISMATCH_BLOCK = "查回金额/地址/链对不上，不能退回";
 
-  /** 同 {@link #paidDiffBlock}，加锁读（调用方已锁客户行；「对账差异」层，要在钱包之前） */
-  String paidDiffBlockLocked(long customerId, String txNo) {
-    Long paid = reconDiffs.openDiffLocked(customerId, ReconDiffs.PAYOUT_STATUS_MISMATCH, txNo);
-    return paid == null ? null : "TopUP 已付款（对账差异 " + paid + "）";
+  private static String paidText(long diff) { return "TopUP 已付款（对账差异 " + diff + "）"; }
+
+  /** 同 {@link #paidDiffBlock}，加锁读（调用方已锁客户行；「对账差异」层，要在钱包之前）。返回没处理完的对账差异号，没有就 null */
+  Long paidDiffBlockLocked(long customerId, String txNo) {
+    return reconDiffs.openDiffLocked(customerId, ReconDiffs.PAYOUT_STATUS_MISMATCH, txNo);
   }
 
-  private String paidDiffBlock(long customerId, String txNo) {
-    Long paid = reconDiffs.openDiff(customerId, ReconDiffs.PAYOUT_STATUS_MISMATCH, txNo);
-    return paid == null ? null : "TopUP 已付款（对账差异 " + paid + "）";
+  private Long paidDiffBlock(long customerId, String txNo) {
+    return reconDiffs.openDiff(customerId, ReconDiffs.PAYOUT_STATUS_MISMATCH, txNo);
   }
 
   /**
@@ -1656,9 +1684,15 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   /** {@link #topUpRefundBlock} 的加锁版拼法（规则 15 #12）：paid 是 {@link #paidDiffBlockLocked} 在锁钱包之前查好的 */
-  static String refundBlock(boolean payoutMismatch, String paid) {
+  static String refundBlock(boolean payoutMismatch, Long paid) {
     if (payoutMismatch) return MISMATCH_BLOCK;
-    return paid;
+    return paid == null ? null : paidText(paid);
+  }
+
+  /** {@link #refundBlock} 拦下时的 409（带原因码，同 {@link #refund}）；放行返回 null */
+  static BizException refundBlockError(boolean payoutMismatch, Long paid) {
+    if (payoutMismatch) return refundBlocked(RB_MISMATCH, MISMATCH_BLOCK, null);
+    return paid == null ? null : refundBlocked(RB_PAID_DIFF, paidText(paid), paid);
   }
 
   // ---------------------------------------------------------------- 第 6 批 B6-5 出金付款对账

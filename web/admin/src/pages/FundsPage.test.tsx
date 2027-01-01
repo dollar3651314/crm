@@ -3,10 +3,11 @@ import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { Providers } from '../Providers';
 import i18n from '../i18n';
-import { json, loggedIn } from '../testsupport/api';
+import { apiError, json, loggedIn } from '../testsupport/api';
 import { LONG } from '../testsupport/user';
 import { App } from '../App';
 import { clearListState } from '../listState';
+import { adjFields, refundBlockedText, transferFields } from './FundsPage';
 
 // B3-5 后台「资金」页的划转列表 / 详情；权限和写操作审计由后端 TransferDbTest 管。
 vi.setConfig({ testTimeout: 20_000 });
@@ -84,7 +85,11 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   expect(screen.getByText('付款中')).toBeInTheDocument();
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
-  expect(await screen.findByTestId('withdraw-detail')).toHaveTextContent('NEW_ADDRESS');
+  // crm-batch-b#1（遗留 资金 B6）：详情按字段（以前整段 JSON，风险标记的英文码也在里面）；风险标记在下面的标签里按中文
+  const wdDetail = await screen.findByTestId('withdraw-detail');
+  expect(wdDetail).toHaveTextContent('WDR-261218-000009');
+  expect(wdDetail).toHaveTextContent('单号');
+  expect(wdDetail.textContent).not.toMatch(/[{}"]|NEW_ADDRESS/);
   // #263 审查 🟡3：风险标记另外按中文显示
   expect(screen.getAllByTestId('withdraw-risk').map((x) => x.textContent)).toEqual(['首次出金', '新地址']);
 });
@@ -136,6 +141,68 @@ test('AC-05-54（页面）：对账有"TopUP 已付款"差异的付款状态不�
   expect(screen.getByTestId('refund-blocked-reason')).toHaveTextContent('TopUP 已付款（对账差异 77）');
 });
 
+test('crm-batch-b#1（遗留 资金 B3）：英文界面"不能退回"的原因按码翻译（带差异号），不显示后端中文；没有码的旧数据照显示原话', async () => {
+  const FIN_REF = { ...FIN, perms: ['ZJ-01', 'ZJ-05'] };
+  const BLOCKED = {
+    ...WD, status: 'PAYOUT_UNKNOWN', payoutState: 'FAILED', payoutMismatch: false,
+    refundable: false, needManualCheck: false, refundBlockedReason: 'TopUP 已付款（对账差异 77）', refundBlockedCode: 'PAID_DIFF', refundBlockedDiff: 77,
+    unknownAt: '2026-12-18T08:00:00', manualCheckResult: null, refundedAt: null,
+  };
+  await i18n.changeLanguage('en');
+  loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [BLOCKED], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals/9': () => json(BLOCKED),
+  }, FIN_REF);
+  render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('Details');
+  await userEvent.click(details[details.length - 1]);
+  const reason = await screen.findByTestId('refund-blocked-reason');
+  expect(reason).toHaveTextContent('TopUP has paid it (reconciliation difference 77)');
+  expect(reason.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+});
+
+test('crm-batch-b#1（遗留 资金 B2、B3）：英文界面退回时出金单刚被别人处理（409 STATE_CHANGED）说资金单、不说员工；被挡按原因码说清楚', async () => {
+  const FIN_REF = { ...FIN, perms: ['ZJ-01', 'ZJ-05'] };
+  const REF = {
+    ...WD, status: 'PAYOUT_UNKNOWN', payoutState: 'FAILED', payoutMismatch: false,
+    refundable: true, needManualCheck: false, refundBlockedReason: null,
+    unknownAt: '2026-12-18T08:00:00', manualCheckResult: null, refundedAt: null,
+  };
+  let answer = apiError(409, 'STATE_CHANGED', '出金单状态已变化');
+  await i18n.changeLanguage('en');
+  loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [REF], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals/9': () => json(REF),
+    '/api/admin/funds/withdrawals/9/refund': () => answer,
+  }, FIN_REF);
+  render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('Details');
+  await userEvent.click(details[details.length - 1]);
+  const submit = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: i18n.t('funds.wdRefund') }));
+    await userEvent.type(await screen.findByPlaceholderText(i18n.t('funds.wdRefundReason')), 'return');
+    await userEvent.click(screen.getByRole('button', { name: i18n.t('funds.confirm') }));
+  };
+  await submit();
+  expect(await screen.findByText('The status of this funds record just changed (someone may have handled it). Refresh and check again.')).toBeInTheDocument();
+  expect(screen.queryByText(/staff member/)).toBeNull();
+  answer = apiError(409, 'WITHDRAW_REFUND_BLOCKED', 'TopUP 已付款（对账差异 77）', { reason: 'PAID_DIFF', diff: 77 });
+  // 退回框还开着、原因还在：再点一次确认
+  await userEvent.click(screen.getByRole('button', { name: i18n.t('funds.confirm') }));
+  expect(await screen.findByText("Can't return it to the wallet: TopUP has paid it (reconciliation difference 77)")).toBeInTheDocument();
+});
+
+test('crm-batch-b#1 refundBlockedText：有码按码、没码照原话', () => {
+  const t = (k: string, o?: Record<string, unknown>) => `${k}|${String(o?.diff ?? '')}`;
+  expect(refundBlockedText(t, { refundBlockedCode: 'PAID_DIFF', refundBlockedDiff: 5, refundBlockedReason: '中文' })).toBe('funds.refundBlocked.PAID_DIFF|5');
+  expect(refundBlockedText(t, { refundBlockedReason: '中文' })).toBe('中文');
+  expect(refundBlockedText(t, {})).toBe('');
+});
+
 const ADJ = {
   id: 31, txNo: 'ADJ-261219-000031', customerNo: 'C8M3QZ7KD2X6', customerName: '张三', status: 'PENDING',
   amount: '20.00', direction: 'ADD', source: 'NORMAL', reason: '补偿', reconDiffId: null,
@@ -168,7 +235,11 @@ test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮
   expect(screen.getByRole('button', { name: '发起调账' })).toBeInTheDocument();
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
-  expect(await screen.findByTestId('adjustment-detail')).toHaveTextContent('PENDING');
+  // crm-batch-b#1（遗留 资金 B6）：详情按字段显示（状态翻译成中文），不再是整段 JSON
+  const adjDetail = await screen.findByTestId('adjustment-detail');
+  expect(adjDetail).toHaveTextContent('待审批');
+  expect(adjDetail).toHaveTextContent('ADJ-261219-000031');
+  expect(adjDetail.textContent).not.toMatch(/[{}"]/);
 
   // crm-funds-list#1：调账、入金回调待财务分在「调账」「入金」两个 tab；点 tab 换过去（网址 ?tab=deposit）
   await userEvent.click(document.querySelector('.ant-modal-close')!);
@@ -367,4 +438,21 @@ test('crm-a-batch#2（遗留资金 B6-11c ③，R-06-27）：从客户档案跳�
   await userEvent.click(tag.querySelector('.ant-tag-close-icon') as HTMLElement);
   await waitFor(() => expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/funds/transfers?size=20&span=30d')).toBe(true), LONG);
   expect(screen.queryByTestId('funds-no')).toBeNull();
+});
+
+test('crm-batch-b#1（遗留 资金 B6）：资金单、调账详情按字段（状态、类型翻译，空字段不出），不是整段 JSON', async () => {
+  const t = i18n.t.bind(i18n) as unknown as (k: string, o?: Record<string, unknown>) => string;
+  const tf = transferFields(t, { txNo: 'TR-1', customerNo: 'C1', customerName: '张三', type: 'WALLET_TO_MT5', status: 'MANUAL', amount: '10.00', login: 8001, toLogin: null, mt5Deal: '', createdAt: '2026-12-18T08:00:00' });
+  const m = Object.fromEntries(tf.filter(([, v]) => v != null && v !== ''));
+  expect(m[i18n.t('funds.txNo')]).toBe('TR-1');
+  expect(m[i18n.t('funds.customer')]).toBe('C1 · 张三');
+  expect(m[i18n.t('funds.typeLabel')]).toBe(i18n.t('funds.type.WALLET_TO_MT5'));
+  expect(m[i18n.t('funds.statusLabel')]).toBe(i18n.t('funds.status.MANUAL'));
+  expect(m[i18n.t('funds.toLogin')]).toBeUndefined();
+  expect(m[i18n.t('funds.ledger.f.mt5Deal')]).toBeUndefined();
+  const af = Object.fromEntries(adjFields(t, { txNo: 'ADJ-1', status: 'DONE', direction: 'SUBTRACT', source: 'CLAWBACK', walletKind: 'COMMISSION', amount: '5.00' }));
+  expect(af[i18n.t('funds.statusLabel')]).toBe(i18n.t('funds.adjStatus.DONE'));
+  expect(af[i18n.t('funds.adjDirection')]).toBe(i18n.t('funds.adjDir.SUBTRACT'));
+  expect(af[i18n.t('funds.adjSource')]).toBe(i18n.t('funds.adjSrc.CLAWBACK'));
+  expect(af[i18n.t('funds.adjWallet')]).toBe(i18n.t('funds.adjWalletKind.COMMISSION'));
 });

@@ -143,7 +143,7 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
     assertThat(winner).as("正好一笔成功").isNotNull();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", Integer.class, c)).as("只建一张单").isEqualTo(fundRows + 1);
     assertThat(jdbc.queryForObject(codeState, String.class, email.toLowerCase())).as("提交成功：码用掉了").isEqualTo("used/0");
-    assertThat(submitted.path("status").asString()).isEqualTo("PENDING");
+    assertThat(submitted.path("status").asString()).as("crm-batch-b#1：对外状态码").isEqualTo("REVIEWING");
     long fund = jdbc.queryForObject("SELECT id FROM fund_tx WHERE type = 'WITHDRAW' AND customer_id = ? AND request_id = ?", Long.class, c, winner);
     assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", BigDecimal.class, c)).isEqualByComparingTo("100.00");
     assertThat(jdbc.queryForObject("SELECT initiator_name FROM approval WHERE ref_id = ? ORDER BY id DESC LIMIT 1", String.class, String.valueOf(fund)))
@@ -157,7 +157,7 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
     String countAudit = "SELECT COUNT(*) FROM audit_log WHERE actor_type = 'CUSTOMER' AND actor_id = ? AND object_type = 'approval' AND object_id = ?";
     int auditBefore = jdbc.queryForObject(countAudit, Integer.class, c, String.valueOf(approvalId));
     JsonNode cancelled = body(postJson("/api/portal/withdrawals/" + winner + "/cancel", Map.of(), session).andExpect(status().is2xxSuccessful()));
-    assertThat(cancelled.path("status").asString()).isEqualTo("WITHDRAWN");
+    assertThat(cancelled.path("status").asString()).as("crm-batch-b#1：对外状态码").isEqualTo("CANCELLED");
     assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, fund)).isEqualTo("WITHDRAWN");
     assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", BigDecimal.class, c)).as("冻结回 0").isEqualByComparingTo("0");
     assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", BigDecimal.class, c)).isEqualByComparingTo("500.00");

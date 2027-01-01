@@ -18,17 +18,13 @@ import org.springframework.stereotype.Service;
  * <p>只看自己的 {@code fund_tx}：入金、出金、钱包 ↔ MT5 划转、账号互转（父单；子单不单列）、人工调整（只列已完成、主钱包的），
  * MT5 后台改余额（S-Q25：只写"MT5 余额调整"和金额，不写原因）。佣金入账、提佣在门户"佣金"页，不在这里。
  * <p>回应里不放单号、自增 id、TopUP 编号（C162 编号泄露契约，{@code ExternalIdLeakContractTest}）。
- * <p>口径：入金合计 = 没冲正的入金；出金合计 = 已完成和还在付款中的出金（驳回、撤回、退回的不算）；净入金 = 入金合计 − 出金合计；
+ * <p>口径：入金合计 = 没冲正的入金；出金合计 = 已完成的出金（Amos 01-01 定，遗留 资金 B9：审核中、付款中、驳回、撤回、退回的都不算）；净入金 = 入金合计 − 出金合计；
  * 人工调整、MT5 余额调整不算入金、出金（R-13-11）。统计卡按筛选后的全部结果算（LB-3），时间默认近 30 天（LB-2）。
  */
 @Service
 public class FundRecordsService {
-  /** 一次最多取的行数（一个客户 12 个月内远到不了；到了就提示缩小时间段，不悄悄截断统计） */
-  static final int MAX_ROWS = 2000;
-  /** 回给页面的行数上限（统计卡仍按全部） */
+  /** 回给页面的行数上限（统计卡按筛完的全部行，SQL 汇总，不受这个上限影响） */
   static final int MAX_ITEMS = 500;
-  /** 人工调整原因摘要的长度（原因全文只在后台，R-13-10） */
-  static final int REASON_SUMMARY = 60;
 
   public static final Set<String> KINDS = Set.of("DEPOSIT", "WITHDRAW", "TRANSFER", "ADJUSTMENT");
   public static final Set<String> STATES = Set.of("DONE", "IN_PROGRESS", "PARTIAL", "FAILED", "REJECTED", "PAY_FAILED", "CANCELLED", "REVERSED");
@@ -57,15 +53,6 @@ public class FundRecordsService {
     Rec withTxHash(String h) {
       return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, paid, h);
     }
-
-    /**
-     * 搜索框（crm-proto-gap-2 H1）：交易哈希包含这段（不分大小写），或 MT5 账号整号相等。门户不给单号（C162），
-     * 客户手里能拿来对的是链上交易哈希（入金：TopUP 回调的 txid；出金：付款的交易哈希）和 MT5 账号
-     */
-    boolean matches(String q) {
-      if (txHash != null && txHash.toLowerCase(java.util.Locale.ROOT).contains(q.toLowerCase(java.util.Locale.ROOT))) return true;
-      return (login != null && q.equals(login.toString())) || (toLogin != null && q.equals(toLogin.toString()));
-    }
   }
 
   /** 搜索词最长几个字符（交易哈希最长 128） */
@@ -75,7 +62,10 @@ public class FundRecordsService {
     return list(customerId, span, from, to, kind, state, null);
   }
 
-  /** 同上，再加搜索框 q（交易哈希、MT5 账号，见 {@link Rec#matches}）；统计卡照样按筛完的全部行算 */
+  /**
+   * 同上，再加搜索框 q：交易哈希包含这段（不分大小写），或 MT5 账号整号相等（crm-proto-gap-2 H1）。门户不给单号（C162），
+   * 客户手里能拿来对的是链上交易哈希（入金：TopUP 回调的 txid；出金：付款的交易哈希）和 MT5 账号。统计卡照样按筛完的全部行算
+   */
   public Map<String, Object> list(long customerId, String span, String from, String to, String kind, String state, String q) {
     String query = q == null ? "" : q.strip().replaceFirst("^#", "");
     if (query.codePointCount(0, query.length()) > Q_MAX) {
@@ -88,63 +78,92 @@ public class FundRecordsService {
       throw new app.crm.common.error.BizException(400, "BAD_FILTER", "状态不对");
     }
     DayRange range = DayRange.of(span, from, to, clock);
+    // crm-batch-b#1（遗留 资金 B8）：类型、状态、搜索都在 SQL 里筛，统计卡用单独的汇总查询按筛完的全部行算；
+    // 以前先取最近 2000 行再在内存里筛，超过 2000 行时统计卡少算（类型筛选在截断之后才做）
     List<Object> args = new ArrayList<>();
     args.add(customerId);
     args.addAll(range.args());
-    args.add(MAX_ROWS + 1);
-    // 走 idx_fund_tx_customer (customer_id, id)：一位客户的资金单不多，按时间筛、在内存里分类
-    List<Rec> all = jdbc.query("SELECT f.type, f.status, f.amount, f.login, f.to_login, f.to_chain, f.reversed, f.wallet_kind,"
-            + " f.adj_direction, f.actual_amount, f.source, f.reason, f.created_at, f.paid_raw,"
-            // 入金的交易哈希在 TopUP 回调里（按 fund_tx_id 外键的索引取，一张入金单取最早那条回调的）；出金的在 paid_raw（付款完成时写）
-            + " CASE WHEN f.type = 'DEPOSIT' THEN (SELECT pc.txid FROM provider_callback pc WHERE pc.fund_tx_id = f.id ORDER BY pc.id LIMIT 1)"
-            + " WHEN f.type = 'WITHDRAW' THEN f.paid_raw END AS tx_hash"
-            + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN " + TYPES + range.sql("f.created_at")
-            + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?",
+    StringBuilder where = new StringBuilder(" WHERE 1=1");
+    if (kind != null && !kind.isBlank()) where.append(" AND t.type IN ").append(KIND_TYPES.get(kind));
+    if (state != null && !state.isBlank()) {
+      where.append(" AND t.st = ?");
+      args.add(state);
+    }
+    if (!query.isEmpty()) {
+      // 搜索框（crm-proto-gap-2 H1）：交易哈希包含这段（不分大小写），或 MT5 账号整号相等
+      where.append(" AND (LOWER(t.tx_hash) LIKE ? ESCAPE '!'");
+      args.add("%" + query.toLowerCase(java.util.Locale.ROOT).replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
+      if (query.matches("0|[1-9][0-9]{0,17}")) {
+        where.append(" OR t.login = ? OR t.to_login = ?");
+        args.add(Long.parseLong(query));
+        args.add(Long.parseLong(query));
+      }
+      where.append(")");
+    }
+    String base = "SELECT * FROM (" + INNER + range.sql("f.created_at") + ") t" + where;
+    Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS n,"
+        + " COALESCE(SUM(CASE WHEN a.type = 'DEPOSIT' AND a.st <> 'REVERSED' THEN COALESCE(a.amount, 0) END), 0) AS dep,"
+        + " COALESCE(SUM(CASE WHEN a.type = 'DEPOSIT' AND a.st <> 'REVERSED' THEN 1 END), 0) AS dep_n,"
+        + " COALESCE(SUM(CASE WHEN a.type = 'WITHDRAW' AND a.st = 'DONE' THEN ABS(COALESCE(a.amount, 0)) END), 0) AS wd,"
+        + " COALESCE(SUM(CASE WHEN a.type = 'WITHDRAW' AND a.st = 'DONE' THEN 1 END), 0) AS wd_n"
+        + " FROM (" + base + ") a", args.toArray());
+    List<Object> pageArgs = new ArrayList<>(args);
+    pageArgs.add(MAX_ITEMS);
+    List<Rec> rows = jdbc.query(base + " ORDER BY t.created_at DESC, t.id DESC LIMIT ?",
         (rs, i) -> toRec(rs.getString("type"), rs.getString("status"), rs.getBigDecimal("amount"), rs.getObject("login", Long.class),
             rs.getObject("to_login", Long.class), rs.getString("to_chain"), rs.getBoolean("reversed"), rs.getString("wallet_kind"),
             rs.getString("adj_direction"), rs.getBigDecimal("actual_amount"), rs.getString("source"), rs.getString("reason"),
             rs.getObject("created_at", LocalDateTime.class), rs.getString("paid_raw"), rs.getString("tx_hash")),
-        args.toArray());
-    boolean tooMany = all.size() > MAX_ROWS;
-    if (tooMany) all = all.subList(0, MAX_ROWS);
-    List<Rec> rows = new ArrayList<>();
-    for (Rec r : all) {
-      if (r == null) continue;
-      if (kind != null && !kind.isBlank() && !kind.equals(r.kind())) continue;
-      if (state != null && !state.isBlank() && !state.equals(r.state())) continue;
-      if (!query.isEmpty() && !r.matches(query)) continue;
-      rows.add(r);
-    }
-    BigDecimal in = BigDecimal.ZERO;
-    BigDecimal out = BigDecimal.ZERO;
-    int inN = 0;
-    int outN = 0;
-    for (Rec r : rows) {
-      if ("DEPOSIT".equals(r.kind()) && !"REVERSED".equals(r.state())) {
-        in = in.add(r.amount());
-        inN++;
-      }
-      if ("WITHDRAW".equals(r.kind()) && ("DONE".equals(r.state()) || "IN_PROGRESS".equals(r.state()))) {
-        out = out.add(r.amount().abs());
-        outN++;
-      }
-    }
+        pageArgs.toArray());
+    int total = ((Number) agg.get("n")).intValue();
+    BigDecimal in = new BigDecimal(agg.get("dep").toString());
+    BigDecimal out = new BigDecimal(agg.get("wd").toString());
     Map<String, Object> stats = new LinkedHashMap<>();
-    stats.put("count", rows.size());
+    stats.put("count", total);
     stats.put("depositSum", money(in));
-    stats.put("depositCount", inN);
+    stats.put("depositCount", ((Number) agg.get("dep_n")).intValue());
     stats.put("withdrawSum", money(out));
-    stats.put("withdrawCount", outN);
+    stats.put("withdrawCount", ((Number) agg.get("wd_n")).intValue());
     stats.put("net", money(in.subtract(out)));
     List<Map<String, Object>> items = new ArrayList<>();
-    for (Rec r : rows.subList(0, Math.min(rows.size(), MAX_ITEMS))) items.add(view(r));
+    for (Rec r : rows) if (r != null) items.add(view(r));
     Map<String, Object> res = new LinkedHashMap<>();
     res.put("items", items);
-    res.put("total", rows.size());
-    res.put("truncated", tooMany || rows.size() > MAX_ITEMS);
+    res.put("total", total);
+    res.put("truncated", total > MAX_ITEMS);
     res.put("stats", DayRange.withRange(stats, range));
     return res;
   }
+
+  /** 门户筛选的类型 → 资金单 type（SQL 片段，常量） */
+  static final Map<String, String> KIND_TYPES = Map.of(
+      "DEPOSIT", "('DEPOSIT')",
+      "WITHDRAW", "('WITHDRAW')",
+      "TRANSFER", "('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT')",
+      "ADJUSTMENT", "('ADJUSTMENT','MT5_BALANCE')");
+
+  /**
+   * 门户看到的状态（和 {@link #toRec} 里 {@link #withdrawState} / {@link #transferState} 同一套，{@code PortalFundRecordsTest} 逐个状态核对两边一致）
+   */
+  static final String STATE_SQL = "CASE f.type"
+      + " WHEN 'DEPOSIT' THEN IF(f.reversed, 'REVERSED', 'DONE')"
+      + " WHEN 'WITHDRAW' THEN CASE f.status WHEN 'DONE' THEN 'DONE' WHEN 'REJECTED' THEN 'REJECTED' WHEN 'REFUNDED' THEN 'PAY_FAILED'"
+      + "   WHEN 'WITHDRAWN' THEN 'CANCELLED' ELSE 'IN_PROGRESS' END"
+      + " WHEN 'ADJUSTMENT' THEN 'DONE' WHEN 'MT5_BALANCE' THEN 'DONE'"
+      + " ELSE CASE WHEN f.status = 'DONE' THEN 'DONE' WHEN f.status IN ('FAILED','FAILED_VOID') THEN 'FAILED'"
+      + "   WHEN f.status IN ('PARTIAL','PARTIAL_DEBT_REPAID') THEN 'PARTIAL' ELSE 'IN_PROGRESS' END END";
+
+  /**
+   * 一位客户能看到的资金单（走 idx_fund_tx_customer）：不给客户看的人工调整（没完成的、佣金钱包的）在 SQL 里就排除，不占行数。
+   * 入金的交易哈希在 TopUP 回调里（按 fund_tx_id 外键的索引取，一张入金单取最早那条回调的）；出金的在 paid_raw（付款完成时写）
+   */
+  private static final String INNER = "SELECT f.id, f.type, f.status, f.amount, f.login, f.to_login, f.to_chain, f.reversed, f.wallet_kind,"
+      + " f.adj_direction, f.actual_amount, f.source, f.reason, f.created_at, f.paid_raw,"
+      + " NULLIF(TRIM(CASE WHEN f.type = 'DEPOSIT' THEN (SELECT pc.txid FROM provider_callback pc WHERE pc.fund_tx_id = f.id ORDER BY pc.id LIMIT 1)"
+      + " WHEN f.type = 'WITHDRAW' THEN f.paid_raw END), '') AS tx_hash, "
+      + STATE_SQL + " AS st"
+      + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN " + TYPES
+      + " AND (f.type <> 'ADJUSTMENT' OR (f.status = 'DONE' AND (f.wallet_kind IS NULL OR f.wallet_kind = 'MAIN')))";
 
   private static Map<String, Object> view(Rec r) {
     Map<String, Object> m = new LinkedHashMap<>();
@@ -214,8 +233,8 @@ public class FundRecordsService {
         // 只给客户看已执行的主钱包调整（审批中、驳回、撤回的是后台内部过程）；佣金钱包的调整在佣金页
         if (!"DONE".equals(status) || (walletKind != null && !"MAIN".equals(walletKind))) return null;
         BigDecimal v = actual == null ? a : actual;
-        return new Rec("ADJUSTMENT", type, status, "DONE", "SUBTRACT".equals(adjDirection) ? v.negate() : v, null, null, null,
-            summary(reason), at);
+        // crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：员工填的调整原因不给客户看，门户只写"人工调整"（类型名）；原因只在后台
+        return new Rec("ADJUSTMENT", type, status, "DONE", "SUBTRACT".equals(adjDirection) ? v.negate() : v, null, null, null, null, at);
       }
       case "MT5_BALANCE":
         // S-Q25：只写"MT5 余额调整"和金额，不写原因
@@ -246,19 +265,6 @@ public class FundRecordsService {
       case "PARTIAL", "PARTIAL_DEBT_REPAID" -> "PARTIAL";
       default -> "IN_PROGRESS";
     };
-  }
-
-  /** 原因里像"类型-日期-序号"的单号（DEP-261218-000123、W2M261217100001……）：门户不露单号（C162），换成"（单号）" */
-  static final java.util.regex.Pattern DOC_NO = java.util.regex.Pattern.compile("[A-Za-z]{2,4}[-\\s]?\\d{6}[-\\s]?\\d{3,}");
-
-  /**
-   * 原因摘要：钱包地址只留前 6 后 4（LB-11，和后台同一个 {@code WalletMask}；先打码再并空白，夹空格的地址也认得出）、去掉换行、
-   * 单号换成"（单号）"，超过 60 个字截断加"…"；没有原因为 null
-   */
-  static String summary(String reason) {
-    if (reason == null || reason.isBlank()) return null;
-    String s = DOC_NO.matcher(app.crm.common.text.WalletMask.mask(reason).strip().replaceAll("\\s+", " ")).replaceAll("（单号）");
-    return s.codePointCount(0, s.length()) <= REASON_SUMMARY ? s : s.substring(0, s.offsetByCodePoints(0, REASON_SUMMARY)) + "…";
   }
 
   private static String money(BigDecimal v) {

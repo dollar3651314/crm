@@ -68,14 +68,19 @@ export async function api<T>(path: string, body?: unknown, method?: 'PUT' | 'DEL
   return data as T;
 }
 
-/** 错误提示：按错误码取翻译（带 minutes、ip 等参数），没有对应翻译就用后端给的中文 */
-export function errorText(t: TFunction, e: unknown): string {
+/**
+ * 错误提示：按错误码取翻译（带 minutes、ip 等参数），没有对应翻译就用后端给的中文。
+ * scope（crm-batch-b#1，遗留 资金 B2）：页面自己的说法先取 `<scope>.err.<码>`——同一个码各处意思不同（STATE_CHANGED 全局那条说的是员工，
+ * 资金页传 'funds' 说的是资金单），没有再落回全局。
+ */
+export function errorText(t: TFunction, e: unknown, scope?: string): string {
   if (e instanceof ApiError) {
     const variant = typeof e.extra.reason === 'string' ? `_${e.extra.reason}` : '';
     // 后端带人数 n 的（ROLE_IN_USE）：按 count 取单复数（英文 member / members）
     const count = typeof e.extra.n === 'number' ? { count: e.extra.n } : {};
     // serverText（crm-async-dispatch#3）：后端原话，原因每次不一样的码（WITHDRAW_REFUND_BLOCKED）中文键写 {{serverText}} 照显示，英文键写通用说法
-    return t([`err.${e.code}${variant}`, `err.${e.code}`], { ...e.extra, ...count, serverText: e.message, defaultValue: e.message || t('err.generic') });
+    const scoped = scope ? [`${scope}.err.${e.code}${variant}`, `${scope}.err.${e.code}`] : [];
+    return t([...scoped, `err.${e.code}${variant}`, `err.${e.code}`], { ...e.extra, ...count, serverText: e.message, defaultValue: e.message || t('err.generic') });
   }
   return t('err.network');
 }
