@@ -196,6 +196,21 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
 
   // ---------------------------------------------------------------- crm-batch-b#3：按单号写接口逐个探测（登记在 arch/ScopeProbeRegistryTest）
 
+  /**
+   * 正向对照（#335 审查 🟡3）：把这位客户临时划到员工名下，同一个接口再调一次，回的不是 404（也不是 500），证明上面"范围外 = 不存在"比的是一张真实有效的单，
+   * 不是测试数据本身就找不到。范围内这一次会真的执行（或被状态检查拒），所以放在每个用例所有探测之后；调完把归属改回去
+   */
+  void inScopeFound(Who by, long customerId, String method, String path, Map<String, ?> req) throws Exception {
+    Long was = jdbc.queryForObject("SELECT sales_id FROM customer WHERE id = ?", Long.class, customerId);
+    jdbc.update("UPDATE customer SET sales_id = ? WHERE id = ?", by.id(), customerId);
+    try {
+      Resp r = call(method, path, by, req);
+      assertThat(r.status()).as("范围内再调一次不是 404 / 500（测试数据有效）：" + method + " " + path + " → " + r.body()).isNotEqualTo(404).isBetween(200, 499);
+    } finally {
+      jdbc.update("UPDATE customer SET sales_id = ? WHERE id = ?", was, customerId);
+    }
+  }
+
   /** 名下范围、带这批接口要的权限点的员工（没有一位客户归他，所以下面造的客户都在他范围外） */
   Who prober() throws Exception {
     return own(List.of("ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-08", "ZJ-09", "FK-01", "FK-02", "FY-06", "KH-01", "KH-03", "KH-04", "KH-06", "KH-07",
@@ -218,6 +233,11 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
     probe("POST", by, DIFFS + d + "/release", DIFFS + MISSING + "/release", Map.of(), true, same);
     probe("POST", by, DIFFS + d + "/acknowledge", DIFFS + MISSING + "/acknowledge", Map.of("reason", "确认"), true, same);
     probe("POST", by, DIFFS + d + "/close", DIFFS + MISSING + "/close", Map.of("reason", "关闭"), true, same);
+    long dc = count("SELECT customer_id FROM recon_diff WHERE id = ?", d);
+    inScopeFound(by, dc, "POST", DIFFS + d + "/claim", Map.of());
+    inScopeFound(by, dc, "POST", DIFFS + d + "/release", Map.of());
+    inScopeFound(by, dc, "POST", DIFFS + d + "/acknowledge", Map.of("reason", "确认"));
+    inScopeFound(by, dc, "POST", DIFFS + d + "/close", Map.of("reason", "关闭"));
   }
 
   @Test
@@ -288,6 +308,8 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
     long wd = fund("WITHDRAW", customer(), "PAYOUT_UNKNOWN");
     probe("POST", by, "/api/admin/funds/withdrawals/" + wd + "/refund", "/api/admin/funds/withdrawals/" + MISSING + "/refund",
         Map.of("reason", "退回", "manualCheckResult", "TopUP 查无"), true, () -> assertThat(fundStatus(wd)).isEqualTo("PAYOUT_UNKNOWN"));
+    inScopeFound(by, count("SELECT customer_id FROM fund_tx WHERE id = ?", wd), "POST", "/api/admin/funds/withdrawals/" + wd + "/refund",
+        Map.of("reason", "退回", "manualCheckResult", "TopUP 查无"));
   }
 
   @Test
@@ -295,11 +317,16 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
   @DisplayName("划转单标完成 / 标失败：范围外的待人工划转单和不存在的响应一样（404），各记一条越权访问，单子不变")
   void transferMarks() throws Exception {
     Who by = prober();
-    long t = fund("WALLET_TO_MT5", customer(), "MANUAL");
+    long tcust = customer();
+    wallets.createBoth(tcust);
+    long t = fund("WALLET_TO_MT5", tcust, "MANUAL");
     String base = "/api/admin/funds/transfers/";
     Runnable same = () -> assertThat(fundStatus(t)).isEqualTo("MANUAL");
     probe("POST", by, base + t + "/mark-done", base + MISSING + "/mark-done", Map.of("reason", "MT5 有", "confirm", true), true, same);
     probe("POST", by, base + t + "/mark-failed", base + MISSING + "/mark-failed", Map.of("reason", "MT5 没有", "confirm", true), true, same);
+    long tc = count("SELECT customer_id FROM fund_tx WHERE id = ?", t);
+    inScopeFound(by, tc, "POST", base + t + "/mark-done", Map.of("reason", "MT5 有", "confirm", true));
+    inScopeFound(by, tc, "POST", base + t + "/mark-failed", Map.of("reason", "MT5 没有", "confirm", true));
   }
 
   @Test
@@ -333,7 +360,9 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
   @DisplayName("KYC 撤销认证 / 重置驳回次数 / 看证件号 / 清理证件资料：范围外的客户和不存在的响应一样（404），客户 KYC 状态不变")
   void kycCustomers() throws Exception {
     Who by = prober();
-    long c = customer();
+    // 有一份 KYC 的客户（没有 KYC 的客户范围内也回 404 KYC_NOT_FOUND，正向对照就证明不了什么）
+    long c = count("SELECT customer_id FROM kyc_application WHERE id = ?", kycOf());
+    jdbc.update("UPDATE approval SET status = 'WITHDRAWN' WHERE type = 'KYC' AND ref_id IN (SELECT CAST(id AS CHAR) FROM kyc_application WHERE customer_id = ?)", c);
     String base = "/api/admin/kyc/customers/";
     String before = one("SELECT CONCAT(status, '/', kyc_locked, '/', COALESCE(kyc_verified_at, '-')) FROM customer WHERE id = ?", c);
     Runnable same = () -> assertThat(one("SELECT CONCAT(status, '/', kyc_locked, '/', COALESCE(kyc_verified_at, '-')) FROM customer WHERE id = ?", c)).isEqualTo(before);
@@ -341,6 +370,10 @@ class ScopeByIdProbeTest extends ApprovalTestSupport {
     probe("POST", by, base + c + "/reset-reject", base + MISSING + "/reset-reject", Map.of(), false, same);
     probe("POST", by, base + c + "/doc-no", base + MISSING + "/doc-no", Map.of(), false, same);
     probe("POST", by, base + c + "/purge", base + MISSING + "/purge", Map.of("reason", "清理"), false, same);
+    inScopeFound(by, c, "POST", base + c + "/doc-no", Map.of());
+    inScopeFound(by, c, "POST", base + c + "/reset-reject", Map.of());
+    inScopeFound(by, c, "POST", base + c + "/revoke", Map.of("reason", "撤销"));
+    inScopeFound(by, c, "POST", base + c + "/purge", Map.of("reason", "清理"));
   }
 
   @Test
