@@ -358,7 +358,10 @@ public class RestoreCheckService {
     args.addAll(scope.args());
     List<Map<String, Object>> rows = jdbc.queryForList("SELECT f.id, f.type, f.status, f.restore_check, f.tx_no, f.amount FROM fund_tx f"
         + " LEFT JOIN customer c ON c.id=f.customer_id WHERE f.id=? AND " + scope.sql(), args.toArray());
-    if (rows.isEmpty()) throw new BizException(404, "FUND_TX_NOT_FOUND", "资金单不存在");
+    if (rows.isEmpty()) {
+      overreach(id, ctx, "POST /api/admin/funds/restore-check/items/{id}/checked", "SELECT COUNT(*) FROM fund_tx WHERE id=?");
+      throw new BizException(404, "FUND_TX_NOT_FOUND", "资金单不存在");
+    }
     Map<String, Object> r = rows.get(0);
     String type = (String) r.get("type");
     String status = (String) r.get("status");
@@ -404,8 +407,23 @@ public class RestoreCheckService {
     Long n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id WHERE f.id=? AND f.type='WITHDRAW' AND "
         + scope.sql(), Long.class, args.toArray());
     WithdrawalRepo.Row row = n != null && n > 0 ? repo.byId(id) : null;
-    if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+    if (row == null) {
+      overreach(id, ctx, "POST /api/admin/funds/restore-check/withdrawals/{id}/verdict", "SELECT COUNT(*) FROM fund_tx WHERE id=? AND type='WITHDRAW'");
+      throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+    }
     return row;
+  }
+
+  /**
+   * 范围外的单和不存在一样 404，但存在的记一条"越权访问"（crm-batch-b#3，#328 审查 🟢2；和出金详情、划转、对账差异同一口径，AC-31-02）。
+   * {@code existsSql} 只按单号查有没有这张单（不带数据范围）。
+   */
+  private void overreach(long id, AdminContext ctx, String api, String existsSql) {
+    Long exists = jdbc.queryForObject(existsSql, Long.class, id);
+    if (exists != null && exists > 0) {
+      audit.writeAlone(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "账号与权限", "fund_tx", String.valueOf(id), "越权访问",
+          null, null, Map.of("api", api, "why", "不在数据范围"), ctx.ip(), null, false));
+    }
   }
 
   static LocalDateTime parseWall(String s) {
