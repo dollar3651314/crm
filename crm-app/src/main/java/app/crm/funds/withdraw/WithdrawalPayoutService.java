@@ -1657,13 +1657,20 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /**
    * B7-3（#157 审查 🔴2）：恢复核对"终态失败"退回钱包前，和 {@link #refund} 同样的两道拦截——查回金额 / 地址 / 链对不上、
-   * 对账发现 TopUP 已付款且差异没处理完（AC-05-54）。拦就返回原因，放行返回 null；调用方锁住出金单后再调一次。
+   * 对账发现 TopUP 已付款且差异没处理完（AC-05-54）。调用方锁住出金单后再调一次（{@link #refundBlock}）。
+   * 给恢复核对页用（#327 审查 crm-review#57 🟡4）：拦下时回原因码（{@code RB_} 常量，前端按
+   * {@code funds.refundBlocked.<码>} 翻译，英文界面不再显示后端中文）、中文原话、对账差异号；放行返回 null
    */
-  String topUpRefundBlock(boolean payoutMismatch, long customerId, String txNo) {
-    return refundBlock(payoutMismatch, paidDiffBlock(customerId, txNo));
+  RefundBlock topUpRefundBlockInfo(boolean payoutMismatch, long customerId, String txNo) {
+    if (payoutMismatch) return new RefundBlock(RB_MISMATCH, MISMATCH_BLOCK, null);
+    Long paid = paidDiffBlock(customerId, txNo);
+    return paid == null ? null : new RefundBlock(RB_PAID_DIFF, paidText(paid), paid);
   }
 
-  /** {@link #topUpRefundBlock} 的加锁版拼法（规则 15 #12）：paid 是 {@link #paidDiffBlockLocked} 在锁钱包之前查好的 */
+  /** 不能退回：原因码、中文原话、对账差异号（只有 PAID_DIFF 有） */
+  record RefundBlock(String code, String reason, Long diff) {}
+
+  /** {@link #topUpRefundBlockInfo} 的加锁版拼法（规则 15 #12）：paid 是 {@link #paidDiffBlockLocked} 在锁钱包之前查好的 */
   static String refundBlock(boolean payoutMismatch, Long paid) {
     if (payoutMismatch) return MISMATCH_BLOCK;
     return paid == null ? null : paidText(paid);
