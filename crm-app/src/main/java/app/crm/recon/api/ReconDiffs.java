@@ -190,6 +190,17 @@ public interface ReconDiffs {
   /** 按 id 读一条差异（普通读，在事务外用来校验和报错；没有返回 null） */
   Diff find(long diffId);
 
+  /** 范围外和不存在回的同一个 404（{@link #findVisible}）：码和文案都一样，不能按响应分出单子在不在 */
+  String NOT_FOUND_CODE = "NOT_FOUND";
+  String NOT_FOUND_TEXT = "没有这条差异";
+
+  /**
+   * 按 id 读一条看的人数据范围内的差异（普通读，事务外；crm-batch-b#1，#278 审查 🔴1 同类第 2 次）：按单号的写接口第一步调它，之后才做跟这条差异有关的检查。
+   * 范围和差异页的领取、认领同一口径（客户归属 {@code customer.sales_id}；不是全部范围的看不到没有客户的差异）。
+   * 不在范围或不存在都抛 404 {@link #NOT_FOUND_CODE}；存在但不在范围的另记一条"越权访问"（单独提交，{@code api} 写进审计）
+   */
+  Diff findVisible(app.crm.admin.api.AdminContext ctx, long diffId, String api);
+
   /**
    * 调账发起的第一句（第 6 批 B6-3 改：只能由领取人发起，"没领取、别人领取的不能处理"）：条件更新把<b>本人领取</b>的差异从处理中改成等调账审批、
    * 记下进入等调账的时刻。返回 false 表示没领取、别人领取、已经处理或在等别的调账。锁顺序：差异 → 调账资金单 → 审批单。
