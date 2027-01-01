@@ -164,7 +164,8 @@ public class StaffService {
     m.put("canResendInvite", ctx.has(Perms.XT_01) && "INVITED".equals(r.status()) && saOk);
     m.put("lastSuperAdmin", lastSa);
     // 谁都不能禁用自己（Amos 2026-12-11）：不给按钮，接口另回 403 CANNOT_DISABLE_SELF
-    m.put("canDisable", ctx.has(Perms.XT_01) && "ACTIVE".equals(r.status()) && saOk && !lastSa && ctx.staffId() != id);
+    // 已邀请（没激活）的也能禁用（crm-accept-fix#1）
+    m.put("canDisable", ctx.has(Perms.XT_01) && ("ACTIVE".equals(r.status()) || "INVITED".equals(r.status())) && saOk && !lastSa && ctx.staffId() != id);
     // 恢复还要角色是启用的（PR #12 运维安全审查 🟢2）；只差角色这一条时给 restoreBlocked，前端把"恢复"按钮灰掉并写原因（PR #13 产品审查 🟡2）
     boolean restorable = ctx.has(Perms.XT_01) && "DISABLED".equals(r.status()) && saOk && repo.everActivated(id);
     boolean roleActive = "ACTIVE".equals(r.roleStatus());
@@ -421,16 +422,23 @@ public class StaffService {
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
-    if (!"ACTIVE".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "只有在职的员工能禁用");
+    String from = s.status();
+    // 已邀请（还没激活）的也能禁用（crm-accept-fix#1，整体验收 🟡2：以前只有在职的能禁用，发错、不要了的邀请链接停不掉）
+    if (!"ACTIVE".equals(from) && !"INVITED".equals(from)) throw new BizException(409, "NOT_ACTIVE", "只有在职或已邀请的员工能禁用");
     if ("sa".equals(s.roleCode())) {
       if (!ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能禁用超管");
-      if (l.activeSa().size() <= 1) throw lastSuperAdmin();
+      // 已邀请的超管不在"在职超管"里，禁用他不会少在职超管
+      if ("ACTIVE".equals(from) && l.activeSa().size() <= 1) throw lastSuperAdmin();
     }
-    if (!repo.disable(id)) throw stateChanged();
-    int sessions = repo.revokeAll(id, now());
+    if (!repo.disable(id, from)) throw stateChanged();
+    LocalDateTime now = now();
+    int sessions = repo.revokeAll(id, now);
+    // 没用掉的邀请链接同一事务作废：禁用后打开链接、设密码、绑 2FA 都回 INVITE_INVALID。和"接受邀请"都先锁这一行员工，
+    // 谁先锁上谁先做：禁用在前，接受邀请锁上后看到已禁用被拒；接受在前，禁用看到的是在职，照在职禁用（不会"禁用了却激活了"）
+    int invitesRevoked = repo.revokeInvites(id, now);
     int released = approvals.releaseClaimsOf(id, perm -> false, Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_STAFF_DISABLED);
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "禁用", Map.of("status", "ACTIVE"),
-        Map.of("status", "DISABLED", "sessionsRevoked", sessions, "approvalsReleased", released), null, ctx.ip(), why, true));
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "禁用", Map.of("status", from),
+        Map.of("status", "DISABLED", "sessionsRevoked", sessions, "invitesRevoked", invitesRevoked, "approvalsReleased", released), null, ctx.ip(), why, true));
   }
 
   /** 禁用自己被拒（Amos 2026-12-11） */

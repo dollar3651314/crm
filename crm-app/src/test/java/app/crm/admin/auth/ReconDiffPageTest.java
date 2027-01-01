@@ -222,6 +222,25 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     partial.put("amount", new BigDecimal("5.00"));
     post("/api/admin/funds/adjustments", f1, partial).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_AMOUNT"));
     assertThat(allAudits()).isEqualTo(a1);
+    // crm-accept-fix#1（整体验收 🟡1：调账收了 JSON 数字 1e1）：金额写法不对——数字 1e1 / 6e0、字符串 "6e0"、全角"６"——400 AMOUNT_INVALID reason=FORMAT，
+    // 不建调账单、不记审计、差异仍在处理中（严格解析在请求体解析时就拒，走不到业务规则）
+    Map<String, Object> fmt = new HashMap<>(claw);
+    fmt.put("amount", "__AMT__");
+    for (String v : List.of("1e1", "6e0", "6E0", "\"6e0\"", "\"\uFF16\"", "\"+6\"")) {
+      var r = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/admin/funds/adjustments").with(x -> {
+        x.setRemoteAddr(OFFICE_IP);
+        return x;
+      }).cookie(f1.c()).contentType("application/json").content(JSON.writeValueAsString(fmt).replace("\"__AMT__\"", v)))
+          .andExpect(status().isBadRequest()).andReturn();
+      assertThat(body(r).get("code").asString()).as(v).isEqualTo("AMOUNT_INVALID");
+      assertThat(body(r).get("reason").asString()).as(v).isEqualTo("FORMAT");
+    }
+    assertThat(allAudits()).isEqualTo(a1);
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", ib)).as("写法不对：没有调账单").isEqualTo(tx0);
+    assertThat(diffStatus(d)).isEqualTo("PROCESSING");
+    // crm-accept-fix#1 🟢1：列表关键字按"deal 号:IB 号"前半段找时，_ % 按字面（转义符 !）：把 deal 号最后一位换成 _ 搜不到，整号照旧搜得到
+    assertThat(list(f1, deal.substring(0, deal.length() - 1) + "_").get("items").size()).as("_ 不当通配").isZero();
+    assertThat(list(f1, deal).get("items").size()).isOne();
     assertThat(diffStatus(d)).isEqualTo("PROCESSING");
     long trader = customer("0", "10.00", null);
     Map<String, Object> other = new HashMap<>(claw);

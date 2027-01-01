@@ -186,6 +186,10 @@ class AdminMtPagesTest extends AdminTestSupport {
       assertThat(o.get("balance").decimalValue()).isEqualByComparingTo("654.00");
       assertThat(o.get("unsynced").asBoolean()).isFalse();
       assertThat(o.get("missingSince").isNull()).isTrue();
+      // crm-accept-fix#1 🟢1：关键字（客户号 / 姓名 / 登录号模糊）里的 _ % 按字面找：97900000_ 以前两个号都匹配上，现在一个也没有；整号照旧搜得到
+      assertThat(body(getAs("/api/admin/mt/accounts?keyword=97900000_", OFFICE_IP, c).andExpect(status().isOk())).get("items").size()).as("_ 不当通配").isZero();
+      assertThat(body(getAs("/api/admin/mt/accounts?keyword=9790000%2", OFFICE_IP, c).andExpect(status().isOk())).get("items").size()).as("% 不当通配").isZero();
+      assertThat(body(getAs("/api/admin/mt/accounts?keyword=" + ok, OFFICE_IP, c).andExpect(status().isOk())).get("items").size()).isOne();
     } finally {
       jdbc.update("DELETE FROM mt_account WHERE login IN (?, ?)", gone, ok);
     }

@@ -73,6 +73,10 @@ public class ApiExceptionHandler {
 
   @ExceptionHandler(HttpMessageNotReadableException.class)
   public ResponseEntity<Map<String, Object>> unreadable(HttpMessageNotReadableException e) {
+    // 请求体里字段自己的校验（例如金额写法 Amounts.Strict）抛的业务错误：照业务错误回（crm-accept-fix#1），别的仍是"请求格式不对"
+    for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
+      if (t instanceof BizException b) return biz(b);
+    }
     return ResponseEntity.badRequest().body(Map.of("code", "BAD_REQUEST", "message", "请求格式不对"));
   }
 

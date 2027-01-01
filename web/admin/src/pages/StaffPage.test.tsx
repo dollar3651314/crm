@@ -342,6 +342,33 @@ test('谁都不能禁用自己（Amos 2026-12-11）：自己的详情没有"禁�
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('不能禁用自己，请另一位有权限的人来操作');
 });
 
+test('已邀请（没激活）的员工也能禁用（crm-accept-fix#1）：详情有"禁用"，弹窗提示"邀请链接立刻失效、不能恢复"，不说"可以恢复"；确认后调禁用接口', async () => {
+  let disabled = false;
+  const f = loggedIn(
+    {
+      '/api/admin/staff/12': () =>
+        json(detail({ id: 12, name: 'F12', email: 'f12@example.test', status: disabled ? 'DISABLED' : 'INVITED', has2fa: false, canReset2fa: false,
+          canResendInvite: !disabled, canDisable: !disabled })),
+      '/api/admin/staff/12/disable': () => {
+        disabled = true;
+        return json({ ok: true });
+      },
+    },
+    SA,
+  );
+  renderAt('/staff/12');
+  await userEvent.click(await screen.findByRole('button', { name: '禁用' }, LONG));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(/禁用后邀请链接立刻失效/)).toBeInTheDocument();
+  expect(dialog.textContent).toContain('从没激活过的禁用后不能恢复');
+  expect(dialog.textContent).not.toContain('可以恢复。');
+  await userEvent.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '发错人了');
+  await userEvent.click(within(dialog).getByRole('checkbox'));
+  await userEvent.click(within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '禁用')!);
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已禁用 F12');
+  expect(bodyOf(f, '/api/admin/staff/12/disable')).toEqual([{ reason: '发错人了', confirm: true }]);
+});
+
 test('原因按换行显示（Amos 2026-12-11）：Bidi multiline 的样式是 white-space: pre-line，还在 bdi（unicode-bidi: isolate）里', () => {
   expect(shellCss).toMatch(/\.bidi\{unicode-bidi:isolate\}/);
   expect(shellCss).toMatch(/\.bidi-ml\{white-space:pre-line;overflow-wrap:anywhere\}/);

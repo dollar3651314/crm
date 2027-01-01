@@ -398,6 +398,10 @@ class NotifyGapsTest extends ApprovalTestSupport {
     assertThat(todo.get(0).get("titleZh").asString()).isEqualTo("待分配池有 " + listed + " 个客户还没分销售");
     JsonNode found = getOk("/api/admin/customers?unassigned=true&size=50&q=" + tag, op);
     assertThat(found.get("items").valueStream().map(n -> n.get("id").asLong()).toList()).as("禁用的不在列表里").containsExactly(pooled);
+    // crm-accept-fix#1 🟢1：客户列表按姓名前缀搜，关键字里的 _ % 按字面找（以前 "池口径N_" 把"甲"当成 _ 匹配上、"%池口径N" 等于不带 %）
+    assertThat(getOk("/api/admin/customers?unassigned=true&size=50&q=" + tag + "_", op).get("items").size()).as("_ 不当通配").isZero();
+    assertThat(getOk("/api/admin/customers?unassigned=true&size=50&q=%" + tag, op).get("items").size()).as("% 不当通配").isZero();
+    assertThat(getOk("/api/admin/customers?unassigned=true&size=50&q=" + tag + "甲", op).get("items").size()).as("正常前缀照旧").isOne();
 
     Who mine = who(role("pool_own", "OWN", "XS-04", "KH-01"), "只看名下 池口径");
     assertThat(poolListTotal(mine)).as("只看名下：池里的客户不在范围内").isZero();

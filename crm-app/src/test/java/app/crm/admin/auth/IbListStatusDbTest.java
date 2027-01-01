@@ -52,5 +52,9 @@ class IbListStatusDbTest extends AdminTestSupport {
     assertThat(by.apply("2").get("status")).as("IB 本身停用").isEqualTo("SUSPENDED");
     assertThat(ibList.list(key, null, null, "ACTIVE", 50, null).items()).extracting(m -> m.get("name")).containsExactly(key + "-0");
     assertThat(ibList.list(key, null, null, "SUSPENDED", 50, null).items()).extracting(m -> m.get("name")).containsExactlyInAnyOrder(key + "-1", key + "-2");
+    // crm-accept-fix#1 🟢1：关键字里的 _ % 按字面找（转义符换成 !，不靠反斜杠）：把最后一位换成 _、开头加 %，都一个也搜不到
+    assertThat(ibList.list(key.substring(0, key.length() - 1) + "_", null, null, null, 50, null).items()).as("_ 不当通配").isEmpty();
+    assertThat(ibList.list(key + "_0", null, null, null, 50, null).items()).as("_ 不当通配（-0 里的 - 不是 _）").isEmpty();
+    assertThat(ibList.list("%" + key.substring(1), null, null, null, 50, null).items()).as("% 不当通配").isEmpty();
   }
 }

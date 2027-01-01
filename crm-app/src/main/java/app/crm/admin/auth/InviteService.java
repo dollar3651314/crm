@@ -74,6 +74,8 @@ public class InviteService {
   private StaffAuthRepo.Staff valid(String token, long staffId) {
     StaffAuthRepo.Staff s = repo.byIdForUpdate(staffId);
     // 先看员工状态（和以前一样：等锁期间被首位超管作废、被激活的，照旧回"已激活"），再核对邀请
+    // 等锁期间被禁用（crm-accept-fix#1）：链接已随禁用作废，照无效链接报，不说"已激活"
+    if (s != null && "DISABLED".equals(s.status())) usable(token);
     if (s == null || !"INVITED".equals(s.status())) throw new BizException(409, "INVITE_USED", "已激活，请登录");
     if (usable(token).staffId() != staffId) throw new BizException(404, "INVITE_INVALID", "邀请链接无效（可能已经重发过），请用最新一封邀请邮件里的链接");
     return s;

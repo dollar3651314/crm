@@ -24,6 +24,8 @@ class PortalAmountTooLargeTest extends PortalTestSupport {
   private static final String HUGE = "12345678901234567890";
   private static final String OVER = "10000000000.00";
   private static final String MAX = "9999999999.99";
+  /** crm-accept-fix#1：验收复现的 "1e0"、"1e-2"、全角 "１"，加上 1E1、正号、千分位、.5、阿拉伯文数字 */
+  private static final List<String> BAD_FORMAT = List.of("1e0", "1e-2", "\uFF11", "1E1", "+1", "1,000", ".5", "\u0661");
 
   int fundTx(long c) {
     return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", Integer.class, c);
@@ -93,6 +95,25 @@ class PortalAmountTooLargeTest extends PortalTestSupport {
       assertThat(audits()).as("提佣：审计不变").isEqualTo(auditBefore);
     }
 
+    // crm-accept-fix#1（整体验收 🟡1）：写法不对的金额——科学计数、全角数字、正号、千分位、.5——四个入口都 400 AMOUNT_INVALID reason=FORMAT，同样什么都不动
+    for (String amount : BAD_FORMAT) {
+      for (String[] e : List.of(new String[] {"/api/portal/transfers/wallet-to-mt5", "钱包→MT5"}, new String[] {"/api/portal/transfers/mt5-to-wallet", "MT5→钱包"})) {
+        postJson(e[0], Map.of("login", login, "amount", amount, "requestId", "fmt-" + e[1] + amount + c), s)
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AMOUNT_INVALID")).andExpect(jsonPath("$.reason").value("FORMAT"));
+      }
+      postJson("/api/portal/transfers/account-to-account", Map.of("fromLogin", login, "toLogin", login + 1, "amount", amount, "requestId", "fmt-a2a-" + amount + c), s)
+          .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AMOUNT_INVALID")).andExpect(jsonPath("$.reason").value("FORMAT"));
+      postJson("/api/portal/ib/withdrawals", Map.of("amount", amount, "requestId", "fmt-cwd-" + amount + c), s)
+          .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AMOUNT_INVALID")).andExpect(jsonPath("$.reason").value("FORMAT"));
+      assertThat(fundTx(c)).as(amount + "：没建单").isEqualTo(fundBefore);
+      assertThat(wallets(c)).as(amount + "：钱包不动").isEqualTo(walletBefore);
+      assertThat(docSeq()).as(amount + "：单号不跳").isEqualTo(seqBefore);
+      assertThat(audits()).as(amount + "：审计不变").isEqualTo(auditBefore);
+    }
+    // 正常写法（首尾空白去掉）不受影响：提佣 1.00 走到后面的规则（超过可提 409），不是写法错
+    postJson("/api/portal/ib/withdrawals", Map.of("amount", " 1.00 ", "requestId", "fmt-cwd-ok-" + c), s)
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("COMMISSION_OVER_AVAILABLE"));
+
     // 正好等于上限：不按"太大"拒，走后面的规则（提佣：超过可提 409）
     postJson("/api/portal/ib/withdrawals", Map.of("amount", MAX, "requestId", "x09-cwd-max-" + c), s)
         .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("COMMISSION_OVER_AVAILABLE"));
@@ -123,6 +144,17 @@ class PortalAmountTooLargeTest extends PortalTestSupport {
     assertThat(audits()).as("出金：审计不变").isEqualTo(auditBefore);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_email_code WHERE email_lc = ? AND purpose = 'WITHDRAW' AND used_at IS NULL",
         Integer.class, email.toLowerCase())).as("验证码没用掉").isEqualTo(1);
+    // crm-accept-fix#1：写法不对（科学计数、全角）同样 400 AMOUNT_INVALID reason=FORMAT，没建单、没冻结，验证码没用掉
+    for (String amount : BAD_FORMAT) {
+      postJson("/api/portal/withdrawals", Map.of("chain", "TRC20", "address", "TPL3gGZGY7JtWyEh512vRhYyYFTLPgWcxu", "amount", amount, "code", code,
+          "requestId", "fmt-wdr-" + amount + c), s)
+          .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AMOUNT_INVALID")).andExpect(jsonPath("$.reason").value("FORMAT"));
+    }
+    assertThat(fundTx(c)).as("出金写法不对：没建单").isEqualTo(fundBefore);
+    assertThat(wallets(c)).as("出金写法不对：没冻结").isEqualTo(walletBefore);
+    assertThat(audits()).as("出金写法不对：审计不变").isEqualTo(auditBefore);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_email_code WHERE email_lc = ? AND purpose = 'WITHDRAW' AND used_at IS NULL",
+        Integer.class, email.toLowerCase())).as("写法不对：验证码没用掉").isEqualTo(1);
     // 同一个码改对金额后能提交成功：在 PortalNamelessWithdrawTest（成功提交会写钱包流水、客户删不掉，放在已登记留行的类里，不多留客户）
   }
 }

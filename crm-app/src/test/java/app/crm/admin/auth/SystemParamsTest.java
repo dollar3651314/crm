@@ -181,15 +181,35 @@ class SystemParamsTest extends AdminTestSupport {
 
   @Test
   @DisplayName("范围校验：账号 0 / 21 / 小数 / 字母、金额 0 / 负数 / 三位小数、每档带角分、领取 0 / 1441、国家认不出（带 unknown）/ 空清单都 400 PARAM_INVALID；"
-      + "没原因 400、没这个参数 404、没 XT-03 403；拒绝的一次都不改值、不记审计")
+      + "没原因 400、没这个参数 404、没 XT-03 403；拒绝的一次都不改值、不记审计；"
+      + "crm-accept-fix#1：全角 / 科学计数 / 正号的参数值也拒，出金设置三个金额写法不对 400 AMOUNT_INVALID reason=FORMAT")
   void 意外() throws Exception {
     Staff sa = staff("sa", "参数超管乙");
     Cookie c = login(sa, IP);
+    // crm-accept-fix#1：出金设置（PUT /api/admin/settings/withdraw）的单笔下限 / 单笔上限 / 每日上限写法不对——JSON 数字 1e1、字符串 "1e1"、全角——
+    // 400 AMOUNT_INVALID reason=FORMAT，出金设置一行不改、不记审计（用本用例的超管，不多建在职超管：改参数的安全提醒按在职超管人数发信）
+    List<Map<String, Object>> wBefore = jdbc.queryForList("SELECT * FROM sys_param WHERE param_key LIKE 'withdraw.%' ORDER BY param_key");
+    long wAudits = auditCount();
+    for (String f : List.of("min", "maxPerTx", "maxPerDay")) {
+      for (String v : List.of("1e1", "1E1", "\"1e1\"", "\"\uFF11\"", "\"+1\"")) {
+        var wr = mvc.perform(put("/api/admin/settings/withdraw").with(x -> {
+          x.setRemoteAddr(IP);
+          return x;
+        }).contentType(MediaType.APPLICATION_JSON).content("{\"" + f + "\":" + v + ",\"reason\":\"试试\"}").cookie(c)).andExpect(status().isBadRequest())
+            .andReturn();
+        JsonNode wb = body(wr);
+        assertThat(wb.get("code").asString()).as(f + "=" + v).isEqualTo("AMOUNT_INVALID");
+        assertThat(wb.get("reason").asString()).as(f + "=" + v).isEqualTo("FORMAT");
+      }
+    }
+    assertThat(jdbc.queryForList("SELECT * FROM sys_param WHERE param_key LIKE 'withdraw.%' ORDER BY param_key")).as("出金设置没改").isEqualTo(wBefore);
+    assertThat(auditCount()).as("出金设置被拒不记审计").isEqualTo(wAudits);
     Map<String, List<String>> bad = Map.of(
-        SystemParams.ACCOUNT_LIMIT, List.of("0", "21", "2.5", "abc", "-1", ""),
-        SystemParams.LARGE_AMOUNT, List.of("0", "-5", "1.001", "x", "99999999999"),
-        SystemParams.LARGE_TIER, List.of("100.50", "0", "-1"),
-        SystemParams.CLAIM_MINUTES, List.of("0", "1441"),
+        // crm-accept-fix#1：全角数字（Integer.parseInt、new BigDecimal 都认）、科学计数、正号也拒
+        SystemParams.ACCOUNT_LIMIT, List.of("0", "21", "2.5", "abc", "-1", "", "\uFF13", "+3"),
+        SystemParams.LARGE_AMOUNT, List.of("0", "-5", "1.001", "x", "99999999999", "1e3", "\uFF15\uFF10\uFF10\uFF10", "+5000", "5,000", ".5"),
+        SystemParams.LARGE_TIER, List.of("100.50", "0", "-1", "1e3", "\uFF11\uFF10\uFF10"),
+        SystemParams.CLAIM_MINUTES, List.of("0", "1441", "\uFF16\uFF10"),
         SystemParams.EXCLUDED_COUNTRIES, List.of("", " , ; "));
     for (var e : bad.entrySet()) {
       for (String v : e.getValue()) {

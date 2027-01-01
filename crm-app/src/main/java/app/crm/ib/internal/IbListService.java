@@ -114,8 +114,9 @@ public class IbListService {
     if (q != null && !q.isBlank()) {
       String key = q.strip();
       var no = CustomerNo.normalize(key);
-      w.append(" AND (c.name LIKE ? OR n.promo_code = ?");
-      args.add("%" + key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
+      // 转义符用 !（crm-accept-fix#1 🟢1：以前用反斜杠，sql_mode 有 NO_BACKSLASH_ESCAPES 时不是转义符，见 Like）
+      w.append(" AND (c.name LIKE ?" + app.crm.common.web.Like.ESCAPE + " OR n.promo_code = ?");
+      args.add("%" + app.crm.common.web.Like.escape(key) + "%");
       args.add(key.replace(" ", "").replace("-", "").toUpperCase(Locale.ROOT));
       if (no.isPresent()) {
         w.append(" OR c.customer_no = ?");

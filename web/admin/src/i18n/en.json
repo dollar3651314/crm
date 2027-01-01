@@ -401,6 +401,7 @@
     "disable": "Disable",
     "disableTitle": "Disable {{name}}",
     "disableWarn": "All of their sessions end immediately and they can no longer sign in. You can restore them later.",
+    "disableWarnInvited": "They have not activated yet. The invite link stops working right away (it cannot be opened, used to set a password or to bind 2FA). Staff who never activated cannot be restored after being disabled.",
     "disableDone": "{{name}} is disabled. All of their sessions have ended.",
     "restore": "Restore",
     "restoreTitle": "Restore {{name}}",
