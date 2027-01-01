@@ -5,7 +5,7 @@
 //
 // 查的东西：
 //   免登录的 location /api/、/api/admin/auth/、/api/portal/auth/（写成 ^~ 也认）：client_max_body_size ≤ 4k、client_body_buffer_size ≥ 上限、
-//     client_body_timeout ≤ 10s、只有一个按 $binary_remote_addr 的 limit_conn（**不许有全站区**：没登录的人会拿它锁死别人）、503 跳 BUSY、要 proxy_pass。
+//     client_body_timeout 5s～10s、只有一个按 $binary_remote_addr 的 limit_conn（**不许有全站区**：没登录的人会拿它锁死别人）、503 跳 BUSY、要 proxy_pass。
 //   要登录的 location /api/admin/、/api/portal/：auth_request 指向对的会话查询 location；自己不许有 limit_conn；try_files 跳到命名 location，
 //     那里 client_max_body_size ≤ 64k、缓冲 ≥ 上限、读超时 ≤ 15s、两个 limit_conn（按 IP 一个；全站一个，键是 $crm_has_body，后台和门户不同区）、503 跳 BUSY；
 //     error_page 401 = @…，那个 location 回 401 JSON、带 traceId。
@@ -18,7 +18,7 @@
 //   web/tls.sh（server 块）：不许写 proxy_request_buffering、client_body_in_file_only、satisfy、client_max_body_size、client_body_buffer_size、
 //     client_header_timeout、large_client_header_buffers、limit_conn、limit_req、auth_request（会盖掉或绕开 location 里的设置）。
 //   证件上传 = /api/portal/kyc：auth_request 同上（门户）、limit_req（区按 $binary_remote_addr）、自己不许有 limit_conn；try_files 跳去的命名 location：
-//     proxy_request_buffering off、proxy_http_version 1.1、client_max_body_size、读超时 ≤ 15s、proxy_send_timeout / proxy_read_timeout ≥ 60s、两个 limit_conn（按 IP 的键只给带请求体的：
+//     proxy_request_buffering off、proxy_http_version 1.1、client_max_body_size、读超时 5s～15s、proxy_send_timeout / proxy_read_timeout ≥ 60s、两个 limit_conn（按 IP 的键只给带请求体的：
 //     map $crm_has_body → "" / $binary_remote_addr；全站的键 $crm_has_body）、503 跳 BUSY。
 //   全文件（nginx.conf 和 http.conf 都查，第 4 轮 🔴1：以前只查 nginx.conf，http.conf 里写 proxy_request_buffering off 照样放行）：
 //     proxy_request_buffering off 只许出现在证件上传那个命名 location；不许 client_body_in_file_only、satisfy；两个文件顶层都不许 include；
@@ -133,6 +133,7 @@ export function seconds(s) {
 }
 
 const PUBLIC_BODY_MAX = 4 * 1024;
+export const BODY_TIMEOUT_MIN = 5;
 const PUBLIC_TIMEOUT_MAX = 10;
 const API_BODY_MAX = 64 * 1024;
 const TIMEOUT_MAX = 15;
@@ -235,7 +236,8 @@ export function checkNginx(siteText, httpText, dockerText = '', tlsText = '') {
   };
   const timeout = (d, where, max) => {
     const t = seconds(arg(d, 'client_body_timeout'));
-    if (!(t <= max)) problems.push(`${where} 要 client_body_timeout 而且不超过 ${max}s`);
+    // 下限（#353 审查 crm-review#87 🟢1）：调得太小，慢网客户两次发包的间隔超过它就被 Nginx 断开
+    if (!(t <= max && t >= BODY_TIMEOUT_MIN)) problems.push(`${where} 要 client_body_timeout 而且不少于 ${BODY_TIMEOUT_MIN}s、不超过 ${max}s`);
   };
   const bodyInMemory = (d, where, max) => {
     const m = size(arg(d, 'client_max_body_size'));
