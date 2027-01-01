@@ -27,11 +27,13 @@ class ReconDiffRepo implements ReconDiffs {
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final ApplicationEventPublisher events;
+  private final app.crm.common.audit.Audit audit;
 
-  ReconDiffRepo(JdbcTemplate jdbc, Clock clock, ApplicationEventPublisher events) {
+  ReconDiffRepo(JdbcTemplate jdbc, Clock clock, ApplicationEventPublisher events, app.crm.common.audit.Audit audit) {
     this.jdbc = jdbc;
     this.clock = clock;
     this.events = events;
+    this.audit = audit;
   }
 
   @Override
@@ -107,6 +109,25 @@ class ReconDiffRepo implements ReconDiffs {
         (rs, i) -> new Diff(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, Long.class), rs.getBigDecimal(6),
             rs.getString(7), rs.getObject(8, Long.class), rs.getObject(9, Long.class), rs.getObject(10, Long.class), rs.getObject(11, Long.class)), diffId);
     return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  @Override
+  public Diff findVisible(app.crm.admin.api.AdminContext ctx, long diffId, String api) {
+    app.crm.common.web.DataScope.Clause scope = ctx.scope("c.sales_id");
+    List<Object> args = new java.util.ArrayList<>(scope.args());
+    args.add(diffId);
+    var rows = jdbc.query("SELECT d.id, d.party, d.diff_type, d.ref_no, d.customer_id, d.crm_amount, d.status, d.claimed_by, d.ib_id, d.crm_volume_raw,"
+        + " d.party_volume_raw FROM recon_diff d LEFT JOIN customer c ON c.id=d.customer_id WHERE (" + scope.sql() + ")"
+        + (ctx.dataScope().seesAll() ? "" : " AND d.customer_id IS NOT NULL") + " AND d.id=?",
+        (rs, i) -> new Diff(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, Long.class), rs.getBigDecimal(6),
+            rs.getString(7), rs.getObject(8, Long.class), rs.getObject(9, Long.class), rs.getObject(10, Long.class), rs.getObject(11, Long.class)),
+        args.toArray());
+    if (!rows.isEmpty()) return rows.get(0);
+    if (find(diffId) != null) {
+      audit.writeAlone(new app.crm.common.audit.Audit.Entry(app.crm.common.audit.Audit.Actor.staff(ctx.staffId(), ctx.name()), "账号与权限", "recon_diff",
+          String.valueOf(diffId), "越权访问", null, null, Map.of("api", api, "why", "不在数据范围"), ctx.ip(), null, false));
+    }
+    throw new app.crm.common.error.BizException(404, NOT_FOUND_CODE, NOT_FOUND_TEXT);
   }
 
   @Override
