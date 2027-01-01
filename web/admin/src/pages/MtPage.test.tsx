@@ -553,7 +553,7 @@ test('crm-mt5-sync-guard#1 账号列表：同步时 MT5 里找不到的账号（
     return rs;
   }, LONG);
   expect(rows[1]).toHaveTextContent('5100232');
-  expect(within(rows[1]).getAllByTestId('acc-unsynced').map((x) => x.textContent)).toEqual(['未同步 / 取不到', '未同步 / 取不到']);
+  expect(within(rows[1]).getAllByTestId('acc-unsynced').map((x) => x.textContent)).toEqual(['MT5 缺失', 'MT5 缺失']); // crm-batch-b#1：Amos 01-01 定后台写"MT5 缺失"
   expect(rows[1]).not.toHaveTextContent('0.00');
   expect(within(rows[2]).queryByTestId('acc-unsynced')).toBeNull();
   expect(rows[2]).toHaveTextContent('1,234.50');
