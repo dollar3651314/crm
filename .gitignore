@@ -19,3 +19,5 @@ playwright-report/
 e2e/screenshots/
 # scripts/mutate.mjs 跑变异时的还原日志（跑完自动删；留下说明上次被打断，先 --restore）
 .mutate-journal.json
+# 遗留总表：本机 node scripts/check-leftover-board.mjs --write 生成来看，不进仓库（crm-leftover-board-gen#1；要看 staging 上的用 --print --ref origin/staging）
+/项目索引/遗留总表.md

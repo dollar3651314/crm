@@ -49,7 +49,7 @@
 #                             生产机上线前压测（crm-prod-loadtest-flow#1，Q3；只给生产机、没有上线标记时）：生产机没有 node，scripts/loadtest/ 的脚本（--scripts 目录，运维手册第 9 节下载）
 #                             在 node 官方镜像的临时容器里跑（接进 crm 的网络，自动带 --pre-launch；run 经 web 的 443，要先有证书）。run 压测前把 crm 网络的动态地址段作为备注 loadtest 开头的一行
 #                             临时加进后台白名单、压完删掉；压测管理员只在压测时在职（压完停用，不挡 crm admin-init）。finish：进程被杀没收尾时停用压测管理员、删 loadtest 开头的白名单行。
-#                             执行人核对同 reset-2fa；报告写在 /opt/crm/loadtest/ 下（--out 只写文件名）
+#                             执行人核对同 reset-2fa；报告写在 /opt/crm/loadtest/ 下（--out 写路径的压完再拷过去）
 #   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
 #                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）。SSH 公钥登录的，按允许名单 /etc/crm/operators 核对登录名 + 公钥指纹；
 #                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒（loginuid 没锁定时写明"未锁定，仅记录"）。核对完进 crm-app 容器重置
@@ -1308,13 +1308,24 @@ identify() {
 json_obj() { python3 -c 'import json, sys; a = sys.argv[1:]; print(json.dumps(dict(zip(a[::2], a[1::2])), ensure_ascii=False))' "$@"; }
 identity_json() { json_obj path "$id_path" loginUser "${id_login:-无}" loginUid "$id_luid" sudoUser "${id_sudo:-无}" tty "$id_tty" sshKeyFingerprint "$id_fp" loginuidLocked "$id_locked"; }
 
+# ops_call 每个端点最多等几秒（crm-batch-b#1，crm-a-batch#1 遗留第 13 条：以前 docker exec 和 cat 回话都不设上限，crm-app 卡住时命令一直挂着）。
+# 按端点定，不一刀切：默认 30 秒（都是查一下、写一行审计）；扫整个证件卷的 kyc-orphans 300 秒；恢复确认（一个事务里清暂停、写高危审计、排执行）、
+# 核对证件密钥（逐个版本解开样本）120 秒。超时退出码 124（timeout 的），调用方照"调不通 crm-app"处理；恢复确认超时另外提示结果不明（见 cmd_restore_confirm）
+OPS_CALL_TIMEOUT=30
+ops_timeout() { # $1 端点路径 → 秒数
+  case "$1" in
+    /internal/ops/kyc-orphans) printf 300 ;;
+    /internal/ops/restore/confirm | /internal/ops/verify-keys) printf 120 ;;
+    *) printf '%s' "$OPS_CALL_TIMEOUT" ;;
+  esac
+}
 # 进 crm-app 容器调内部接口（容器里用 bash 的 /dev/tcp 发请求；令牌在容器里 /tmp/crm-ops-token，只有能 docker exec 的人读得到）
 ops_call() {
   local path=$1 body=$2 cid
-  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app | sed -n 1p)"
+  cid="$(timeout 20 docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app | sed -n 1p)"
   [ -n "$cid" ] || { say "crm-app 没在跑"; return 4; }
   # shellcheck disable=SC2016 # 这段在容器里展开
-  printf '%s' "$body" | docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat); t=$(cat /tmp/crm-ops-token) || exit 9
+  printf '%s' "$body" | timeout -k 5 "$(ops_timeout "$path")" docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat); t=$(cat /tmp/crm-ops-token) || exit 9
 exec 3<>/dev/tcp/127.0.0.1/8080 || exit 9
 printf "POST %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Crm-Ops: %s\r\nContent-Length: %s\r\n\r\n%s" "$1" "$t" "${#body}" "$body" >&3
 cat <&3' _ "$path"
@@ -1547,6 +1558,36 @@ LOADTEST_SCRIPTS=""
 LOADTEST_NET_NAME=""
 LOADTEST_RANGE=""
 LOADTEST_OP=""
+LOADTEST_OUT=""      # --out 原样（文件名或路径；空 = 默认 loadtest-report.md）
+LOADTEST_OUT_NAME="" # 交给压测容器的文件名（工作目录下）
+LOADTEST_OUT_DEST="" # 压完拷到哪（空 = 就在工作目录，不拷）
+# 核对 --out：只写文件名 → 报告在工作目录；写了路径 → 上级目录要已经存在、目标不能是目录或软链接，压完拷过去。文件名不许以 - 或 . 开头、不许是 ..（不会被当成参数、不写隐藏文件）
+loadtest_out_check() {
+  local out="$LOADTEST_OUT" dir base; [ -n "$out" ] || out=loadtest-report.md
+  base="${out##*/}"
+  if [ -z "$base" ] || [[ "$base" == -* ]] || [[ "$base" == .* ]]; then say "--out 要写报告的文件名或路径（文件名不能以 - 或 . 开头、不能以 / 结尾）：$out"; return 1; fi
+  LOADTEST_OUT_NAME=$base; LOADTEST_OUT_DEST=""
+  [[ "$out" == */* ]] || return 0
+  dir="${out%/*}"; [ -n "$dir" ] || dir=/
+  dir="$(cd "$dir" 2>/dev/null && pwd -P)" || { say "--out 的目录 ${out%/*} 不存在（先建好再压）"; return 1; }
+  if [ -d "$dir/$base" ] || [ -L "$dir/$base" ]; then say "--out $out 是目录或软链接，换一个文件名"; return 1; fi
+  [ "$dir" = "$(loadtest_work)" ] && return 0
+  # 工作目录以外的已有文件不覆盖（#333 审查 🟡2：--out /etc/hosts 这类）
+  if [ -e "$dir/$base" ]; then say "--out $out 已经存在：不覆盖，换一个文件名或先挪走它"; return 1; fi
+  LOADTEST_OUT_DEST="$dir/$base"
+  return 0
+}
+# 压完：写了路径的把工作目录里的报告拷过去（只有 root 能读：报告里有压测管理员邮箱、内部地址段）；屏幕上打报告真正在哪
+loadtest_out_copy() {
+  local src
+  src="$(loadtest_work)/$LOADTEST_OUT_NAME"
+  if [ -z "$LOADTEST_OUT_DEST" ]; then say "报告：$src"; return 0; fi
+  if [ ! -f "$src" ]; then say "没有生成报告（$src 不在：压测没跑到写报告那一步，看上面的输出），没有拷到 $LOADTEST_OUT_DEST"; return 0; fi
+  # 压的这几分钟里有人在目标位置放了文件 / 软链接：照样不覆盖
+  if [ -e "$LOADTEST_OUT_DEST" ] || [ -L "$LOADTEST_OUT_DEST" ]; then say "$LOADTEST_OUT_DEST 压测期间出现了同名文件：不覆盖，报告留在工作目录：$src"; return 0; fi
+  if install -m 600 -- "$src" "$LOADTEST_OUT_DEST"; then say "报告：$LOADTEST_OUT_DEST（工作目录里也留了一份：$src）"; return 0; fi
+  say "✗ 报告没拷到 $LOADTEST_OUT_DEST（在工作目录里：$src）"; return 1
+}
 cmd_loadtest() {
   local action="${1:-}" op="" scripts="" args=() f range rc=0
   [ -n "$action" ] || loadtest_usage
@@ -1557,6 +1598,9 @@ cmd_loadtest() {
       --operator) op="${2:-}"; shift 2 || shift ;;
       --scripts) [ "$action" != finish ] || loadtest_usage; scripts="${2:-}"; shift 2 || shift ;;
       --pre-launch) shift ;; # 总会带上
+      # --out 可以写路径（crm-batch-b#1，crm-a-batch#4 遗留第 3 条：以前只认文件名，写了路径报告就写进压测容器里、压完随容器删掉，屏幕上还打一个不存在的路径）：
+      # 压测容器只挂工作目录，所以容器里照旧写工作目录下的同名文件，压完由这里拷到要的路径（见 loadtest_out_check / loadtest_out_copy）
+      --out) [ "$action" = run ] || loadtest_usage; LOADTEST_OUT="${2:-}"; shift 2 || shift ;;
       *) [ "$action" != finish ] || loadtest_usage; args+=("$1"); shift ;;
     esac
   done
@@ -1564,6 +1608,10 @@ cmd_loadtest() {
   check_operator "loadtest $action" "$op"
   if [ "$action" = finish ]; then loadtest_finish "$op"; return 0; fi
   [ -n "$scripts" ] || loadtest_usage
+  if [ "$action" = run ]; then
+    loadtest_out_check || exit 2
+    [ -z "$LOADTEST_OUT" ] || args+=(--out "$LOADTEST_OUT_NAME") # 没写 --out 不加（run.mjs 默认也是 loadtest-report.md）
+  fi
   LOADTEST_SCRIPTS="$(cd "$scripts" 2>/dev/null && pwd -P)" || { say "--scripts 目录 $scripts 不存在"; exit 2; }
   loadtest_check_scripts "$LOADTEST_SCRIPTS" || exit 2
   if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then refuse "loadtest $action" "$op" "这台机器已上线（有上线标记 $CRM_HOME/$LAUNCHED_FILE）：一律不造数、不压测"; fi
@@ -1585,10 +1633,9 @@ cmd_loadtest() {
   # trap 里用全局变量（exit 时函数的局部变量不一定还在）
   LOADTEST_RANGE=$range; LOADTEST_OP=$op
   trap 'trap - EXIT INT TERM HUP; loadtest_stop; loadtest_unstage; loadtest_ip remove "$LOADTEST_RANGE" "$LOADTEST_OP" || true; loadtest_admin_off || say "✗ 停用压测管理员失败：执行 sudo crm loadtest finish --operator <姓名>"' EXIT INT TERM HUP
+  rm -f -- "$(loadtest_work)/$LOADTEST_OUT_NAME" # 上一轮同名的报告不算这一轮的（这一轮没写到报告就不会拷走旧的）
   loadtest_node run "${args[@]}" || rc=$?
-  say "报告：$(loadtest_work)/$(python3 -c 'import sys
-a = sys.argv[1:]
-print(a[a.index("--out") + 1] if "--out" in a and a.index("--out") + 1 < len(a) else "loadtest-report.md")' "${args[@]}")"
+  loadtest_out_copy || { [ "$rc" != 0 ] || rc=1; }
   exit "$rc"
 }
 
@@ -2641,7 +2688,7 @@ TOOL_REPO=dollar3651314/crm
 # 工具版本号（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：只增不减，安全相关的改动（门禁、校验、tool-verify 本身）加 1。
 # tool-verify 拒绝换成读不到这一行的工具（这一行加进来之前的都是）和版本号比本机小的工具：受信分支上的旧提交也不能把有漏洞的旧工具装回去。
 # 这一行必须正好一行、顶格、只有数字（tool-verify 按 ^TOOL_SERIAL=[0-9]{1,9}$ 读下载的那份）
-TOOL_SERIAL=1
+TOOL_SERIAL=2
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
@@ -4103,6 +4150,7 @@ cmd_backup() {
 
 # ---- 恢复加密备份（B8-2）：私钥从终端隐藏输入，只在这个进程的内存里（经管道交给 age，不落盘），用完就清 ----
 RESTORE_STAGE=""
+RESTORE_AUDIT_EXPORT="" # 恢复前导出的审计文件（有就在恢复报告里列出）
 restore_cleanup() { if [ -n "$RESTORE_STAGE" ]; then rm -rf -- "$RESTORE_STAGE"; fi; return 0; }
 # 安全地解 tar：只认这几种文件名（不跟路径、不跟链接）
 restore_untar() { # $1 tar，$2 目标目录，$3 full / binlog
@@ -4279,9 +4327,31 @@ restore_export_audit() { # 前面已核对有公钥；失败返回 1（库还没
     rm -f -- "$tmpf"; return 1
   fi
   chmod 600 "$tmpf"; mv -- "$tmpf" "$dir/$name"
+  RESTORE_AUDIT_EXPORT="$dir/$name"
   say "已把现在的审计表导出、加密留存：$dir/$name（解开同样要 Amos 的私钥）"
   if [ "$(deploy_mode)" = production ]; then backup_upload_pending || say "提醒：审计导出没传到异地（已发高级提醒），本机那份保留"; fi
   return 0
+}
+# 没配备份公钥（测试环境）时：恢复前把"备份时刻之后到现在"的审计行导出（不加密），存进备份目录（crm-batch-b#1，Amos 01-01 定，遗留部署运维第 3 条）。
+# 里面可能有客户邮箱、IP 等个人信息：文件 600、目录 700，只有 root 能读；不自动删（测试阶段清场时和测试备份一起删）。$1 备份时刻（UTC）。失败返回 1（库还没动）
+restore_export_audit_plain() {
+  local dir="$CRM_HOME/backups" name tmpf
+  name="audit-before-restore-$(date -u +%Y%m%dT%H%M%SZ).sql.gz"; tmpf="$dir/.$name.tmp"
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 1
+  # 不靠 backup --test-only 先建过目录（#333 审查 🟡1）：没有就建，有也改成 700
+  mkdir -p -- "$dir" && chmod 700 "$dir" || return 1
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  if ! (umask 077; crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF --no-create-info --where="$1" -ucrm_migrate crm audit_log' _ "at_utc >= '$1'" < /dev/null | gzip -c > "$tmpf"); then
+    rm -f -- "$tmpf"; return 1
+  fi
+  chmod 600 "$tmpf"; mv -- "$tmpf" "$dir/$name"
+  RESTORE_AUDIT_EXPORT="$dir/$name"
+  say "已把备份时刻（$1 UTC）之后的审计导出：$dir/$name（没加密，只有 root 能读；里面可能有客户邮箱等个人信息，不要外传）"
+  return 0
+}
+# 恢复报告里列出恢复前导出的审计文件（crm-batch-b#1）
+restore_export_note() {
+  if [ -n "$RESTORE_AUDIT_EXPORT" ]; then say "  恢复前导出的审计（恢复会把备份之后的审计换掉，要查看这段时间的操作记录看它）：$RESTORE_AUDIT_EXPORT"; fi
 }
 backup_test_only() {
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm backup --test-only）"; exit 2; }
@@ -4342,6 +4412,39 @@ if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", at): print("元数�
 miss = [t for t in ("restore_state", "sys_param", "audit_log", "flyway_schema_history") if t not in (m.get("tables") or {})]
 if miss: print("备份里没有 " + "、".join(miss) + " 表（太老的备份：第 7 批 V55 之前的不能用这个命令恢复）"); sys.exit(1)
 print(at)' "$1"
+}
+
+# 导入后按备份元数据里的表行数核一遍（crm-batch-b#1，crm-a-batch#1 遗留第 2 条，B7-1 ③；演练记录 4.1 照它填）。$1 元数据文件，$2 什么时候数的（打印用）。
+# 只打印、不拦：备份时的行数是导出完另数的（库在跑，会差几行），不一致的表逐张列出来，由执行人核对、写进演练记录。
+# 恢复自己会写的三张表（audit_log、restore_state、sys_param）多出来算正常，写"多 N（恢复写的）"
+restore_count_check() {
+  local counts
+  if ! counts="$(table_counts)"; then say "提醒：导入后数不了表行数，没和备份元数据核对（不影响恢复；演练时手工数）"; return 0; fi
+  python3 -c '
+import json, sys
+meta_path, when = sys.argv[1], sys.argv[2]
+try:
+    with open(meta_path, encoding="utf-8") as f: want = json.load(f).get("tables") or {}
+except Exception:
+    print("提醒：读不了备份元数据里的表行数，没核对（不影响恢复）"); sys.exit(0)
+got = {}
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if "\t" in line:
+        k, v = line.split("\t", 1)
+        try: got[k] = int(v)
+        except ValueError: pass
+extra = ("audit_log", "restore_state", "sys_param")
+same, more, bad = 0, [], []
+for t in sorted(set(want) | set(got)):
+    w, g = want.get(t), got.get(t)
+    if w is not None and g == w: same += 1
+    elif t in extra and w is not None and g is not None and g > w: more.append("%s 多 %d（恢复写的）" % (t, g - w))
+    else: bad.append("%s：备份 %s、现在 %s" % (t, "没有" if w is None else w, "没有" if g is None else g))
+print("表行数核对（%s，和备份元数据比）：%d 张一致%s" % (when, same, "；" + "、".join(more) if more else ""))
+if bad:
+    print("！%d 张不一致（备份时的行数是导出完另数的，库在跑会差几行；逐张核对、写进演练记录 4.1）：" % len(bad))
+    for b in bad: print("  " + b)' "$1" "$2" <<< "$counts"
 }
 
 # 恢复后、启动应用前写的 SQL（技术方案 8.7 续第 1、2 条；Java 用例 RestoreSqlTest 从本文件取出这一段在测试库上执行，所以只写 MySQL 能执行的语句，一行一句以 ; 结尾）。
@@ -4475,8 +4578,8 @@ cmd_restore() {
   # Q9（B8-2）：删表之前，把现在库里的审计表导出、用备份公钥加密留存（配了公钥才做；生产前面已核对必须配）
   if [[ "$(env_value CRM_BACKUP_AGE_RECIPIENT)" =~ $AGE_RECIPIENT_RE ]] && grep -qx $'audit_log\tBASE TABLE' <<< "$tables"; then
     restore_export_audit || { say "✗ 没有恢复：现在的审计表导出加密没成功，库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）：查明后重新执行 crm restore"; exit 1; }
-  elif ! [[ "$(env_value CRM_BACKUP_AGE_RECIPIENT)" =~ $AGE_RECIPIENT_RE ]]; then
-    say "提醒：没配备份公钥，没有导出现在的审计表（测试环境）"
+  elif grep -qx $'audit_log\tBASE TABLE' <<< "$tables"; then
+    restore_export_audit_plain "$point" || { say "✗ 没有恢复：备份之后的审计导出没成功，库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）：查明后重新执行 crm restore"; exit 1; }
   fi
   vars="$(restore_vars "$op" "$(server_actor_name "$op")" "$ack" "$(identity_json)" "$point" "$(basename -- "$file")" "$refused")"
   say "导入备份 $(basename -- "$file") 到 crm 库……"
@@ -4491,11 +4594,13 @@ cmd_restore() {
       alert "恢复失败：导入或写暂停状态没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"
       exit 1
     fi
+    restore_count_check "${file%.sql.gz}.meta.json" "导入后"
   else
     # 加密备份（B8-2）：① 迁移账号导入全量（触发器的 DEFINER 是它）→ ② 恢复账号回放 binlog（备份账号只读 #166 复审 🔴1；迁移账号不给全局权限 🟡A）→ ③ 迁移账号写暂停状态 → ④ 证件卷换成备份里的。哪一步失败后面都不做、应用不启动
     if ! { printf 'SET FOREIGN_KEY_CHECKS = 0;\n%s' "$drops"; gzip -dc -- "$RESTORE_STAGE/full/db.sql.gz"; printf 'SET FOREIGN_KEY_CHECKS = 1;\n'; } | crm_mysql; then
       alert "恢复失败：导入全量没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
     fi
+    restore_count_check "$RESTORE_STAGE/full/meta.json" "导入全量后、回放 binlog 前"
     if [ -n "$RESTORE_BINLOG" ] && ! crm_mysql_rs < "$RESTORE_BINLOG"; then
       alert "恢复失败：回放 binlog 没成功（全量已导入）。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
     fi
@@ -4518,6 +4623,7 @@ cmd_restore() {
     exit 3
   fi
   say "✓ 已恢复到 $point UTC 的备份。现在：后台顶部红条\"恢复数据待确认\"、5 个业务开关全关（新的出金、入金、开户、注册、划转进不来）；"
+  restore_export_note
   say "  备份里已在途的单由 crm-app 启动时自动转换（B7-2 闸门）：待付款 / 付款中 / 不明的出金 → 待财务确认，审批中出金、待审批调账、没到终态的划转打\"待核对\"；"
   say "  确认前出金付款、调账执行、划转发送、开户、夜间链都停着。财务在后台逐笔核对这些单"
   say "  财务在后台逐笔核对完后，由你执行 crm restore-confirm（第 7 批 B7-4）；确认前每小时一条高级提醒"
@@ -4573,6 +4679,7 @@ print(",".join(p))' 2>/dev/null)" || prof=""
   else
     say "提醒：crm-app 日志里没找到\"证件密钥自检\"几行（看 docker compose -p crm logs crm-app）"
   fi
+  restore_export_note
   say "  退出演练：演练机整台销毁；测试机上重新执行一次普通的 crm restore（会删掉 .verify-only 和 compose.verify.yml）"
 }
 
@@ -4652,7 +4759,14 @@ cmd_restore_confirm() {
   }
   n=$REPLY_LINE
   [ -n "$n" ] || n="-1"
-  out="$(ops_call /internal/ops/restore/confirm "$(restore_confirm_body "$op" "$(identity_json)" "$digest" "$n")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  local rc=0
+  out="$(ops_call /internal/ops/restore/confirm "$(restore_confirm_body "$op" "$(identity_json)" "$digest" "$n")")" || rc=$?
+  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+    # 超时：请求可能已经到了 crm-app、已经确认了，也可能没有——不要直接重试，先看结果（crm-batch-b#1）
+    say "✗ 等了 $(ops_timeout /internal/ops/restore/confirm) 秒 crm-app 没回话：确认结果不明（crm-app 可能还在处理）。等 2～3 分钟，看后台审计里有没有\"恢复数据确认\"（或顶部红条\"恢复数据待确认\"还在不在）再决定：有 = 已确认，不要再执行；没有、红条还在，再重新执行 crm restore-confirm"
+    exit 4
+  fi
+  [ "$rc" = 0 ] || { say "调不通 crm-app（没在跑？）"; exit 4; }
   { read -r code; read -r body; } < <(ops_json <<< "$out")
   if [ "$code" = 200 ]; then
     say "✓ 已确认：restore.pending 已清（经办人 $(server_actor_name "$op")）。执行任务每分钟一轮，按清单顺序执行；之后由超管在后台逐个打开业务开关"
