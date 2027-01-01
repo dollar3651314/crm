@@ -312,7 +312,8 @@ public class AdjustmentService implements AdjustmentOps {
     // 规则 15（crm-rule15-legacy#1 PR②）：审批事务里锁完审批单后看恢复待确认，用加锁读（之后 execute 还要锁钱包、出金挂起）
     if (restore.pendingLocked()) {
       // B7-2：恢复数据待确认 → 已通过·等执行；钱包、差异、挂起都不动，确认后由 B7-4 按审批通过时间执行
-      funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.APPROVED_WAITING, Audit.Actor.staff(reviewerId, reviewerName),
+      // 后台 B3（crm-batch-b#1）：审批通过不覆盖员工写的调账原因，这句只进审计
+      funds.transitionLockedKeepReason(fund, app.crm.funds.api.FundTxStatus.APPROVED_WAITING, Audit.Actor.staff(reviewerId, reviewerName),
           "调账审批通过；恢复数据待确认，确认后自动执行");
       repo.reviewed(row.id(), reviewerId);
       return;
@@ -337,7 +338,7 @@ public class AdjustmentService implements AdjustmentOps {
       state = wallet.debit(row.customerId(), kind, row.amount(), row.id());
       actual = row.amount();
     }
-    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, actor, why);
+    funds.transitionLockedKeepReason(fund, app.crm.funds.api.FundTxStatus.DONE, actor, why); // 原因列留员工写的（后台 B3），why 只进审计
     if (reviewerId != null) repo.result(row.id(), actual, debt, reviewerId);
     else repo.resultBySystem(row.id(), actual, debt);
     if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id(), ADD_BACK.equals(d.source()) ? ReconDiffs.METHOD_ADD_BACK : ReconDiffs.METHOD_CLAWBACK);

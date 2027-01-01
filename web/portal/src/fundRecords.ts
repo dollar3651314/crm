@@ -24,6 +24,8 @@ export interface FundRecord {
   paidAmount?: string | null;
   /** 入金、出金的链上交易哈希（crm-proto-gap-2 H1；入金是 TopUP 回调的 txid，出金是付款的哈希）；没有时后端不给 */
   txHash?: string | null;
+  /** 互转父单"处理中"、第二段财务标失败钱还冻着等日对账时为 true（资金第 14 条，和划转页同一个 checking）；不是时后端不给 */
+  checking?: boolean;
 }
 
 export interface FundRecordsPage {
