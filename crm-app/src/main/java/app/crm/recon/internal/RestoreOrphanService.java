@@ -80,6 +80,9 @@ public class RestoreOrphanService implements RestoreOrphans {
   /** 导入加限制 / 撤限制前数这位客户的孤儿差异（加锁）：钉死 idx_recon_diff_customer（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
   static final String OPEN_ORPHAN_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type=? AND d.status<>?"
       + " FOR SHARE OF d";
+  /** 孤儿成交里客户多拿了钱（MT5 加了钱，crm 金额正）、还没处理完的条数（B7-5 ②：只有这种才加限制；加锁读、同 {@link #OPEN_ORPHAN_SQL}） */
+  static final String OPEN_GAIN_DEAL_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type=?"
+      + " AND d.status<>? AND d.crm_amount>0 FOR SHARE OF d";
   static final String OPEN_ORPHANS_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type IN (?,?,?)"
       + " AND d.status<>? FOR SHARE OF d";
 
@@ -480,6 +483,118 @@ public class RestoreOrphanService implements RestoreOrphans {
     Map<String, Object> out = new LinkedHashMap<>(after);
     out.put("complete", incomplete.isEmpty());
     out.put("page", page(ctx));
+    return out;
+  }
+
+  /** 孤儿成交只认这三种单号：钱包 → MT5、MT5 → 钱包、互转子单（备注都是 CRM#单号）；别的类型码不是改 MT5 余额的，留给日对账 */
+  static final Set<String> DEAL_DOC_TYPES = Set.of("W2M", "M2W", "TRF");
+  /** 每天一份：补拉完成标记在、最后一页不满、没有 V47 之前的旧记录才算拉完（和日对账同一道闸，Mt5ReconService.gate） */
+  static final String REFILL_DONE_SQL = "SELECT COUNT(*) FROM settle_run WHERE server_day=? AND refill_done_utc IS NOT NULL AND refill_last_partial=1"
+      + " AND NOT EXISTS (SELECT 1 FROM refill_seen s WHERE s.server_day=? AND s.action IS NULL)";
+
+  /** 按唯一键 uk_recon_diff 找日对账记的那一条（同一个 server_day、同一个成交号），只关没处理完的 */
+  static final String CLOSE_NON_CRM_SQL = "UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
+      + " WHERE server_day=? AND party=? AND diff_type=? AND ref_no=? AND status IN (?, ?)";
+
+  /** 比对到的一笔孤儿成交 */
+  record OrphanDeal(LocalDate day, long deal, long login, String profitRaw, BigDecimal amount, String txNo, Long customerId) {}
+
+  /**
+   * 比对 MT5 成交（ZJ-06，B7-5 ②，主会话 01-01 定做法 A）：从恢复点 − 1 小时那天到今天，逐天读夜间任务链整天补拉记下的余额类成交
+   * （{@code refill_seen}，action ≥ 2），备注 CRM#单号、单号是 W2M / M2W / TRF、库里没有这张资金单的记 {@link ReconDiffs#RESTORE_ORPHAN_DEAL}。
+   * <p><b>只读、不触发拉取</b>：整天补拉没做完的天（含今天，过了服务器日夜间链才补拉）不比，列在返回的 {@code incompleteDays} 里，下次再点。
+   * crm 自己列不出"某天全部余额成交"（网关只按备注精确查），能整天拉的只有返佣的补拉（契约 E 的包内方法），恢复期间从网页触发算佣副作用说不清，不做。
+   * <p><b>方向</b>按成交金额正负：MT5 加了钱（钱包 → MT5、互转第 2 段）差异上的 crm 金额记正数，客户多拿了钱，加"恢复后差异"限制，处理是从主钱包扣回；
+   * MT5 扣了钱（MT5 → 钱包、互转第 1 段）记负数，客户少拿了钱，不加限制，处理是补加进主钱包（都走调账审批，审批通过才动钱）。
+   * 比对的人记为这条差异的记录人，不能自己发起扣回 / 补加（超管例外，同导入付款清单）。
+   */
+  public Map<String, Object> scanDeals(AdminContext ctx) {
+    RestoreGate.State s = restore.state().orElseThrow(() -> new BizException(409, "RESTORE_NONE", "没有恢复数据记录，不用比对"));
+    if (s.restorePointUtc() == null) throw new BizException(409, "RESTORE_NONE", "恢复记录里没有恢复点，不能比对");
+    Instant fromAt = s.restorePointUtc().minus(LOOKBACK).toInstant(ZoneOffset.UTC);
+    LocalDate today = ServerTime.serverDay(clock.instant());
+    List<String> incomplete = new ArrayList<>();
+    List<OrphanDeal> found = new ArrayList<>();
+    for (LocalDate day = ServerTime.serverDay(fromAt); !day.isAfter(today); day = day.plusDays(1)) {
+      Long done = jdbc.queryForObject(REFILL_DONE_SQL, Long.class, java.sql.Date.valueOf(day), java.sql.Date.valueOf(day));
+      if (done == null || done == 0) {
+        incomplete.add(day.toString());
+        continue;
+      }
+      found.addAll(orphanDeals(day));
+    }
+    int[] counts = new int[3];
+    List<String> newRefs = new ArrayList<>();
+    Set<Long> restrict = new java.util.TreeSet<>();
+    for (OrphanDeal o : found) {
+      String ref = String.valueOf(o.deal());
+      String detail = "恢复点之后 MT5 有这笔余额成交、库里没有对应资金单：成交 " + o.deal() + "，账号 " + o.login() + "，备注 CRM#" + o.txNo()
+          + "，金额 " + o.profitRaw() + "（服务器日 " + o.day() + "）。"
+          + (o.customerId() == null ? "认不出客户（账号不在库里）：不能扣回 / 补加，核实后标已处理"
+              : o.amount().signum() > 0 ? "MT5 多加了钱：从主钱包扣回 " + o.amount().toPlainString() + "（调账审批通过才扣）"
+                  : "MT5 扣了钱、钱包没加：补加进主钱包 " + o.amount().negate().toPlainString() + "（调账审批通过才加）");
+      boolean isNew = diffs.record(new ReconDiffs.NewDiff(o.day(), ReconDiffs.PARTY_MT5, ReconDiffs.RESTORE_ORPHAN_DEAL, ref, o.customerId(), null,
+          o.amount(), o.amount(), o.profitRaw(), detail, o.login(), null, null));
+      jdbc.update(RECORDED_BY_SQL, ctx.staffId(), o.day(), ReconDiffs.PARTY_MT5, ReconDiffs.RESTORE_ORPHAN_DEAL, ref);
+      if (isNew) {
+        counts[0]++;
+        newRefs.add(ref);
+      } else {
+        counts[1]++;
+      }
+      if (o.customerId() != null && o.amount().signum() > 0) restrict.add(o.customerId());
+      // 日对账先记过的"MT5 余额成交 crm 没有这张单"（MT5_NON_CRM_BALANCE）关掉：这笔由孤儿成交扣回 / 补加，两边只处理一次。
+      // 已领取的同样关（认领那边见到孤儿成交会拒，ReconDiffService#acknowledge）；等调账的不会有（这类不走调账）
+      counts[2] += jdbc.update(CLOSE_NON_CRM_SQL, ReconDiffs.DONE, ctx.staffId(), ClockConfig.utc(clock), ReconDiffs.METHOD_CLOSE,
+          "已记成恢复后孤儿成交（差异类型 RESTORE_ORPHAN_DEAL），由那条扣回 / 补加", o.day(), ReconDiffs.PARTY_MT5, ReconDiffs.MT5_NON_CRM_BALANCE, ref,
+          ReconDiffs.OPEN, ReconDiffs.PROCESSING);
+    }
+    // 多拿了钱的客户加"恢复后差异"限制：一位客户一个事务，先锁客户行、锁后再数（同 importPayouts，#161 审查 🔴2）
+    for (long c : restrict) {
+      tx.executeWithoutResult(st -> {
+        customers.lockForUpdate(c);
+        Long open = jdbc.queryForObject(OPEN_GAIN_DEAL_SQL, Long.class, c, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DONE);
+        if (open != null && open > 0) restrictions.addBySystem(c, Restrictions.RESTORE_DIFF, "恢复后差异：恢复点之后 MT5 余额成交库里没有对应资金单");
+      });
+    }
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("orphansNew", counts[0]);
+    after.put("orphansSeen", counts[1]);
+    after.put("nonCrmClosed", counts[2]);
+    after.put("incompleteDays", incomplete);
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "restore_state", "1", "比对恢复后 MT5 成交", null, after,
+        null, ctx.ip(), null, false));
+    if (counts[0] > 0) alert("MT5 余额成交", counts[0], newRefs);
+    Map<String, Object> out = new LinkedHashMap<>(after);
+    out.put("complete", incomplete.isEmpty());
+    out.put("page", page(ctx));
+    return out;
+  }
+
+  /** 这一天（已拉完）的孤儿成交：余额类、备注 CRM#单号、单号类型对、库里没有这张资金单 */
+  private List<OrphanDeal> orphanDeals(LocalDate day) {
+    List<OrphanDeal> out = new ArrayList<>();
+    jdbc.query("SELECT s.deal, s.login, s.profit_raw, s.comment, a.customer_id FROM refill_seen s LEFT JOIN mt_account a ON a.login = s.login"
+        + " WHERE s.server_day = ? AND s.action >= 2 ORDER BY s.deal", rs -> {
+          String no = app.crm.common.docno.DocNo.fromMt5Comment(rs.getString("comment"));
+          if (no == null || !DEAL_DOC_TYPES.contains(no.substring(0, 3))) return;
+          BigDecimal amt;
+          try {
+            amt = new BigDecimal(rs.getString("profit_raw")).setScale(2, RoundingMode.HALF_UP);
+          } catch (NumberFormatException | NullPointerException e) {
+            return; // 金额认不出的留给日对账（记 MT5_NON_CRM_BALANCE / 金额不一致）
+          }
+          if (amt.signum() == 0) return;
+          out.add(new OrphanDeal(day, rs.getLong("deal"), rs.getLong("login"), rs.getString("profit_raw"), amt, no, rs.getObject("customer_id", Long.class)));
+        }, java.sql.Date.valueOf(day));
+    if (out.isEmpty()) return out;
+    Set<String> have = new java.util.HashSet<>();
+    List<String> nos = out.stream().map(OrphanDeal::txNo).distinct().toList();
+    for (int i = 0; i < nos.size(); i += 500) {
+      List<String> chunk = nos.subList(i, Math.min(nos.size(), i + 500));
+      have.addAll(jdbc.queryForList("SELECT tx_no FROM fund_tx WHERE tx_no IN (" + marks(chunk.size()) + ")", String.class, chunk.toArray()));
+    }
+    out.removeIf(o -> have.contains(o.txNo()));
     return out;
   }
 

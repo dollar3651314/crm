@@ -475,6 +475,23 @@ public class AdjustmentService implements AdjustmentOps {
     // 第 6 批 B6-6："MT5 有、crm 没完成"的划转单改判完成后：钱包 → MT5 扣回（AC-06-07）、MT5 → 钱包补加（AC-06-53），主钱包、金额 = 单子金额；
     // 补加只认这一种差异（改判过没有由差异的条件更新挡）
     boolean transfer = ReconDiffs.CRM_NOT_DONE.equals(d.type());
+    // B7-5 ②：恢复后孤儿成交（MT5 有这笔余额成交、库里没有资金单）按方向——MT5 加了钱（crm 金额正）只能扣回，扣了钱（负）只能补加；
+    // 主钱包、金额 = 成交金额的绝对值；比对时记下这条的人不能发起（超管例外，beginAdjustment 的条件更新再把一次关）
+    if (ReconDiffs.RESTORE_ORPHAN_DEAL.equals(d.type())) {
+      if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
+      if (!ctx.superAdmin() && reconDiffs.importedBy(diffId, ctx.staffId())) {
+        throw new BizException(409, "IMPORTER_SELF", "这条孤儿成交是你比对 MT5 成交时记下的，请换一位同事处理");
+      }
+      if (d.crmAmount() == null || d.crmAmount().signum() == 0) throw new BizException(400, "DIFF_NO_AMOUNT", "这条孤儿成交没有金额，请核实后标已处理");
+      String want = d.crmAmount().signum() > 0 ? CLAWBACK : ADD_BACK;
+      if (!src.equals(want)) throw new BizException(400, SOURCE_INVALID, "MT5 多加了钱的孤儿成交只能扣回，MT5 扣了钱的只能补加");
+      if (!Wallets.MAIN.equals(kind)) throw new BizException(400, "DIFF_WALLET", "孤儿成交只能调主钱包");
+      if (amt.compareTo(d.crmAmount().abs()) != 0) {
+        throw new BizException(400, "DIFF_AMOUNT", "金额要等于这笔成交的金额 " + d.crmAmount().abs().setScale(2).toPlainString(),
+            java.util.Map.of("max", d.crmAmount().abs().setScale(2).toPlainString()));
+      }
+      return;
+    }
     if (ADD_BACK.equals(src) && !transfer) throw new BizException(400, SOURCE_INVALID, "补加类调账只能从\"MT5 有、crm 没完成\"的划转差异发起");
     if (transfer) {
       if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");

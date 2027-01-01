@@ -145,6 +145,7 @@
     "POST /api/admin/funds/restore-check/items/{id}/checked",
     "POST /api/admin/funds/restore-check/orphans/import",
     "POST /api/admin/funds/restore-check/orphans/scan-arrivals",
+    "POST /api/admin/funds/restore-check/orphans/scan-deals",
     "POST /api/admin/funds/restore-check/withdrawals/{id}/verdict",
     "POST /api/admin/funds/transfers/{id}/mark-done",
     "POST /api/admin/funds/transfers/{id}/mark-failed",

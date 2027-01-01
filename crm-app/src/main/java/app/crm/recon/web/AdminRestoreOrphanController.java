@@ -66,4 +66,12 @@ public class AdminRestoreOrphanController {
   public Map<String, Object> scanArrivals(HttpServletRequest req) {
     return service.scanArrivals(AdminContext.of(req));
   }
+
+  /** 比对恢复点之后的 MT5 余额成交（B7-5 ②：只读夜间链整天补拉的结果，没拉完的天列出来） */
+  @PostMapping("/scan-deals")
+  @RequiresPermission("ZJ-06")
+  @DataScoped
+  public Map<String, Object> scanDeals(HttpServletRequest req) {
+    return service.scanDeals(AdminContext.of(req));
+  }
 }

@@ -6,6 +6,7 @@
 # Amos 2026-12-24 同意第二批 3 条（TopUpMakeupTest 客户 18 → 21、新增 AccountTransferRule15DbTest 客户 1、CommissionRule15DbTest 客户 4），见 crm #145 PR 正文"第二批"一节；之后照旧只许删行、改小。
 # Amos 2026-12-24 批准 #200（规则 18 存量①）5 项调高：WithdrawalSuspendQdDbTest 员工 4→5、资金单 10→13；CommissionFreezeDbTest 客户 55→61、员工 20→22、资金单 51→57（共 +18），省不掉的原因见 crm #200 PR 正文；之后照旧只许删行、改小。
 # 主会话 2026-12-31 按 Amos 2026-12-24 授权批准 crm-a-batch#2：TopUpPayoutReconTest 资金单 30→33（死锁用例的 1 张出金 + 2 笔入金，有只增的钱包流水挂着删不掉），见该 PR 正文"名单调高说明"一节。
+# 主会话 2027-01-01 按 Amos 2026-12-24 授权批准 B7-5 ②：新类 RestoreOrphanDealTest 客户 1（真扣一次钱的用例，客户有只增的钱包流水删不掉），见该 PR 正文"名单调高（Amos 批准）"一节。
 app.crm.admin.auth.AdminDepositSwitchHttpTest staff=2
 app.crm.admin.auth.AdminKycTest customer=53 staff=62
 app.crm.admin.auth.AdminLoginTest staff=20
@@ -44,6 +45,7 @@ app.crm.admin.auth.RedisDownTest staff=2
 app.crm.admin.auth.Reset2faTest staff=16
 app.crm.admin.auth.RestoreCheckTest customer=19 staff=19 fund_tx=21
 app.crm.admin.auth.RestoreGateAdminHttpTest customer=1 staff=1
+app.crm.admin.auth.RestoreOrphanDealTest customer=1
 app.crm.admin.auth.RestoreOrphanTest customer=19 staff=50 fund_tx=22 fund_tx_active=3
 app.crm.admin.auth.RestoreStateTest staff=2
 app.crm.admin.auth.RoleAdminTest staff=30
