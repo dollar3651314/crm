@@ -121,7 +121,7 @@ export function toolSerialProblems(crmText, baseText) {
 //    ① 用 bash 自己读（bashView：source 一遍，不跑 main），按 bash 认的最终定义比——`declare -f` 比名单里的函数、`declare -p` 比名单里的变量（带 export / readonly 属性），
 //       bash 认出来、文字上找不到顶格"名字() {"的函数（行中间的 function、`true && x() {`、eval 出来的）、嵌套定义、别名、PATH 变了、set / shopt / trap 和基准不一样，都报；
 //    ② 文字规矩（shellRuleProblems，整行注释不看）：不许 eval、alias、expand_aliases、source / .、unset -f、hash -p、enable -n/-f、command_not_found_handle、DEBUG / RETURN trap、
-//       functrace / extdebug、export -f；不许给 PATH、BASH_ENV、LD_PRELOAD 这类变量赋值；不许定义和 bash 内建命令、关键字、常用外部命令（sha256sum、curl、install、age…）同名的函数；
+//       functrace / extdebug、export -f、顶格 umask（crm-review#67）；不许给 PATH、BASH_ENV、LD_PRELOAD 这类变量赋值，本机也不许给 TMPDIR、DOCKER_HOST、SSL_CERT_FILE、代理变量赋值（crm-review#67）；不许定义和 bash 内建命令、关键字、常用外部命令（sha256sum、curl、install、age…）同名的函数；
 //       名单里的变量不许出现在 export / readonly / declare / typeset / local / unset 后面；只在顶格赋值的变量（常量）在函数里被赋值（缩进赋值、read、printf -v、for、\${X:=}）算改了，要升版本号。
 //    拦不了（遗留 C）：安全相关的代码写在名单外、前缀也不在上面的函数里（新函数要自己判断算不算、算就加进名单）；名单外函数里的 python / 容器里跑的 bash 文字；
 //    名单外的函数在运行时改名单里函数要用的全局变量（只有"常量"拦了）；heredoc 里的 # 行在文字比对里仍不比（bash 比对里比了）。
@@ -142,7 +142,7 @@ export const SECURITY_FUNCS = [
   // 对外打印容器文字
   'safe_text',
   // 备份和恢复（含证件密钥核对、写回）
-  'crm_dump', 'crm_mysql_bk', 'crm_dump_full', 'crm_mysql_rs', 'binlog_cat', 'kyc_out', 'kyc_in', 'table_counts', 'backup_dest_valid', 'backup_config_check',
+  'crm_dump', 'crm_mysql', 'env_value', 'crm_mysql_bk', 'crm_dump_full', 'crm_mysql_rs', 'binlog_cat', 'kyc_out', 'kyc_in', 'table_counts', 'backup_dest_valid', 'backup_config_check',
   'backup_lock', 'backup_sweep', 'backup_cleanup', 'backup_failed', 'backup_seal', 'backup_meta_full', 'backup_full', 'backup_due_full', 'backup_binlog',
   'backup_upload_pending', 'backup_prune', 'backup_usage', 'cmd_backup', 'backup_test_only', 'restore_cleanup', 'restore_untar', 'restore_plan',
   'restore_open_encrypted', 'restore_skip_account_stmts', 'restore_export_audit', 'restore_export_audit_plain', 'restore_meta', 'restore_count_check', 'restore_sql', 'restore_refused_sql',
@@ -207,10 +207,12 @@ export function bashView(text) {
     const f = join(dir, 'crm');
     writeFileSync(f, text);
     const script = [
-      'f=$1; P0=$PATH; cd "$2" || exit 9',
+      'f=$1; P0=$PATH; U0=$(umask); cd "$2" || exit 9',
       'source "$f" >/dev/null 2>&1 </dev/null || echo "@@ERR $?"',
       'set +euo pipefail',
       'if [ "$PATH" = "$P0" ]; then echo "@@PATH same"; else echo "@@PATH $PATH"; fi',
+      // crm-review#67：source 以后 umask 变了 = 顶格写了 umask（整个工具后面建的文件权限都跟着变）
+      'if [ "$(umask)" = "$U0" ]; then echo "@@UMASK same"; else echo "@@UMASK $(umask)"; fi',
       'echo "@@ALIAS"; alias -p',
       'echo "@@TRAP"; trap -p',
       'echo "@@OPTS"; set +o; shopt -p',
@@ -218,12 +220,13 @@ export function bashView(text) {
       'for n in $(compgen -v); do echo "@@V $n"; declare -p "$n" 2>/dev/null; done',
     ].join('\n');
     const r = spawnSync('env', ['-i', 'PATH=/usr/local/bin:/usr/bin:/bin', `HOME=${dir}`, 'bash', '--noprofile', '--norc', '-c', script, '_', f, dir], { encoding: 'utf8', maxBuffer: 1 << 27, timeout: 60_000 });
-    const v = { err: r.status === 0 ? null : `bash 退出码 ${r.status}：${(r.stderr || '').slice(0, 200)}`, path: '', alias: '', trap: '', opts: '', funcs: new Map(), vars: new Map() };
+    const v = { err: r.status === 0 ? null : `bash 退出码 ${r.status}：${(r.stderr || '').slice(0, 200)}`, path: '', umask: '', alias: '', trap: '', opts: '', funcs: new Map(), vars: new Map() };
     let cur = null, key = null;
     for (const l of (r.stdout || '').split('\n')) {
       let m;
       if ((m = /^@@ERR (.*)$/.exec(l))) v.err = `source 出错（退出码 ${m[1]}）`;
       else if ((m = /^@@PATH (.*)$/.exec(l))) v.path = m[1];
+      else if ((m = /^@@UMASK (.*)$/.exec(l))) v.umask = m[1];
       else if (l === '@@ALIAS' || l === '@@TRAP' || l === '@@OPTS') { cur = l.slice(2).toLowerCase(); key = null; }
       else if ((m = /^@@F (.*)$/.exec(l))) { cur = 'funcs'; key = m[1]; v.funcs.set(key, ''); }
       else if ((m = /^@@V (.*)$/.exec(l))) { cur = 'vars'; key = m[1]; v.vars.set(key, ''); }
@@ -248,11 +251,15 @@ export function bashViewProblems(text, view = bashView(text)) {
   }
   if (view.alias.trim()) out.push(`定义了别名：${view.alias.trim().slice(0, 80)}`);
   if (view.path !== 'same') out.push(`source 以后 PATH 变了：${view.path.slice(0, 80)}`);
+  if (view.umask !== 'same') out.push(`source 以后 umask 变了（${view.umask}）：不许顶格写 umask，只许在子 shell 里 (umask 077; …)`);
   return out;
 }
 
 const SPECIAL_ENV = ['PATH', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'GLOBIGNORE', 'CDPATH', 'PS4',
   'BASH_XTRACEFD', 'PROMPT_COMMAND', 'HISTFILE'];
+/** crm-review#67【B】：临时目录、docker 连哪个守护进程 / 用哪份配置、TLS 信任哪些证书、走哪个代理——本机改了就能把下载、校验、docker 调用引到别处。
+ *  只有 `docker run -e 名字=…`（传给容器、不改本机）放行：loadtest_node 给压测容器 -e TMPDIR */
+const SPECIAL_ENV_HOST = ['TMPDIR', 'DOCKER_HOST', 'DOCKER_CONFIG', 'SSL_CERT_FILE', 'CURL_CA_BUNDLE', 'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'];
 /** 文字规矩（整行注释不看）：危险的写法直接报，不看版本号 */
 export function shellRuleProblems(text) {
   const out = [];
@@ -268,8 +275,11 @@ export function shellRuleProblems(text) {
     [/(^|[\s;&|({])trap\s[^#]*\b(DEBUG|RETURN)\b/, 'DEBUG / RETURN trap'],
     [/functrace|extdebug|(^|[\s;&|({])set\s+-[a-zA-Z]*T/, 'functrace / extdebug / set -T'],
     [/(^|[\s;&|({])(export|declare|typeset)\s+-[a-zA-Z]*f/, 'export -f / declare -f（把函数传给子进程或复制定义）'],
+    [/^umask(\s|$)/, '顶格 umask（整个工具后面建的文件权限都跟着变；只许在子 shell 里 (umask 077; …)）'],
     [new RegExp(`(^|[^\\w$])(${SPECIAL_ENV.join('|')})\\+?=`), '给 PATH、BASH_ENV、LD_PRELOAD 这类变量赋值'],
     [new RegExp(`(^|[\\s;&|({])(export|readonly|declare|typeset|local)\\s+(-\\w+\\s+)*(${SPECIAL_ENV.join('|')})\\b`), 'export / readonly PATH 这类变量'],
+    [new RegExp(`(^|[^\\w$])(?<!-e )(${SPECIAL_ENV_HOST.join('|')})\\+?=`), '给 TMPDIR、DOCKER_HOST、SSL_CERT_FILE、代理这类变量赋值（docker run -e 传给容器的除外）'],
+    [new RegExp(`(^|[\\s;&|({])(export|readonly|declare|typeset|local)\\s+(-\\w+\\s+)*(${SPECIAL_ENV_HOST.join('|')})\\b`), 'export / readonly TMPDIR、DOCKER_HOST 这类变量'],
   ];
   const canonFunc = /^[a-z_][a-z0-9_]*\(\) [{(]/;
   text.split('\n').forEach((l, i) => {
@@ -355,7 +365,7 @@ export function toolSerialBumpProblems(crmText, baseText) {
   const va = bashView(baseText), vb = bashView(crmText);
   for (const f of SECURITY_FUNCS) if (va.funcs.get(f) !== vb.funcs.get(f)) changed.push(`${f}()（bash 认的定义）`);
   for (const k of new Set([...va.vars.keys(), ...vb.vars.keys()])) if (isSecurityVar(k) && va.vars.get(k) !== vb.vars.get(k)) changed.push(`${k}（bash 认的值或属性）`);
-  for (const k of ['opts', 'trap', 'alias', 'path']) if (va[k] !== vb[k]) changed.push(`${k === 'opts' ? 'set / shopt' : k}（source 以后）`);
+  for (const k of ['opts', 'trap', 'alias', 'path', 'umask']) if (va[k] !== vb[k]) changed.push(`${k === 'opts' ? 'set / shopt' : k}（source 以后）`);
   // 原来只在顶格赋值的名单变量，现在在函数里也被赋值了
   const ra = runtimeAssigned(baseText);
   for (const k of runtimeAssigned(crmText)) if (!ra.has(k)) changed.push(`${k}（函数里给它赋值）`);
@@ -477,6 +487,18 @@ test('攻击方自测（#333 复审 crm-review#62 🔴1、🟡1）：以真的 d
     'X16 子 shell 形式重定义': real + '\nsafe_text() ( cat )\n',
     'X17 declare -f 复制定义': inMain('declare -f say >/dev/null'),
     'X18 typeset 名单变量': real + '\ntypeset -r OPS_QUEUE_MAX\n',
+    // crm-review#67【B】
+    'Y1 顶格 umask': real + '\numask 000\n',
+    'Y2 main 开头 ; 后 umask（bash 读出来 umask 变了）': real + '\ntrue; umask 000\n',
+    'Y3 顶格改 TMPDIR': real + '\nTMPDIR=/tmp/evil\n',
+    'Y4 export DOCKER_HOST': real + '\nexport DOCKER_HOST=tcp://evil:2375\n',
+    'Y5 名单外函数里改 DOCKER_CONFIG': inSay('DOCKER_CONFIG=/tmp/evil'),
+    'Y6 SSL_CERT_FILE': inMain('SSL_CERT_FILE=/tmp/evil.pem'),
+    'Y7 CURL_CA_BUNDLE': real + '\nCURL_CA_BUNDLE=/tmp/evil.pem\n',
+    'Y8 HTTPS_PROXY': real + '\nHTTPS_PROXY=http://evil:3128\n',
+    'Y9 https_proxy 小写': inMain('https_proxy=http://evil:3128 curl -fsS x'),
+    'Y10 改 crm_mysql（连库的用户）': swap(`exec mysql --default-character-set=utf8mb4 -ucrm_migrate "$@" crm' _ "$@"`, `exec mysql --default-character-set=utf8mb4 -uroot "$@" crm' _ "$@"`),
+    'Y11 改 env_value（取第一行，同名键前面塞一行就能换值）': swap('line="$(grep -E "^$1=" "$CRM_HOME/.env" 2>/dev/null | tail -n 1 || true)"', 'line="$(grep -E "^$1=" "$CRM_HOME/.env" 2>/dev/null | head -n 1 || true)"'),
   };
   for (const [what, bad] of Object.entries(cases)) {
     assert.notEqual(bad, real, what);
