@@ -1061,6 +1061,11 @@ jobs:
           reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           # crm-a-batch#3#7：crm-app 镜像另带同一个提交的两份编排（测试 deploy/compose.yml、生产 deploy/compose.prod.yml）的校验值和全文（gzip + base64），
           # 服务器上 crm update 拿校验值比对本机 /opt/crm/compose.yml、旧了告警；crm update-compose 从标签里取全文换上（不连 GitHub）
+          # 标签放全文有上限（#301 审查 🟢4）：压缩 + base64 后超过 100KB 就红，别让镜像元数据无限变大（到时改成别的分发方式）
+          for f in deploy/compose.yml deploy/compose.prod.yml; do
+            n=$(gzip -9nc "$f" | base64 -w0 | wc -c)
+            if [ "$n" -gt 102400 ]; then echo "::error::$f 压缩 + base64 后 $n 字节，超过镜像标签上限 102400"; exit 1; fi
+          done
           compose_labels=(
             --label app.crm.deploy-compose.sha256="$(sha256sum deploy/compose.yml | cut -d' ' -f1)"
             --label app.crm.deploy-compose.gzb64="$(gzip -9nc deploy/compose.yml | base64 -w0)"

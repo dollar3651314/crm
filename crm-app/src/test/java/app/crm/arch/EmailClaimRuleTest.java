@@ -57,7 +57,9 @@ class EmailClaimRuleTest {
   static final Set<String> REPO_WRITES = Set.of(
       "app.crm.customer.internal.CustomerRepo#create",
       "app.crm.admin.auth.StaffAuthRepo#insertStaff",
-      "app.crm.admin.auth.StaffAuthRepo#releaseVoidedEmail");
+      "app.crm.admin.auth.StaffAuthRepo#releaseVoidedEmail",
+      // crm-accept-fix#2：已禁用、从没激活过的旧记录腾出邮箱（登记后它的调用方同样要先 claim）
+      "app.crm.admin.auth.StaffAuthRepo#releaseDisabledEmail");
 
   static final Set<String> TABLES = Set.of("staff", "customer");
   static final Set<String> EMAIL_COLS = Set.of("email", "email_lc");

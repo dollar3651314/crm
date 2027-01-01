@@ -139,7 +139,7 @@ test('禁用 F9：不写原因、不勾确认都不调接口；确认后调接�
   expect(screen.queryByRole('button', { name: '恢复' })).toBeNull();
   await userEvent.click(await screen.findByRole('button', { name: '禁用' }));
   const dialog = await screen.findByRole('dialog');
-  expect(within(dialog).getByText('禁用后对方所有会话立刻失效，不能再登录；可以恢复。')).toBeInTheDocument();
+  expect(within(dialog).getByText('离职或停用用『禁用』：对方所有会话立刻失效，不能再登录；可以恢复。')).toBeInTheDocument();
   await userEvent.click(okBtn(dialog, '禁用'));
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('原因必填');
   await userEvent.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '离职');
