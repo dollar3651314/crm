@@ -9,3 +9,4 @@
 | 5 | 【B 已修】~~退回被拒原因码的机器检查能被绕过~~。#340 审查 crm-review#65 🟡1：`RefundBlockedKeysTest` 靠反射读 `RB_` 字符串常量收码，原因码用字符串拼出来传进去就拦不住 | **#344 已改**：原因码改成枚举 `WithdrawalPayoutService.RefundBlockCode`，`refundBlocked`、`RefundInfo`、`RefundBlock` 只收枚举；`RefundBlockedKeysTest.codesAreEnumOnly` 再核这几处的参数 / 字段类型，带必拦自测（改回字符串三处都报、一处都认不出报检查失效） |
 | 6 | 【C 未修】恢复核对页和出金详情里的对账差异号是纯文本，点不开。#340 审查 crm-review#65 🟡2 | 要跳到对账差异页并按差异号定位；差异页现在没有按号打开的入口，要前后端一起加 |
 | 7 | 【D 未修】`TransferChildManualDbTest.manualChildRecheckedByRound` 手抄了一份 `FundManualTodoSource` 的待办 SQL。#340 审查 crm-review#65 🟢2 | 以后改待办口径时用例不会跟着变。要改就让 `FundManualTodoSource` 开一个"只数这一张"的方法给用例调 |
+| 8 | 【C 未修】退回被拒原因码的类型检查能被换方法名绕过。#344 审查 crm-review#71 🟡1：新加一个不叫 `refundBlocked` 的方法，直接 `new BizException(409, "WITHDRAW_REFUND_BLOCKED", …, Map.of("reason", "NEW_" + "X"))`，`codesAreEnumOnly` 全绿（故意绕开的写法） | 建议修法：源码扫描，`"WITHDRAW_REFUND_BLOCKED"` 这个字面量只许在 `WithdrawalPayoutService.refundBlocked` 里出现（拼接、常量拆开也要拦），带必拦自测 |
