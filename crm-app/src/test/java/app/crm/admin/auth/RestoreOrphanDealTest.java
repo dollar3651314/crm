@@ -199,6 +199,22 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     return jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, id);
   }
 
+  /**
+   * 被拒后核副作用（scripts/check-rejection-side-effects）：这位员工名下的审计条数（按 actor_type + actor_id，不数全表）、他记下的孤儿成交条数，
+   * 差异的状态 / 领取人 / 处理方式（d &gt; 0 时），客户的资金单条数和"恢复后差异"限制（c 不为空时）；被拒前后读同一个，要相等
+   */
+  List<Object> snap(Who by, long d, Long c) {
+    List<Object> out = new java.util.ArrayList<>();
+    out.add(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", by.id()));
+    out.add(count("SELECT COUNT(*) FROM recon_diff WHERE diff_type = 'RESTORE_ORPHAN_DEAL' AND recorded_by = ?", by.id()));
+    if (d > 0) out.add(String.valueOf(jdbc.queryForMap("SELECT status, claimed_by, handle_method FROM recon_diff WHERE id = ?", d)));
+    if (c != null) {
+      out.add(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", c));
+      out.add(restricted(c));
+    }
+    return out;
+  }
+
   boolean restricted(long c) {
     return restrictions.active(c, Restrictions.RESTORE_DIFF);
   }
@@ -313,7 +329,9 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
   @DisplayName("B7-5 ② 没有恢复记录 → 409 RESTORE_NONE，不记差异")
   void noRestore() throws Exception {
     Who scanner = who("fn", "财务比对");
+    List<Object> s0 = snap(scanner, 0, null);
     post(BASE + "/scan-deals", scanner).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RESTORE_NONE"));
+    assertThat(snap(scanner, 0, null)).as("被拒：不记差异、不记审计").isEqualTo(s0);
   }
 
   // ---------------------------------------------------------------- 处理
@@ -336,17 +354,21 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     post(DIFFS + "/" + d + "/claim", scanner).andExpect(status().isOk());
     assertThat(rowActions(deal, scanner)).doesNotContain("clawback").doesNotContain("addBack").doesNotContain("close");
     long adj0 = count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c);
+    List<Object> g0 = snap(scanner, d, c);
     adjust(scanner, c, d, "SUBTRACT", "CLAWBACK", "100.00", "MAIN").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
     assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c)).isEqualTo(adj0);
+    assertThat(snap(scanner, d, c)).as("被拒不改差异、不记审计").isEqualTo(g0);
     post(DIFFS + "/" + d + "/release", scanner).andExpect(status().isOk());
 
     post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
     assertThat(rowActions(deal, f1)).contains("clawback").doesNotContain("addBack").doesNotContain("close");
+    List<Object> g1 = snap(f1, d, c);
     post(DIFFS + "/" + d + "/close", f1, Map.of("reason", "想直接标")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_METHOD"));
     adjust(f1, c, d, "ADD", "ADD_BACK", "100.00", "MAIN").andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SOURCE_INVALID"));
     adjust(f1, c, d, "SUBTRACT", "CLAWBACK", "99.00", "MAIN").andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_AMOUNT"));
     adjust(f1, c, d, "SUBTRACT", "CLAWBACK", "100.00", "COMMISSION").andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_WALLET"));
     assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c)).isEqualTo(adj0);
+    assertThat(snap(f1, d, c)).as("四次被拒都不改差异、不记审计").isEqualTo(g1);
     long adj = body(adjust(f1, c, d, "SUBTRACT", "CLAWBACK", "100.00", "MAIN").andExpect(status().isOk())).get("id").asLong();
     assertThat(diffStatus(d)).isEqualTo("WAITING_ADJUSTMENT");
     approve(adj, f2);
@@ -374,25 +396,29 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     assertThat(restricted(c)).isFalse();
 
     post(DIFFS + "/" + d2 + "/claim", scanner).andExpect(status().isOk());
+    List<Object> l0 = snap(scanner, d2, c);
     post(DIFFS + "/" + d2 + "/close", scanner, Map.of("reason", "自己比对自己关")).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
     adjust(scanner, c, d2, "ADD", "ADD_BACK", "8.00", "MAIN").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
     assertThat(diffStatus(d2)).isEqualTo("PROCESSING");
+    assertThat(snap(scanner, d2, c)).as("被拒不改差异、不记审计").isEqualTo(l0);
     post(DIFFS + "/" + d2 + "/release", scanner).andExpect(status().isOk());
 
     post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
     assertThat(rowActions(deal, f1)).contains("addBack").doesNotContain("close").doesNotContain("clawback");
+    List<Object> l1 = snap(f1, d, c);
     adjust(f1, c, d, "SUBTRACT", "CLAWBACK", "50.00", "MAIN").andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SOURCE_INVALID"));
     adjust(f1, c, d, "ADD", "ADD_BACK", "49.99", "MAIN").andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_AMOUNT"));
+    assertThat(snap(f1, d, c)).as("两次被拒都不建调账、不改差异、不记审计").isEqualTo(l1);
     long adj = body(adjust(f1, c, d, "ADD", "ADD_BACK", "50.00", "MAIN").andExpect(status().isOk())).get("id").asLong();
     assertThat(diffStatus(d)).isEqualTo("WAITING_ADJUSTMENT");
     assertThat(jdbc.queryForObject("SELECT source FROM fund_tx WHERE id = ?", String.class, adj)).isEqualTo("ADD_BACK");
 
     post(DIFFS + "/" + d2 + "/claim", f1).andExpect(status().isOk());
-    long au = count("SELECT COUNT(*) FROM audit_log");
+    List<Object> l2 = snap(f1, d2, c);
     post(DIFFS + "/" + d2 + "/close", f1, Map.of("reason", "MT5 上核实是人工操作，已线下处理")).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("DIFF_METHOD"));
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au);
+    assertThat(snap(f1, d2, c)).as("被拒不记审计、不改差异").isEqualTo(l2);
     assertThat(diffStatus(d2)).isEqualTo("PROCESSING");
   }
 
@@ -426,8 +452,10 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     long d = diffId(deal);
     post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
     assertThat(rowActions(deal, f1)).doesNotContain("close").doesNotContain("clawback").doesNotContain("addBack");
+    List<Object> u0 = snap(f1, d, null);
     post(DIFFS + "/" + d + "/close", f1, Map.of("reason", "账号是测试服的，已核")).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("DIFF_METHOD"));
+    assertThat(snap(f1, d, null)).as("被拒不改差异、不记审计").isEqualTo(u0);
     post(DIFFS + "/" + d + "/release", f1).andExpect(status().isOk());
     post(DIFFS + "/" + d + "/claim", sa).andExpect(status().isOk());
     assertThat(rowActions(deal, sa)).contains("close").doesNotContain("clawback").doesNotContain("addBack");
@@ -491,8 +519,10 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
 
     // 比对和关闭之间有人领着这条去认领（改回处理中模拟）：认领被拒，不建 MT5_BALANCE 单
     jdbc.update("UPDATE recon_diff SET status = 'PROCESSING', claimed_by = ? WHERE id = ?", f1.id(), nonCrm);
+    List<Object> k0 = snap(f1, nonCrm, c);
     post(DIFFS + "/" + nonCrm + "/acknowledge", f1, Map.of("reason", "认领")).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("DIFF_METHOD"));
+    assertThat(snap(f1, nonCrm, c)).as("认领被拒：不建资金单、不改差异、不记审计").isEqualTo(k0);
     assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE type = 'MT5_BALANCE' AND customer_id = ?", c)).isZero();
     jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE id = ?", nonCrm);
 
@@ -536,7 +566,9 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     assertThat(again.get("orphansNew").asInt()).isZero();
     assertThat(orphanRows(deal)).isEqualTo(1);
     assertThat(diffStatus(d)).isEqualTo("DONE");
+    List<Object> e0 = snap(f1, d, c);
     adjust(f1, c, d, "SUBTRACT", "CLAWBACK", "100.00", "MAIN").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_STATE"));
+    assertThat(snap(f1, d, c)).as("再扣被拒：不建调账、不记审计").isEqualTo(e0);
     WalletOps.State s2 = wallet.read(c, Wallets.MAIN);
     assertThat(s2.balance()).isEqualByComparingTo("0");
     assertThat(s2.debt()).isEqualByComparingTo("40.00");
