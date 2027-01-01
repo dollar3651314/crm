@@ -72,6 +72,32 @@ test('crm-transfer-child-manual#1 互转子单 MANUAL 行也有标完成 / 标�
     .toContain('MT5 里查不到这笔');
 });
 
+test('资金第 4 条（Amos 01-01 定）：MT5 同单号多笔的待人工单有"选一笔记完成"；金额对不上的那笔不能选；提交带选中的成交号，回来提示审批单号', async () => {
+  const DUP = { ...ROW, id: 3, txNo: 'W2M-261217-000003', customerNo: 'C8M3QZ7KD2X8', customerName: '王五', reason: 'MT5 同单号多笔（3 笔：D1 20.00、D2 20.00、D3 5.00）' };
+  const f = loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW, DUP], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers': () => json({ items: [ROW, DUP], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers/3/same-no-deals': () => json({ id: 3, txNo: DUP.txNo, amount: '20.00', duplicate: true, pendingApprovalNo: null,
+      deals: [{ ticket: 'D1', profit: '20.00', matches: true }, { ticket: 'D2', profit: '20.00', matches: true }, { ticket: 'D3', profit: '5.00', matches: false }] }),
+    '/api/admin/funds/transfers/3/pick-deal': () => json({ id: 3, status: 'MANUAL', approvalNo: 'APR-270101-000001' }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+  }, FIN);
+  render(<MemoryRouter initialEntries={['/funds?tab=transfer']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('C8M3QZ7KD2X8 · 王五', {}, LONG)).toBeInTheDocument();
+  // 只有多笔转待人工的那张有入口（普通待人工单没有）
+  expect(screen.getAllByTestId('pick-deal')).toHaveLength(1);
+  await userEvent.click(screen.getByTestId('pick-deal'));
+  expect(await screen.findByText('成交 D3 · 金额 5.00 · 金额对不上，不能选')).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: /D3/ })).toBeDisabled();
+  await userEvent.click(screen.getByRole('radio', { name: /D2/ }));
+  await userEvent.type(await screen.findByLabelText('原因（必填，写进审计）'), 'MT5 后台核对 D2 是正常执行的');
+  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.click(screen.getByRole('button', { name: '提交复核' }));
+  expect(await screen.findByTestId('pick-deal-sent', {}, LONG)).toHaveTextContent('APR-270101-000001');
+  const body = String((f.mock.calls.find(([u]) => u === '/api/admin/funds/transfers/3/pick-deal')?.[1] as RequestInit | undefined)?.body);
+  expect(JSON.parse(body)).toMatchObject({ ticket: 'D2', confirm: true, reason: 'MT5 后台核对 D2 是正常执行的' });
+});
+
 test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情取审批和风险标记', async () => {
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
