@@ -1,5 +1,5 @@
 import { expect, test } from '../support/fixtures';
-import { containerState, holdFromContainers, mailsTo, resetRateLimits, sql, webBodyTempFiles } from '../support/backend';
+import { containerEnv, containerState, holdFromContainers, mailsTo, resetRateLimits, sql, webBodyTempFiles } from '../support/backend';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 
@@ -152,7 +152,7 @@ interface Held {
   text: () => string;
 }
 /** 开一个 TCP 连接发 POST 请求头（声明 declared 字节）+ 开头 first 字节的请求体，然后停住 */
-function rawPost(path: string, opts: { cookie?: string; declared: number; first: number; type?: string }): Held {
+function rawPost(path: string, opts: { cookie?: string; declared: number; first: number; type?: string; raw?: boolean }): Held {
   const sock = net.connect(Number(BASE.port || 80), BASE.hostname);
   const chunks: Buffer[] = [];
   const text = () => Buffer.concat(chunks).toString('utf8');
@@ -170,7 +170,7 @@ function rawPost(path: string, opts: { cookie?: string; declared: number; first:
     });
   });
   const kyc = path === '/api/portal/kyc';
-  const lead = kyc ? `--x\r\nContent-Disposition: form-data; name="front"; filename="f.jpg"\r\nContent-Type: image/jpeg\r\n\r\n` : '{"email":"x@example.test","password":"';
+  const lead = opts.raw ? '' : kyc ? `--x\r\nContent-Disposition: form-data; name="front"; filename="f.jpg"\r\nContent-Type: image/jpeg\r\n\r\n` : '{"email":"x@example.test","password":"';
   sock.write(
     `POST ${path} HTTP/1.1\r\nHost: ${BASE.host}\r\nContent-Type: ${opts.type ?? (kyc ? 'multipart/form-data; boundary=x' : 'application/json')}\r\n` +
       `Content-Length: ${opts.declared}\r\n${opts.cookie ? `Cookie: crm_portal=${opts.cookie}\r\n` : ''}\r\n` + lead + 'a'.repeat(Math.max(0, opts.first - lead.length)),
@@ -293,21 +293,66 @@ test('经 Nginx（PR #29 第 2 轮 🟡2）：每 2 秒只来 100 字节的上�
   expect(s, `${s} 秒后回 408`).toBeLessThan(14);
 });
 
-test('经 Nginx（PR #29 第 2 轮 🟡2）：速度够（约 16 KB/s）但传了 120 秒还没完的上传被 crm-app 断开、回 408', async ({ playwright }) => {
-  test.setTimeout(170_000);
-  const me = await newCustomer(playwright, 'long');
+/** 整个 multipart 请求体（和 kycForm 同样的字段），给下面按固定速度慢慢发 */
+function kycBody(files: Record<string, Buffer>) {
+  const B = 'crmslow';
+  const text = { docType: 'ID_CARD', docNo: `E2E${randomBytes(6).toString('hex').toUpperCase()}`, expiry: '2035-12-31', birthDate: '1990-01-01', country: 'TH', nationality: 'TH',
+    fullName: '端到端', address: '1 Test Road, Bangkok', phone: '+66812345678', terms: 'v1', risk: 'v1' };
+  const parts: Buffer[] = [];
+  for (const [k, v] of Object.entries(text)) parts.push(Buffer.from(`--${B}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  for (const [k, v] of Object.entries(files)) {
+    parts.push(Buffer.from(`--${B}\r\nContent-Disposition: form-data; name="${k}"; filename="${k}.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`), v, Buffer.from('\r\n'));
+  }
+  parts.push(Buffer.from(`--${B}--\r\n`));
+  return { type: `multipart/form-data; boundary=${B}`, body: Buffer.concat(parts) };
+}
+
+// 客户与门户第 4 条（Amos 01-01 定：照片照旧不压缩，上传总时限 120 秒放宽到 300 秒；默认值由 deploy/crm.test.mjs、limits.test.ts 核）。
+// 时限可配（CRM_KYC_UPLOAD_MAX_SECONDS）：CI 的 e2e 整套配成 20 秒（.github/workflows/ci.yml），慢网按比例缩，测的是同一件事——
+// ① 主流程：慢网客户一次传正面、反面、自拍 3 张照片，要传的时间在时限的一半以上、没超时限，能传上去；② 一直没传完的到时限被 crm-app 断开、回 408（Nginx 的超时都是"两次之间"，不会先断）。
+// 两件同时跑（workers 1，串着跑要多等一轮）。速度都在最低速度（10 KB/s）以上。
+test('经 Nginx（客户与门户第 4 条，Amos 01-01 定）：慢网一次传 3 张照片、用掉时限一大半也能传上去；一直没传完的到时限才被断开、回 408', async ({ playwright }) => {
+  const max = Number(containerEnv('crm-app', 'CRM_KYC_UPLOAD_MAX_SECONDS') ?? 300);
+  expect(max, 'e2e 整套的上传时限（CI 配 20 秒；配多大用例就等多久）').toBeGreaterThanOrEqual(12);
+  test.setTimeout((max + 60) * 1000);
+  const slow = await newCustomer(playwright, 'slow3');
+  const long = await newCustomer(playwright, 'long');
   const t0 = Date.now();
-  const h = stalledUpload(me.cookie, 16 * 1024);
+  // ②：声明 20 MB、每秒 16 KB 一直发
+  const h = stalledUpload(long.cookie, 16 * 1024);
   drip(h, 16 * 1024, 1_000);
-  const timer = setTimeout(() => h.sock.destroy(), 150_000);
+  const timer = setTimeout(() => h.sock.destroy(), (max + 40) * 1000);
+  // ①：真的 multipart，每秒 16 KB；3 张照片一共约 0.65 × 时限 秒的量
+  const photo = Math.floor((max * 0.65 * 16 * 1024) / 3);
+  const { type, body } = kycBody({ front: jpeg(photo), back: jpeg(photo), selfie: jpeg(photo), addressProof: jpeg(ADDR_BYTES) });
+  const up = rawPost('/api/portal/kyc', { cookie: slow.cookie, declared: body.length, first: 0, type, raw: true });
+  let sent = 0;
+  const pace = setInterval(() => {
+    if (up.sock.destroyed || sent >= body.length) return clearInterval(pace);
+    up.sock.write(body.subarray(sent, sent + 16 * 1024));
+    sent += 16 * 1024;
+  }, 1_000);
+  const upTimer = setTimeout(() => up.sock.destroy(), (max + 30) * 1000);
+  const done = await up.answered;
+  // 状态行和 JSON 可能分两段到：最多再等 5 秒收齐
+  for (let i = 0; i < 50 && !up.text().includes('SUBMITTED') && !up.sock.destroyed; i++) await sleep(100);
+  clearTimeout(upTimer);
+  clearInterval(pace);
+  const full = up.text();
+  up.sock.destroy();
+  const s1 = (done.at - t0) / 1000;
+  expect(full, full).toMatch(/^HTTP\/1\.1 200/);
+  expect(full).toContain('"status":"SUBMITTED"');
+  expect(s1, `${s1} 秒传完（时限 ${max} 秒：要用掉一半以上才算"慢网"）`).toBeGreaterThan(max * 0.5);
   const { text, at } = await h.answered;
   clearTimeout(timer);
   h.sock.destroy();
-  await me.ctx.dispose();
+  await slow.ctx.dispose();
+  await long.ctx.dispose();
   const s = (at - t0) / 1000;
   expect(text, text).toMatch(/^HTTP\/1\.1 408/);
-  expect(s, `${s} 秒后回 408`).toBeGreaterThan(119);
-  expect(s, `${s} 秒后回 408`).toBeLessThan(126);
+  expect(s, `${s} 秒后回 408（时限 ${max} 秒）`).toBeGreaterThan(max - 1);
+  expect(s, `${s} 秒后回 408（时限 ${max} 秒）`).toBeLessThan(max + 6);
 });
 
 // 只覆盖 HTTP/1.1（这里的连接都是明文 HTTP/1.1，带 Content-Length）。HTTP/2 下不带长度、超过上限的请求，Nginx 回 413 之前会写一次临时文件
