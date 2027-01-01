@@ -95,6 +95,29 @@ class MailOutboxSenderTest {
         "c" + n + "@example.test", "d" + n + "@example.test")).isEqualTo(2);
   }
 
+  @Test
+  @DisplayName("crm-batch-b#1（遗留 通知 B3）：积压 60 封提醒时后到的验证码也在第一轮发出，其余按先后补齐")
+  void 验证码优先发() {
+    clock.set(Instant.parse("2026-12-09T08:00:00Z"));
+    jdbc.update("UPDATE mail_outbox SET status = 'FAILED' WHERE status IN ('PENDING', 'SENDING')");
+    SMTP.reset();
+    String n = String.valueOf(System.nanoTime());
+    for (int i = 0; i < 60; i++) mail.enqueueRaw("TEST", "q" + i + "-" + n + "@example.test", "主题", "提醒");
+    mail.enqueueRaw(TemplateKey.CUST_CODE.kind, "cc" + n + "@example.test", "验证码", "123456");
+    mail.enqueueRaw(TemplateKey.STAFF_CODE.kind, "sc" + n + "@example.test", "验证码", "654321");
+    assertThat(sender.flush()).isEqualTo(MailOutboxSender.BATCH);
+    assertThat(jdbc.queryForList("SELECT status FROM mail_outbox WHERE to_addr IN (?, ?)", String.class, "cc" + n + "@example.test", "sc" + n + "@example.test"))
+        .containsExactly("SENT", "SENT");
+    // 剩下的按 id 先后：最早的 48 封提醒发了，后 12 封还在排队
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr LIKE ? AND status = 'PENDING'", Integer.class, "q%-" + n + "@example.test"))
+        .isEqualTo(12);
+    assertThat(jdbc.queryForObject("SELECT status FROM mail_outbox WHERE to_addr = ?", String.class, "q47-" + n + "@example.test")).isEqualTo("SENT");
+    assertThat(jdbc.queryForObject("SELECT status FROM mail_outbox WHERE to_addr = ?", String.class, "q48-" + n + "@example.test")).isEqualTo("PENDING");
+    assertThat(sender.flush()).isEqualTo(12);
+    // 验证码类的发件箱类型和模板目录对得上（改了模板键的类型这里会红）
+    assertThat(MailOutboxSender.CODE_KINDS).isEqualTo("('" + TemplateKey.STAFF_CODE.kind + "','" + TemplateKey.CUST_CODE.kind + "')");
+  }
+
   /** 解码后的主题、正文（JavaMail 对中文用 base64 / quoted-printable，长主题会折行） */
   static String[] decode(FakeSmtp.Message m) throws Exception {
     var msg = new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new java.util.Properties()),

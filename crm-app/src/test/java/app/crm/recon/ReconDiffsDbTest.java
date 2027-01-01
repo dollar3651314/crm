@@ -229,4 +229,29 @@ class ReconDiffsDbTest {
       jdbc.update("DELETE FROM recon_diff WHERE ref_no LIKE ? OR ref_no LIKE ?", deal + "%", mark + "%");
     }
   }
+
+  @Test
+  @DisplayName("#339 复审 🟡：一轮的第二步确定失败（强行抛错）→ 差异和同事务的标记行一起回滚；下一轮补上、占的还是同一个号")
+  void contentConflictRoundFailsRollsBack() {
+    LocalDate day = LocalDate.of(2026, 12, 17);
+    String deal = String.valueOf(900_000_000L + (System.nanoTime() % 100_000_000L));
+    String mark = "mk-" + deal;
+    var tt = new org.springframework.transaction.support.TransactionTemplate(txm);
+    try {
+      assertThat(diffs.recordContentConflict(conflict(day, deal, "第一次"))).isEqualTo(deal);
+      assertThatThrownBy(() -> tt.executeWithoutResult(s -> {
+        assertThat(diffs.recordContentConflict(conflict(day, deal, "第二次"))).isEqualTo(deal + "#2");
+        diffs.recordWithoutCustomer(new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_MT5, ReconDiffs.DEAL_CONFLICT, mark,
+            null, null, null, null, null, "第二次"));
+        assertThat(rows(deal + "#2")).as("事务里看得见自己写的").isEqualTo(1);
+        throw new IllegalStateException("第二步失败（测试注入）");
+      })).isInstanceOf(IllegalStateException.class).hasMessageContaining("测试注入");
+      assertThat(rows(deal + "#2")).as("失败的一轮整轮回滚：差异没记").isZero();
+      assertThat(rows(mark)).as("失败的一轮整轮回滚：同事务的标记行也没有").isZero();
+      assertThat(rows(deal)).as("之前那一轮提交了的不受影响").isEqualTo(1);
+      assertThat(diffs.recordContentConflict(conflict(day, deal, "第二次"))).as("下一轮补上，还是 #2").isEqualTo(deal + "#2");
+    } finally {
+      jdbc.update("DELETE FROM recon_diff WHERE ref_no LIKE ? OR ref_no = ?", deal + "%", mark);
+    }
+  }
 }

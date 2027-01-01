@@ -35,6 +35,12 @@ public class LoginFailures {
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public LocalDateTime record(Long customerId, String emailLc, String ip, String reason, LocalDateTime now) {
+    return record(customerId, emailLc, ip, null, reason, now);
+  }
+
+  /** 同上，带设备（{@link DeviceName}，crm-batch-b#1） */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public LocalDateTime record(Long customerId, String emailLc, String ip, String device, String reason, LocalDateTime now) {
     LocalDateTime until = null;
     if (customerId != null && "WRONG_PASSWORD".equals(reason)) {
       jdbc.update("UPDATE customer SET failed_count = failed_count + 1, updated_at = ? WHERE id = ?", now, customerId);
@@ -44,8 +50,8 @@ public class LoginFailures {
         jdbc.update("UPDATE customer SET locked_until = ?, failed_count = 0, updated_at = ? WHERE id = ?", until, now, customerId);
       }
     }
-    jdbc.update("INSERT INTO customer_login_log (email_lc, customer_id, ip, ok, reason, at_utc) VALUES (?,?,?,?,?,?)", emailLc, customerId, ip, false,
-        reason, now);
+    jdbc.update("INSERT INTO customer_login_log (email_lc, customer_id, ip, device, ok, reason, at_utc) VALUES (?,?,?,?,?,?,?)", emailLc, customerId, ip, device,
+        false, reason, now);
     return until;
   }
 }

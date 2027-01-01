@@ -2,6 +2,7 @@ package app.crm.identity.internal;
 
 import app.crm.common.crypto.DocCrypto;
 import app.crm.common.error.BizException;
+import app.crm.notify.api.LimiterDownAlert;
 import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
@@ -55,8 +56,10 @@ public class EmailCodes {
   private final FixedWindowLimiter limiter;
   private final CodeAttempts attempts;
   private final Clock clock;
+  private final LimiterDownAlert downAlert;
 
-  public EmailCodes(JdbcTemplate jdbc, FixedWindowLimiter limiter, CodeAttempts attempts, Clock clock) {
+  public EmailCodes(JdbcTemplate jdbc, FixedWindowLimiter limiter, CodeAttempts attempts, Clock clock, LimiterDownAlert downAlert) {
+    this.downAlert = downAlert;
     this.jdbc = jdbc;
     this.limiter = limiter;
     this.attempts = attempts;
@@ -84,7 +87,7 @@ public class EmailCodes {
       hit("vc:probe:" + action + ":wm:" + ClientIp.wideKey(ip), WIDE_PER_MINUTE, Duration.ofMinutes(1));
       hit("vc:probe:" + action + ":wh:" + ClientIp.wideKey(ip), WIDE_PER_HOUR, Duration.ofHours(1));
     } catch (FixedWindowLimiter.Unavailable e) {
-      throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
+      throw limiterDown();
     }
   }
 
@@ -99,9 +102,18 @@ public class EmailCodes {
       FixedWindowLimiter.Result mail = limiter.hit("vc:" + GROUP_ANON + ":" + emailLc, PER_HOUR, Duration.ofHours(1));
       if (!mail.allowed()) throw tooFrequent(mail.retryAfterSeconds());
     } catch (FixedWindowLimiter.Unavailable e) {
-      throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
+      throw limiterDown();
     }
   }
+
+  /** 限流服务不可用：发告警（同一路径 10 分钟一封，另开事务），回 503 不放行（AC-01-64） */
+  private BizException limiterDown() {
+    downAlert.fire(PORTAL_CODE_ZH, PORTAL_CODE_EN);
+    return new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
+  }
+
+  static final String PORTAL_CODE_ZH = "门户验证码（发码、核码、注册 / 找回密码限次）";
+  static final String PORTAL_CODE_EN = "portal verification codes (send, check, sign-up / reset limits)";
 
   private void hit(String key, long limit, Duration window) {
     FixedWindowLimiter.Result r = limiter.hit(key, limit, window);
@@ -160,7 +172,7 @@ public class EmailCodes {
       hit("vc:verify:" + ClientIp.rateKey(ip) + ":m", VERIFY_PER_MINUTE, Duration.ofMinutes(1));
       hit("vc:verifyw:" + ClientIp.wideKey(ip) + ":m", VERIFY_WIDE_PER_MINUTE, Duration.ofMinutes(1));
     } catch (FixedWindowLimiter.Unavailable e) {
-      throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
+      throw limiterDown();
     }
   }
 

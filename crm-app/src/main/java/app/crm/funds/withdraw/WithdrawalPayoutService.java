@@ -254,16 +254,18 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     try {
       FundTx fund = tx.execute(txSt -> {
         // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
-        customers.lockForUpdate(customerId);
+        Customers.Customer lockedCustomer = customers.lockAndRead(customerId).customer();
         inTxFirst.run();
         FundTx f = funds.createInTx(cmd);
         wallet.freeze(customerId, Wallets.MAIN, amount, f.id());
         approvals.createWithNo(aprNo, WithdrawalApprovalHandler.TYPE, String.valueOf(f.id()), summary, payload,
             "CUSTOMER", customerId, customer.auditName(),
             new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customer.auditName()), "127.0.0.1");
+        // 资金 1 / 通知 1 第一步：站内信、发件箱和建单同一事务（以前提交后在事务外写，提交后连不上库就丢）；
+        // 客户行第一步已锁，用锁住时读到的客户（规则 15 #11），写失败整个提交回滚
+        notifySubmitted(customerId, amount, lockedCustomer, addr, c);
         return f;
       });
-      notifySubmitted(customerId, amount, customer, addr, c);
       return view(repo.byId(fund.id()));
     } catch (org.springframework.dao.DuplicateKeyException e) {
       WithdrawalRepo.Row again = repo.byRequest(customerId, rid);
@@ -1154,37 +1156,24 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         "Your withdrawal of " + money(row.amount()) + " USDT has been paid to " + mask(row.address()) + ". Transaction hash: " + (txid == null ? "—" : txid));
   }
 
-  /** 退回钱包的站内信（+ 邮件）：调用方事务里、已锁本客户行（规则 15 #11：站内信用锁住时读到的客户状态） */
+  /** 退回钱包的站内信（+ 邮件）：调用方事务里、已锁本客户行（规则 15 #11：站内信用锁住时读到的客户状态）。出错只记日志（TopUP 回调那条路） */
   void notifyRefunded(WithdrawalRepo.Row row, String reason, boolean email) {
     try {
-      String why = reason == null ? "TopUP 付款未成功" : reason;
-      Text t = refundedText(row, why);
-      customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn());
-      if (email) refundedMail(row, why);
+      writeRefunded(row, reason, email ? TemplateKey.CUST_WITHDRAW_REJECTED : null);
     } catch (RuntimeException e) {
       log.warn("出金退回通知失败 customer={}", row.customerId(), e);
     }
   }
 
-  /** 同 {@link #notifyRefunded}，退回事务提交之后在事务外发（站内信自己开事务、先锁客户行，{@link Customers#inOwnTxLocked}） */
-  void notifyRefundedAfterCommit(WithdrawalRepo.Row row, String reason, boolean email) {
-    notifyRefundedAfterCommit(row, reason, email ? TemplateKey.CUST_WITHDRAW_REJECTED : null);
-  }
-
-  /** 同上，邮件用哪个模板（null = 只发站内信）；财务手工退回用 {@link TemplateKey#CUST_WITHDRAW_REFUNDED}（crm-a-batch#1#12） */
-  void notifyRefundedAfterCommit(WithdrawalRepo.Row row, String reason, TemplateKey mail) {
-    try {
-      String why = reason == null ? "TopUP 付款未成功" : reason;
-      Text t = refundedText(row, why);
-      customers.inOwnTxLocked(row.customerId(), () -> customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn()));
-      if (mail != null) refundedMail(row, why, mail);
-    } catch (RuntimeException e) {
-      log.warn("出金退回通知失败 customer={}", row.customerId(), e);
-    }
-  }
-
-  private void refundedMail(WithdrawalRepo.Row row, String why) {
-    refundedMail(row, why, TemplateKey.CUST_WITHDRAW_REJECTED);
+  /**
+   * 同 {@link #notifyRefunded}，但出错往外抛、让调用方的业务事务整个回滚（资金 1 / 通知 1 第一步：财务退回、恢复核对"终态失败"）。
+   * 站内信 + 发件箱都在调用方事务里写，提交了就一定都在、回滚了就都没有；mail = null 只写站内信。
+   */
+  void writeRefunded(WithdrawalRepo.Row row, String reason, TemplateKey mail) {
+    String why = reason == null ? "TopUP 付款未成功" : reason;
+    Text t = refundedText(row, why);
+    customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn());
+    if (mail != null) refundedMail(row, why, mail);
   }
 
   private void refundedMail(WithdrawalRepo.Row row, String why, TemplateKey key) {
@@ -1192,26 +1181,20 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     mailer.send(key, c.email(), MailVars.of().put("amount", money(row.amount())).put("reason", why));
   }
 
-  /** 付款完成的站内信 + 邮件：调用方事务里、已锁本客户行 */
+  /** 付款完成的站内信 + 邮件：调用方事务里、已锁本客户行。出错只记日志（TopUP 回调那条路） */
   void notifyDone(WithdrawalRepo.Row row, String txid) {
     try {
-      Text t = doneText(row, txid);
-      customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn());
-      doneMail(row);
+      writeDone(row, txid);
     } catch (RuntimeException e) {
       log.warn("出金完成通知失败 customer={}", row.customerId(), e);
     }
   }
 
-  /** 同 {@link #notifyDone}，事务提交之后在事务外发（{@link Customers#inOwnTxLocked}） */
-  void notifyDoneAfterCommit(WithdrawalRepo.Row row, String txid) {
-    try {
-      Text t = doneText(row, txid);
-      customers.inOwnTxLocked(row.customerId(), () -> customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn()));
-      doneMail(row);
-    } catch (RuntimeException e) {
-      log.warn("出金完成通知失败 customer={}", row.customerId(), e);
-    }
+  /** 同 {@link #notifyDone}，出错往外抛、业务事务整个回滚（资金 1 / 通知 1 第一步：恢复核对"已付"） */
+  void writeDone(WithdrawalRepo.Row row, String txid) {
+    Text t = doneText(row, txid);
+    customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn());
+    doneMail(row);
   }
 
   private void doneMail(WithdrawalRepo.Row row) {
@@ -1220,16 +1203,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         MailVars.of().put("amount", money(row.amount())).put("chain", row.chain()).put("addressMasked", mask(row.address())));
   }
 
+  /** 出金已提交的站内信 + 邮件：建单事务里、已锁本客户行（customer 是锁住时读到的）；出错往外抛，建单整个回滚 */
   private void notifySubmitted(long customerId, BigDecimal amount, Customers.Customer customer, String address, String chain) {
-    try {
-      // 提交事务提交之后在事务外发：站内信自己开事务、先锁客户行（规则 15 #11，Customers#inOwnTxLocked）
-      customers.inOwnTxLocked(customerId, () -> customers.addNotice(customerId, "E-14", "出金申请已提交", "Withdrawal submitted",
-          "你提交了 " + money(amount) + " USDT 的出金申请（收款地址 " + mask(address) + "），等待审核。",
-          "Your withdrawal of " + money(amount) + " USDT to " + mask(address) + " was submitted and is waiting for review."));
-      mailer.send(TemplateKey.CUST_WITHDRAW_SUBMITTED, customer.email(), MailVars.of().put("amount", money(amount)));
-    } catch (RuntimeException e) {
-      log.warn("出金提交通知失败 customer={}", customerId, e);
-    }
+    customers.addNotice(customerId, "E-14", "出金申请已提交", "Withdrawal submitted",
+        "你提交了 " + money(amount) + " USDT 的出金申请（收款地址 " + mask(address) + "），等待审核。",
+        "Your withdrawal of " + money(amount) + " USDT to " + mask(address) + " was submitted and is waiting for review.");
+    mailer.send(TemplateKey.CUST_WITHDRAW_SUBMITTED, customer.email(), MailVars.of().put("amount", money(amount)));
   }
 
   /** KH-06（看银行和钱包地址，31 §2）：详情有 KH-06 才给完整地址，没有按 LB-11 只留前 6 后 4 */
@@ -1555,7 +1534,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     out.put("refundable", refund.ok());
     out.put("refundBlockedReason", refund.reason());
     // crm-batch-b#1（遗留 资金 B3）：原因另给一个码 + 参数，英文界面按码翻译（refundBlockedReason 的中文留给旧页面和审计）
-    out.put("refundBlockedCode", refund.code());
+    out.put("refundBlockedCode", refund.code() == null ? null : refund.code().name());
     out.put("refundBlockedDiff", refund.diff());
     out.put("needManualCheck", refund.manualCheck());
     out.put("tg1Online", topUp.tg1Online());
@@ -1607,30 +1586,31 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           String.valueOf(id), "出金退回钱包", before, after, null, ctx.ip(), why, true));
       // B6-10（E-46）：要附人工核对结果的退回（TG-1 没上线）才算"TG-1 前退回"；和退回同一事务
       if (again.manualCheck()) largeAlerts.refunded(locked.txNo(), locked.amount(), ctx.staffId(), ctx.name());
+      // crm-a-batch#1#12：财务手工退回也给客户发邮件（以前只有站内信）；资金记录不另加一行（Amos 定）
+      // 资金 1 / 通知 1 第一步：和退回同一事务（客户行第一步已锁，规则 15 #11），写失败整个退回回滚
+      writeRefunded(locked, why, TemplateKey.CUST_WITHDRAW_REFUNDED);
     });
-    // crm-a-batch#1#12：财务手工退回也给客户发邮件（以前只有站内信）；资金记录不另加一行（Amos 定）
-    notifyRefundedAfterCommit(row, why, TemplateKey.CUST_WITHDRAW_REFUNDED);
     return adminDetail(id, ctx);
   }
 
   /** paid：{@link #paidDiffBlock}（事务外）或 {@link #paidDiffBlockLocked}（退回事务里）的结果 */
   private RefundInfo refundInfo(WithdrawalRepo.Row r, Long paid) {
-    if (r.payoutMismatch()) return RefundInfo.no(RB_MISMATCH, MISMATCH_BLOCK);
-    if (REFUNDED.equals(r.status())) return RefundInfo.no(RB_REFUNDED, "已经退回钱包");
-    if (DONE.equals(r.status())) return RefundInfo.no(RB_DONE, "已完成，不能退回");
+    if (r.payoutMismatch()) return RefundInfo.no(RefundBlockCode.MISMATCH, MISMATCH_BLOCK);
+    if (REFUNDED.equals(r.status())) return RefundInfo.no(RefundBlockCode.REFUNDED, "已经退回钱包");
+    if (DONE.equals(r.status())) return RefundInfo.no(RefundBlockCode.DONE, "已完成，不能退回");
     // B6-5（R-13-07、AC-05-54）：对账发现 TopUP 已付款、差异还没处理完 → 不能退回。退回事务里在锁住出金单之后再调一次（锁后再查）
-    if (paid != null) return new RefundInfo(false, paidText(paid), false, RB_PAID_DIFF, paid);
+    if (paid != null) return new RefundInfo(false, paidText(paid), false, RefundBlockCode.PAID_DIFF, paid);
     if ("REJECTED".equals(r.payoutState()) || "FAILED".equals(r.payoutState()) || "CLOSED".equals(r.payoutState())) {
       return new RefundInfo(true, null, false, null, null);
     }
     if ("REJECTED_UNCONFIRMED".equals(r.payoutState())) {
-      return RefundInfo.no(RB_REJECTED_UNCONFIRMED, "TopUP 回调拒绝但查询仍在处理，不能退回");
+      return RefundInfo.no(RefundBlockCode.REJECTED_UNCONFIRMED, "TopUP 回调拒绝但查询仍在处理，不能退回");
     }
-    if (WAIT_PAYMENT.equals(r.status())) return RefundInfo.no(RB_WAIT_PAYMENT, "待付款，TopUP 恢复后自动重发");
-    if (!PAYOUT_UNKNOWN.equals(r.status())) return RefundInfo.no(RB_BAD_STATUS, "当前状态不能退回");
-    if (r.unknownAt() == null) return RefundInfo.no(RB_UNKNOWN_AT_MISSING, "进入状态不明的时间缺失");
+    if (WAIT_PAYMENT.equals(r.status())) return RefundInfo.no(RefundBlockCode.WAIT_PAYMENT, "待付款，TopUP 恢复后自动重发");
+    if (!PAYOUT_UNKNOWN.equals(r.status())) return RefundInfo.no(RefundBlockCode.BAD_STATUS, "当前状态不能退回");
+    if (r.unknownAt() == null) return RefundInfo.no(RefundBlockCode.UNKNOWN_AT_MISSING, "进入状态不明的时间缺失");
     if (Duration.between(r.unknownAt(), ClockConfig.utc(clock)).getSeconds() < 24 * 3600) {
-      return RefundInfo.no(RB_UNDER_24H, "付款状态不明未满 24 小时");
+      return RefundInfo.no(RefundBlockCode.UNDER_24H, "付款状态不明未满 24 小时");
     }
     return new RefundInfo(true, null, !topUp.tg1Online(), null, null);
   }
@@ -1639,28 +1619,25 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
    * 不能退回的原因（crm-batch-b#1，遗留 资金 B3）：code 给前端按码翻译（英文界面不再显示后端中文），reason 是同一句中文（审计、旧页面）；
    * diff 只在"TopUP 已付款、差异没处理完"时是对账差异号。
    */
-  private record RefundInfo(boolean ok, String reason, boolean manualCheck, String code, Long diff) {
-    static RefundInfo no(String code, String reason) { return new RefundInfo(false, reason, false, code, null); }
+  private record RefundInfo(boolean ok, String reason, boolean manualCheck, RefundBlockCode code, Long diff) {
+    static RefundInfo no(RefundBlockCode code, String reason) { return new RefundInfo(false, reason, false, code, null); }
     BizException blocked() { return refundBlocked(code, reason, diff); }
   }
 
   /** 不能退回的 409：extra.reason = 原因码（前端取 err.WITHDRAW_REFUND_BLOCKED_<码>），extra.diff = 对账差异号（没有就不带） */
-  static BizException refundBlocked(String code, String reason, Long diff) {
+  static BizException refundBlocked(RefundBlockCode code, String reason, Long diff) {
     Map<String, Object> extra = new java.util.HashMap<>();
-    extra.put("reason", code);
+    extra.put("reason", code.name());
     if (diff != null) extra.put("diff", diff);
     return new BizException(409, "WITHDRAW_REFUND_BLOCKED", reason, extra);
   }
 
-  static final String RB_MISMATCH = "MISMATCH";
-  static final String RB_REFUNDED = "REFUNDED";
-  static final String RB_DONE = "DONE";
-  static final String RB_PAID_DIFF = "PAID_DIFF";
-  static final String RB_REJECTED_UNCONFIRMED = "REJECTED_UNCONFIRMED";
-  static final String RB_WAIT_PAYMENT = "WAIT_PAYMENT";
-  static final String RB_BAD_STATUS = "BAD_STATUS";
-  static final String RB_UNKNOWN_AT_MISSING = "UNKNOWN_AT_MISSING";
-  static final String RB_UNDER_24H = "UNDER_24H";
+  /**
+   * 出金"不能退回"的原因码（409 {@code WITHDRAW_REFUND_BLOCKED} 的 {@code extra.reason}，前端取 {@code err.WITHDRAW_REFUND_BLOCKED_<码>}、
+   * {@code funds.refundBlocked.<码>}）。#340 审查 crm-review#65 🟡1：以前是 {@code RB_} 字符串常量，拼个字符串传进去检查就看不见；
+   * 改成枚举后 {@link #refundBlocked}、{@code RefundInfo}、{@link RefundBlock} 只收枚举（{@code RefundBlockedKeysTest} 核参数类型）
+   */
+  public enum RefundBlockCode { MISMATCH, REFUNDED, DONE, PAID_DIFF, REJECTED_UNCONFIRMED, WAIT_PAYMENT, BAD_STATUS, UNKNOWN_AT_MISSING, UNDER_24H }
 
   private static final String MISMATCH_BLOCK = "查回金额/地址/链对不上，不能退回";
 
@@ -1678,17 +1655,17 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   /**
    * B7-3（#157 审查 🔴2）：恢复核对"终态失败"退回钱包前，和 {@link #refund} 同样的两道拦截——查回金额 / 地址 / 链对不上、
    * 对账发现 TopUP 已付款且差异没处理完（AC-05-54）。调用方锁住出金单后再调一次（{@link #refundBlock}）。
-   * 给恢复核对页用（#327 审查 crm-review#57 🟡4）：拦下时回原因码（{@code RB_} 常量，前端按
+   * 给恢复核对页用（#327 审查 crm-review#57 🟡4）：拦下时回原因码（{@link RefundBlockCode}，前端按
    * {@code funds.refundBlocked.<码>} 翻译，英文界面不再显示后端中文）、中文原话、对账差异号；放行返回 null
    */
   RefundBlock topUpRefundBlockInfo(boolean payoutMismatch, long customerId, String txNo) {
-    if (payoutMismatch) return new RefundBlock(RB_MISMATCH, MISMATCH_BLOCK, null);
+    if (payoutMismatch) return new RefundBlock(RefundBlockCode.MISMATCH, MISMATCH_BLOCK, null);
     Long paid = paidDiffBlock(customerId, txNo);
-    return paid == null ? null : new RefundBlock(RB_PAID_DIFF, paidText(paid), paid);
+    return paid == null ? null : new RefundBlock(RefundBlockCode.PAID_DIFF, paidText(paid), paid);
   }
 
   /** 不能退回：原因码、中文原话、对账差异号（只有 PAID_DIFF 有） */
-  record RefundBlock(String code, String reason, Long diff) {}
+  record RefundBlock(RefundBlockCode code, String reason, Long diff) {}
 
   /** {@link #topUpRefundBlockInfo} 的加锁版拼法（规则 15 #12）：paid 是 {@link #paidDiffBlockLocked} 在锁钱包之前查好的 */
   static String refundBlock(boolean payoutMismatch, Long paid) {
@@ -1698,8 +1675,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** {@link #refundBlock} 拦下时的 409（带原因码，同 {@link #refund}）；放行返回 null */
   static BizException refundBlockError(boolean payoutMismatch, Long paid) {
-    if (payoutMismatch) return refundBlocked(RB_MISMATCH, MISMATCH_BLOCK, null);
-    return paid == null ? null : refundBlocked(RB_PAID_DIFF, paidText(paid), paid);
+    if (payoutMismatch) return refundBlocked(RefundBlockCode.MISMATCH, MISMATCH_BLOCK, null);
+    return paid == null ? null : refundBlocked(RefundBlockCode.PAID_DIFF, paidText(paid), paid);
   }
 
   // ---------------------------------------------------------------- 第 6 批 B6-5 出金付款对账
