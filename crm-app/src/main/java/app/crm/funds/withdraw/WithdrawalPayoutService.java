@@ -122,12 +122,16 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final app.crm.mtsync.api.MtAlerts alerts;
   /** 上面那条提醒的种类（mt_alert.category，最多 16 个字符） */
   static final String QUERY_FAILED_ALERT = "WDR_QUERY_FAIL";
+  /** crm-batch-b#2（#332 审查 🟡1）：出金详情"谁退回的"只给名字 */
+  private final app.crm.admin.api.StaffDirectory staffDir;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
       Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, app.crm.approval.api.LargeAmountAlerts largeAlerts,
-      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher, app.crm.mtsync.api.MtAlerts alerts) {
+      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher, app.crm.admin.api.StaffDirectory staffDir,
+      app.crm.mtsync.api.MtAlerts alerts) {
+    this.staffDir = staffDir;
     this.dispatcher = dispatcher;
     this.alerts = alerts;
     this.largeAlerts = largeAlerts;
@@ -1534,6 +1538,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     Map<String, Object> out = adminRow(row);
     out.put("address", addressFor(ctx, row.address()));
+    // crm-batch-b#2（#332 审查 🟡1）：谁退回的，只给名字（资金类只给经办人名字）；员工号 refundedBy 仍在 adminRow 里
+    if (row.refundedBy() != null) out.put("refundedByName", staffDir.name(row.refundedBy()));
     List<Map<String, Object>> approvals = jdbc.queryForList("SELECT id, approval_no, status, summary, payload_json, deadline_at_utc"
         + " FROM approval WHERE type='WITHDRAW' AND ref_id=? ORDER BY id DESC LIMIT 1", String.valueOf(id));
     if (!approvals.isEmpty()) {

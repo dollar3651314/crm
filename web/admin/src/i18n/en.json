@@ -1748,11 +1748,14 @@
     "wdF": {
       "txHash": "Transaction hash",
       "approvalNo": "Approval no.",
+      "approvalStatus": "Approval status",
+      "approvalSummary": "Approval summary",
       "reason": "Note",
       "manualCheckResult": "TopUP back-office check result",
       "sentAt": "Sent to TopUP at",
       "unknownAt": "Status unknown since",
-      "refundedAt": "Returned to wallet at"
+      "refundedAt": "Returned to wallet at",
+      "refundedBy": "Returned by"
     },
     "err": {
       "STATE_CHANGED": "The status of this funds record just changed (someone may have handled it). Refresh and check again."

@@ -86,7 +86,7 @@ class SameNoDealsDbTest {
     gateway = new TransferDbTest.FakeGateway();
     gateway.onlyListed = true;
     transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, mailer, restoreGate, sysParams,
-        restrictions);
+        restrictions, mtAlerts);
     accountTransfers = new AccountTransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, transfers, clock, txm, audit, mtAlerts);
     recon = new TransferReconService(jdbc, transfers, accountTransfers, funds, wallets, gateway, customers, templates, audit, clock, txm);
     to = "dup-unk-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
