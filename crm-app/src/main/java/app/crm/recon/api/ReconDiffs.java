@@ -63,7 +63,7 @@ public interface ReconDiffs {
   /**
    * MT5 同单号多笔、财务选了其中一笔记完成后剩下的那几笔（资金第 4 条，Amos 01-01 定；crm-batch-b#1）：复核通过时每笔记一条，
    * ref_no = 这笔的 deal 号，server_day = 通过那一刻的服务器日，fund_tx_id = 那张划转单，party_amount = 这笔按 crm 方向的金额，detail 写选中的是哪一笔。
-   * <b>不自动退款</b>：多出来的钱在 MT5 上，人工核实处理（例如在 MT5 后台冲回）后核实标已处理。
+   * <b>不自动退款</b>：多出来的钱在 MT5 上，人工核实处理。涉及钱，<b>不能</b>"核实后标已处理"（#342 审查 crm-review#69 🔴3，主会话定）；关闭路径等扣回（B7-5 ②）一起设计。
    */
   String MT5_DUP_DEAL = "MT5_DUP_DEAL";
 

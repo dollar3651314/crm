@@ -218,7 +218,7 @@ public class TransferDupPickService {
       }
       diffs.record(new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_MT5, ReconDiffs.MT5_DUP_DEAL, ticket, f.customerId(), f.id(), null, amount, cut(raw, 64),
           cut("CRM#" + f.txNo() + " 在 MT5 有多笔同单号成交，已按成交 " + p.ticket() + " 记完成（审批单 " + approvalNo + "）；这一笔 " + ticket + " 金额 " + raw
-              + " 没有对应的 crm 单，不自动退款，请人工核实处理（例如在 MT5 后台冲回）后标已处理", 500), f.login(), null, null));
+              + " 没有对应的 crm 单，不自动退款，请人工核实处理（关闭入口等扣回功能一起做）", 500), f.login(), null, null));
       recorded.add(ticket);
     }
     Map<String, Object> after = new LinkedHashMap<>();

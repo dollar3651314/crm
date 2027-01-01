@@ -313,15 +313,14 @@ public class ReconDiffService {
 
   /**
    * 能核实后标已处理：crm 没有的账号；佣金类里不用扣回的（整笔一条没有扣回对象、没有佣金、成交量变大了）；
-   * 同一 deal 号内容不同（可能影响佣金，但没有扣回 / 补算的路径，人工核实处理完后在这里标，#228 审查 🟡3）；
-   * MT5 同单号多笔选一笔记完成后剩下的那几笔（资金第 4 条：不自动退款，人工在 MT5 核实处理完后在这里标）
+   * 同一 deal 号内容不同（可能影响佣金，但没有扣回 / 补算的路径，人工核实处理完后在这里标，#228 审查 🟡3）
    */
   static boolean canClose(String type, ReconDiffs.Clawback cb, String partyStatus, Long customerId) {
     // B7-5（#161 审查 🔴3）：孤儿付款只有"审核中后来变失败 / 拒绝 / 关闭"（最新导入的 TopUP 状态）才能附记录标已处理；已付 / 还没终态的只能扣回调账（双人审批）。
     // 例外：认不出客户的（customer_id 空，"待人工"，#161 🟡5）没有扣回对象、也没加限制，只能核实后附记录标已处理。
     // 孤儿到账 / 成交照旧可附记录标已处理（客户少拿钱，不撤限制以外的事）
     if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type)) return customerId == null || (partyStatus != null && ReconDiffs.PAYOUT_NOT_PAID.contains(partyStatus));
-    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || ReconDiffs.DEAL_CONFLICT.equals(type) || ReconDiffs.MT5_DUP_DEAL.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null) || ReconDiffs.RESTORE_ORPHAN_TYPES.contains(type);
+    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || ReconDiffs.DEAL_CONFLICT.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null) || ReconDiffs.RESTORE_ORPHAN_TYPES.contains(type);
   }
 
   static ReconDiffs.Clawback clawbackOf(Row r) {
@@ -423,7 +422,7 @@ public class ReconDiffService {
     tx.executeWithoutResult(s -> {
       int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
               // 能不能标（不用扣回）在事务外按 ib_id、金额、成交量判（这几列写入后不变）；这里把关状态、领取人、类型
-              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type IN (?, ?, ?, ?, ?, ?, ?, ?)"
+              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type IN (?, ?, ?, ?, ?, ?, ?)"
               // 孤儿付款：认出客户、TopUP 最新状态是没付出去的、不是导入人（事务外判过，这里再把一次关：判完到写之间又导入成已付 / 换了导入人）。
               // 认不出客户的不走这里（提交复核）
               + " AND (diff_type<>? OR (customer_id IS NOT NULL AND party_status IN (" + String.join(",", java.util.Collections.nCopies(ReconDiffs.PAYOUT_NOT_PAID.size(), "?")) + ")"
@@ -530,7 +529,7 @@ public class ReconDiffService {
   private static Object[] closeArgs(long id, long staffId, LocalDateTime now, String why, boolean admin) {
     List<Object> a = new ArrayList<>(List.of(ReconDiffs.DONE, staffId, now, ReconDiffs.METHOD_CLOSE, why, id, ReconDiffs.PROCESSING, staffId,
         ReconDiffs.UNKNOWN_LOGIN, ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH, ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT,
-        ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DEAL_CONFLICT, ReconDiffs.MT5_DUP_DEAL, ReconDiffs.RESTORE_ORPHAN_PAYOUT));
+        ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DEAL_CONFLICT, ReconDiffs.RESTORE_ORPHAN_PAYOUT));
     a.addAll(ReconDiffs.PAYOUT_NOT_PAID);
     a.add(admin);
     a.add(staffId);

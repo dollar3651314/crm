@@ -71,6 +71,7 @@ class TransferDupPickTest extends ApprovalTestSupport {
   @Autowired app.crm.funds.api.Wallets walletRows;
   @Autowired PlatformTransactionManager txm;
   @Autowired java.time.Clock clock;
+  @Autowired app.crm.funds.transfer.TransferService transfers;
 
   record Order(long id, long customer, String no) {}
 
@@ -145,6 +146,11 @@ class TransferDupPickTest extends ApprovalTestSupport {
     return count("SELECT id FROM approval WHERE approval_no = ?", no);
   }
 
+  /** 某个对象（资金单 / 审批单 / 差异）的审计条数：被拒前后比，核对被拒没写审计 */
+  long audits(String objectType, long objectId) {
+    return count("SELECT COUNT(*) FROM audit_log WHERE object_type = ? AND object_id = ?", objectType, String.valueOf(objectId));
+  }
+
   long diffs(long fundId) {
     return count("SELECT COUNT(*) FROM recon_diff WHERE diff_type = 'MT5_DUP_DEAL' AND fund_tx_id = ?", fundId);
   }
@@ -170,8 +176,11 @@ class TransferDupPickTest extends ApprovalTestSupport {
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '提交同单号多笔选一笔记完成'", String.valueOf(o.id())))
         .isEqualTo(1);
     long aid = approvalOf(aprNo);
-    // 发起人自己不能审
+    // 发起人自己不能审：被拒后审批单没人领、不多审计
+    long aprAuditsBefore = audits("approval", aid);
     post("/api/admin/approvals/" + aid + "/claim", f1).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SELF_INITIATED"));
+    assertThat(audits("approval", aid)).isEqualTo(aprAuditsBefore);
+    assertThat(count("SELECT COUNT(*) FROM approval WHERE id = ? AND claimed_by IS NULL", aid)).isEqualTo(1);
     post("/api/admin/approvals/" + aid + "/claim", f2).andExpect(status().isOk());
     post("/api/admin/approvals/" + aid + "/approve", f2).andExpect(status().isOk());
 
@@ -179,14 +188,23 @@ class TransferDupPickTest extends ApprovalTestSupport {
     assertThat(one("SELECT mt5_deal FROM fund_tx WHERE id = ?", o.id())).isEqualTo("D1-" + o.id());
     assertThat(moved(before, o.customer())).isEqualTo("-30.00/-30.00");
     assertThat(diffs(o.id())).isEqualTo(2);
-    assertThat(jdbc.queryForList("SELECT ref_no FROM recon_diff WHERE diff_type = 'MT5_DUP_DEAL' AND fund_tx_id = ? ORDER BY ref_no", String.class, o.id()))
-        .containsExactly("D2-" + o.id(), "D3-" + o.id());
+    assertThat(jdbc.queryForList("SELECT ref_no FROM recon_diff WHERE diff_type = 'MT5_DUP_DEAL' AND fund_tx_id = ?", String.class, o.id()))
+        .containsExactlyInAnyOrder("D2-" + o.id(), "D3-" + o.id());
     assertThat(one("SELECT CONCAT(party, '/', party_amount, '/', status) FROM recon_diff WHERE diff_type = 'MT5_DUP_DEAL' AND ref_no = ?", "D2-" + o.id()))
         .isEqualTo("MT5/30.00/OPEN");
     assertThat(one("SELECT status FROM transfer_dup_pick WHERE fund_tx_id = ?", o.id())).isEqualTo("APPROVED");
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '同单号多笔选一笔记完成'", String.valueOf(o.id())))
         .isEqualTo(1);
     assertThat(count(notices, o.customer())).isEqualTo(noticesBefore + 1);
+
+    // #342 审查 crm-review#69 🔴3：其余几笔的差异涉及钱，不能"核实后标已处理"（关闭入口等扣回一起做）；领取了也不行
+    long diff = count("SELECT id FROM recon_diff WHERE diff_type = 'MT5_DUP_DEAL' AND ref_no = ?", "D2-" + o.id());
+    post("/api/admin/recon/diffs/" + diff + "/claim", sa).andExpect(status().isOk());
+    long diffAuditsBefore = audits("recon_diff", diff);
+    post("/api/admin/recon/diffs/" + diff + "/close", sa, Map.of("reason", "MT5 后台已冲回")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("DIFF_METHOD"));
+    assertThat(one("SELECT status FROM recon_diff WHERE id = ?", diff)).isEqualTo("PROCESSING");
+    assertThat(audits("recon_diff", diff)).isEqualTo(diffAuditsBefore);
   }
 
   @Test
@@ -194,13 +212,20 @@ class TransferDupPickTest extends ApprovalTestSupport {
   void pickGuards() throws Exception {
     Order o = dupOrder();
     BigDecimal[] before = wallet(o.customer());
+    long auditsBefore = audits("fund_tx", o.id());
     post(BASE + o.id() + "/pick-deal", f1, pick("D3-" + o.id())).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TICKET_AMOUNT"));
+    assertThat(audits("fund_tx", o.id())).isEqualTo(auditsBefore);
     post(BASE + o.id() + "/pick-deal", f1, pick("NOPE")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TICKET_NOT_FOUND"));
+    assertThat(audits("fund_tx", o.id())).isEqualTo(auditsBefore);
     post(BASE + o.id() + "/pick-deal", f1, Map.of("ticket", "D1-" + o.id(), "reason", "x")).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("CONFIRM_REQUIRED"));
+    assertThat(audits("fund_tx", o.id())).isEqualTo(auditsBefore);
     jdbc.update("UPDATE fund_tx SET reason = '状态不明满 30 分钟' WHERE id = ?", o.id());
     post(BASE + o.id() + "/pick-deal", f1, pick("D1-" + o.id())).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NOT_DUP"));
+    assertThat(audits("fund_tx", o.id())).isEqualTo(auditsBefore);
     assertThat(count("SELECT COUNT(*) FROM transfer_dup_pick WHERE fund_tx_id = ?", o.id())).isZero();
+    assertThat(moved(before, o.customer())).isEqualTo("0.00/0.00");
+    assertThat(fundStatus(o.id())).isEqualTo("MANUAL");
   }
 
   @Test
@@ -209,11 +234,18 @@ class TransferDupPickTest extends ApprovalTestSupport {
     Order o = dupOrder();
     BigDecimal[] before = wallet(o.customer());
     String aprNo = body(post(BASE + o.id() + "/pick-deal", f1, pick("D1-" + o.id())).andExpect(status().isOk())).get("approvalNo").asString();
+    long auditsBefore = audits("fund_tx", o.id());
     post(BASE + o.id() + "/pick-deal", f2, pick("D2-" + o.id())).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PICK_PENDING"));
+    assertThat(audits("fund_tx", o.id())).isEqualTo(auditsBefore);
     post(BASE + o.id() + "/mark-done", f2, Map.of("reason", "MT5 有", "confirm", true)).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("PICK_PENDING"));
+    assertThat(audits("fund_tx", o.id())).isEqualTo(auditsBefore);
+    assertThat(fundStatus(o.id())).isEqualTo("MANUAL");
     post(BASE + o.id() + "/mark-failed", f2, Map.of("reason", "MT5 没有", "confirm", true)).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("PICK_PENDING"));
+    assertThat(audits("fund_tx", o.id())).isEqualTo(auditsBefore);
+    assertThat(fundStatus(o.id())).isEqualTo("MANUAL");
+    assertThat(moved(before, o.customer())).isEqualTo("0.00/0.00");
     long aid = approvalOf(aprNo);
     post("/api/admin/approvals/" + aid + "/claim", f2).andExpect(status().isOk());
     post("/api/admin/approvals/" + aid + "/reject", f2, Map.of("reason", "选错了")).andExpect(status().isOk());
@@ -245,11 +277,28 @@ class TransferDupPickTest extends ApprovalTestSupport {
     jdbc.update("UPDATE fund_tx SET status = 'DONE' WHERE id = ?", o.id());
     long aid = approvalOf(aprNo);
     post("/api/admin/approvals/" + aid + "/claim", reviewer).andExpect(status().isOk());
+    long fundAudits = audits("fund_tx", o.id());
     post("/api/admin/approvals/" + aid + "/approve", reviewer).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("HANDLER_REJECTED"))
         .andExpect(jsonPath("$.why").value("NOT_DUP"));
     assertThat(moved(before, o.customer())).isEqualTo("-30.00/-30.00");
     assertThat(diffs(o.id())).isZero();
     assertThat(one("SELECT status FROM transfer_dup_pick WHERE fund_tx_id = ?", o.id())).isEqualTo("PENDING");
+    assertThat(audits("fund_tx", o.id())).as("被拒没写\"同单号多笔选一笔记完成\"审计").isEqualTo(fundAudits);
+  }
+
+  @Test
+  @DisplayName("#342 审查 crm-review#69 🟡1：待复核期间定时\"不明再查\"跳过这张单——MT5 后来只剩一笔对得上的，也不自动记完成；没有待复核的同类单照常记完成")
+  void resolveSkipsPendingPick() throws Exception {
+    Order o = dupOrder();
+    body(post(BASE + o.id() + "/pick-deal", f1, pick("D1-" + o.id())).andExpect(status().isOk()));
+    Order ctl = dupOrder(); // 对照：id 比 o 大，它被这一轮查到说明 o 也在这一批里（按 id 取前 200 张）
+    for (Order x : List.of(o, ctl)) mt5.byRemark.put(DocNo.mt5Comment(x.no()), List.of(Map.of("ticket", "S1-" + x.id(), "action", 2, "profit", "30.00")));
+    BigDecimal[] before = wallet(o.customer());
+    transfers.resolveUnknown();
+    assertThat(fundStatus(ctl.id())).as("对照单照常记完成").isEqualTo("DONE");
+    assertThat(fundStatus(o.id())).as("有待复核的选择：不自动记完成").isEqualTo("MANUAL");
+    assertThat(one("SELECT status FROM transfer_dup_pick WHERE fund_tx_id = ?", o.id())).isEqualTo("PENDING");
+    assertThat(moved(before, o.customer())).as("只有对照单结算了 30").isEqualTo("-30.00/-30.00");
   }
 
   @Test

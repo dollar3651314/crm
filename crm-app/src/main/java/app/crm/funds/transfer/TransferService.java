@@ -282,6 +282,8 @@ public class TransferService {
     if (f.status() != FundTxStatus.PROCESSING && f.status() != FundTxStatus.UNKNOWN && f.status() != FundTxStatus.MANUAL) {
       return false;
     }
+    // #342 审查 crm-review#69 🟡1：待人工单上有待复核的"同单号多笔选一笔"时，自动路径不记完成（由复核决定），否则选择一直待复核、审批回 NOT_DUP、其余几笔不转差异
+    if (f.status() == FundTxStatus.MANUAL && TransferDupPickService.pendingLocked(jdbc, f.id())) return false;
     if (f.type() == FundTxType.WALLET_TO_MT5) {
       state[0] = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
     } else if (f.type() == FundTxType.MT5_TO_WALLET) {
@@ -354,6 +356,8 @@ public class TransferService {
     for (Long id : ids) {
       FundTx f = funds.byId(id);
       if (f == null || f.sentAtUtc() == null) continue;
+      // #342 审查 crm-review#69 🟡1：有待复核的"同单号多笔选一笔"就跳过（普通读先筛；记完成前 done 里锁住资金单后再判一次）
+      if (f.status() == FundTxStatus.MANUAL && hasPendingPick(id)) continue;
       try {
         Instant from = f.sentAtUtc().toInstant(ZoneOffset.UTC).minusSeconds(600);
         Instant to = clock.instant();
@@ -511,6 +515,11 @@ public class TransferService {
   }
 
   /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。锁到的那一行直接映射成 FundTx，锁后不再普通读。 */
+  /** 这张单有没有待复核的"同单号多笔选一笔"（事务外普通读，只用来先筛；以 {@link TransferDupPickService#pendingLocked} 为准） */
+  private boolean hasPendingPick(long id) {
+    return !jdbc.queryForList("SELECT id FROM transfer_dup_pick WHERE pending_key=?", Long.class, id).isEmpty();
+  }
+
   /** 资金单的客户号（事务外普通读；资金单的客户号建单后不变），没有这张单返回 null */
   Long customerOf(long id) {
     List<Long> l = jdbc.queryForList("SELECT customer_id FROM fund_tx WHERE id=?", Long.class, id);
