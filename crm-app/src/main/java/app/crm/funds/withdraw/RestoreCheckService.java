@@ -288,7 +288,7 @@ public class RestoreCheckService {
       // 规则 15 #12（crm-rule15-legacy#1 PR②）：回调、"TopUP 已付款"差异用加锁读，紧跟客户行（以前锁完钱包、出金单后普通读，读到的是快照）
       customers.lockForUpdate(row.customerId());
       List<PayoutCallbacks.Callback> cbs = callbacks.sinceLocked(id, s.restoredAtUtc());
-      String paidBlock = FAILED.equals(v) ? payouts.paidDiffBlockLocked(row.customerId(), row.txNo()) : null;
+      Long paidBlock = FAILED.equals(v) ? payouts.paidDiffBlockLocked(row.customerId(), row.txNo()) : null;
       repo.lockWallet(row.customerId(), Wallets.MAIN);
       WithdrawalRepo.Row locked = repo.lockForUpdate(id);
       if (locked == null || !"PENDING_FIN_CONFIRM".equals(locked.status())) {
@@ -302,8 +302,8 @@ public class RestoreCheckService {
         throw new BizException(409, "CHECK_TOO_EARLY", "查不到要在门槛之后再核对：最后一次发出 / 恢复命令两者晚的 + 24 小时（" + wall(gate) + "）");
       }
       if (FAILED.equals(v)) { // #157 审查 🔴2：退回钱包前同 refund() 的两道拦截（锁后再判）
-        String blocked = WithdrawalPayoutService.refundBlock(locked.payoutMismatch(), paidBlock);
-        if (blocked != null) throw new BizException(409, "WITHDRAW_REFUND_BLOCKED", blocked);
+        BizException blocked = WithdrawalPayoutService.refundBlockError(locked.payoutMismatch(), paidBlock);
+        if (blocked != null) throw blocked;
       }
       Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
       // 两段式（规则 15）：先改状态（用锁住的这一份 transitionLocked）、动钱包，记业绩（普通读当时的销售）放在三条分支之后

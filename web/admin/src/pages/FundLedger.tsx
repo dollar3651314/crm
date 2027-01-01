@@ -118,7 +118,7 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
     } catch (e) {
       if (!live()) return;
       if (!after) { setRows([]); setStats(null); setTotal(0); setNext(null); }
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     } finally {
       if (live()) setLoading(false);
     }
@@ -130,7 +130,7 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
     try {
       setDetail(await api<Record<string, unknown>>(`/api/admin/funds/ledger/${r.id}`));
     } catch (e) {
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     }
   };
 

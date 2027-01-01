@@ -510,7 +510,8 @@ class RestoreCheckTest extends ApprovalTestSupport {
     assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("对不上");
     long a0 = audits();
     post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
-        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"))
+        .andExpect(jsonPath("$.reason").value("MISMATCH"));
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
     assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
     assertThat(checks(w.id())).isZero();
@@ -532,7 +533,8 @@ class RestoreCheckTest extends ApprovalTestSupport {
     assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("TopUP 已付款");
     long a0 = audits();
     post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
-        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"))
+        .andExpect(jsonPath("$.reason").value("PAID_DIFF"));
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
     assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
     assertThat(checks(w.id())).isZero();
