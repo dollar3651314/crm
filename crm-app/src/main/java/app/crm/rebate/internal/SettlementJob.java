@@ -1,8 +1,10 @@
 package app.crm.rebate.internal;
 
+import app.crm.common.monitor.JobRuns;
 import app.crm.rebate.api.SettlementOps;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -14,16 +16,23 @@ import org.springframework.stereotype.Component;
 @Component
 class SettlementJob {
   private static final Logger log = LoggerFactory.getLogger(SettlementJob.class);
+  /** 运行监控"定时任务太久没跑成"里的名字（crm-batch-b#1） */
+  static final String JOB = "SETTLEMENT_GATES";
   private final SettlementOps settlement;
+  private final JobRuns runs;
 
-  SettlementJob(SettlementOps settlement) {
+  SettlementJob(SettlementOps settlement, JobRuns runs, @Value("${crm.rebate.settle-ms:60000}") long everyMs,
+      @Value("${crm.rebate.settle-initial-delay-ms:60000}") long firstMs) {
     this.settlement = settlement;
+    this.runs = runs;
+    runs.register(JOB, "预建日闸（算佣、日结前提）", "Prepare daily settlement gates", everyMs, firstMs);
   }
 
   @Scheduled(fixedDelayString = "${crm.rebate.settle-ms:60000}", initialDelayString = "${crm.rebate.settle-initial-delay-ms:60000}")
   void run() {
     try {
       settlement.prepareGates();
+      runs.ok(JOB);
     } catch (RuntimeException e) {
       log.error("预建日闸这一轮失败（下一分钟重来）：{}", e.toString(), e);
     }

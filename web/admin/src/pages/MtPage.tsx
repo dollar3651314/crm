@@ -61,7 +61,7 @@ interface AccountRow {
   group: string | null;
   typeCode: string | null;
   leverage: number | null;
-  /** crm-mt5-sync-guard#1：同步时在 MT5 找不到的账号 balance、credit 为 null、unsynced = true，显示"未同步 / 取不到"（不把旧快照当真） */
+  /** crm-mt5-sync-guard#1：同步时在 MT5 找不到的账号 balance、credit 为 null、unsynced = true，显示"MT5 缺失"（不把旧快照当真；crm-batch-b#1 Amos 01-01 定，原来写"未同步 / 取不到"，门户仍是那句） */
   balance: number | null;
   credit: number | null;
   unsynced?: boolean;
@@ -70,7 +70,7 @@ interface AccountRow {
   openedAt: string | null;
 }
 
-/** 余额"未同步 / 取不到"：同步时 MT5 里找不到这个账号（crm-mt5-sync-guard#1），悬停看从什么时候起 */
+/** 余额"MT5 缺失"：同步时 MT5 里找不到这个账号（crm-mt5-sync-guard#1），悬停看从什么时候起 */
 function Unsynced({ since }: { since?: string | null }) {
   const { t } = useTranslation();
   return (

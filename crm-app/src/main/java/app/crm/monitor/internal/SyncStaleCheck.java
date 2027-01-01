@@ -100,18 +100,34 @@ class SyncStaleCheck {
       if (lastOk.filter(t -> Duration.between(t, now).compareTo(limit()) <= 0).isPresent()) rules.off(T_SYNC_STALE, OBJECT);
       return;
     }
-    // 正文写"已经多久没成功"：有过成功就从那次算（真实时长，重启不清零），没有就从起算点算
-    Duration age = lastOk.map(t -> Duration.between(t, now)).orElse(since);
-    String why = backstop && since.compareTo(limit()) <= 0 ? "（服务近期重启过，但上次成功已超过 " + maxAge.toHours() + " 小时、重启后同步又失败了）" : "";
-    String whyEn = backstop && since.compareTo(limit()) <= 0 ? " (the service restarted recently, but the last success is over " + maxAge.toHours() + " hours old and sync has failed again since)" : "";
-    String last = lastOk.map(t -> LocalDateTime.ofInstant(t, ZoneOffset.UTC).withNano(0) + " UTC").orElse("从没成功过");
-    String lastEn = lastOk.map(t -> LocalDateTime.ofInstant(t, ZoneOffset.UTC).withNano(0) + " UTC").orElse("never");
+    // 正文写"已经多久没成功"：有过成功就从那次算（真实时长，重启不清零）。
+    // 从没成功过时不写分钟数（crm-batch-b#1，#280 审查 🟡1：以前拿起算点算，首轮失败报"0 分钟"、首轮前手动同步失败报"-57 分钟"），原因也分开写
     long limitMin = limit().toMinutes();
-    rules.on(T_SYNC_STALE, OBJECT, MonitorRules.OPS, new MonitorRules.Text("MT5 账号同步超过 " + limitMin + " 分钟没成功", "MT5 account sync has not succeeded for over " + limitMin + " minutes",
-        "MT5 账号同步（每 " + poll.toMinutes() + " 分钟一轮）已经 " + age.toMinutes() + " 分钟没有成功（阈值 " + CYCLES + " 轮 = " + limitMin + " 分钟）" + why + "，最近一次成功：" + last
-            + "。客户的余额、杠杆、组在 crm 里会是旧的，MT5 上的外部改动也发现不了。请到后台 MT5 基础信息 › 同步记录看失败原因，检查 mt-gateway 和网关提醒；修好后点“立即同步”，成功后这条提醒自动关闭。",
-        "MT5 account sync (every " + poll.toMinutes() + " minutes) has not succeeded for " + age.toMinutes() + " minutes (threshold " + CYCLES + " runs = " + limitMin
-            + " minutes)" + whyEn + "; last success: " + lastEn + ". Balances, leverage and groups in crm are stale and external changes on MT5 go unnoticed."
+    boolean early = backstop && since.compareTo(limit()) <= 0;
+    String titleZh;
+    String titleEn;
+    String headZh;
+    String headEn;
+    if (lastOk.isPresent()) {
+      long ageMin = Duration.between(lastOk.get(), now).toMinutes();
+      String t = LocalDateTime.ofInstant(lastOk.get(), ZoneOffset.UTC).withNano(0) + " UTC";
+      titleZh = "MT5 账号同步超过 " + limitMin + " 分钟没成功";
+      titleEn = "MT5 account sync has not succeeded for over " + limitMin + " minutes";
+      headZh = "MT5 账号同步（每 " + poll.toMinutes() + " 分钟一轮）已经 " + ageMin + " 分钟没有成功（阈值 " + CYCLES + " 轮 = " + limitMin + " 分钟）"
+          + (early ? "（服务近期重启过，但上次成功已超过 " + maxAge.toHours() + " 小时、重启后同步又失败了）" : "") + "，最近一次成功：" + t;
+      headEn = "MT5 account sync (every " + poll.toMinutes() + " minutes) has not succeeded for " + ageMin + " minutes (threshold " + CYCLES + " runs = " + limitMin + " minutes)"
+          + (early ? " (the service restarted recently, but the last success is over " + maxAge.toHours() + " hours old and sync has failed again since)" : "") + "; last success: " + t;
+    } else {
+      titleZh = "MT5 账号同步从没成功过";
+      titleEn = "MT5 account sync has never succeeded";
+      headZh = "MT5 账号同步（每 " + poll.toMinutes() + " 分钟一轮）从没成功过"
+          + (early ? "（服务启动后的同步已经失败过）" : "（第一轮该跑的时刻之后超过 " + limitMin + " 分钟（" + CYCLES + " 轮）还没成功）");
+      headEn = "MT5 account sync (every " + poll.toMinutes() + " minutes) has never succeeded"
+          + (early ? " (sync has already failed since the service started)" : " (no success within " + limitMin + " minutes (" + CYCLES + " runs) after the first scheduled run)");
+    }
+    rules.on(T_SYNC_STALE, OBJECT, MonitorRules.OPS, new MonitorRules.Text(titleZh, titleEn,
+        headZh + "。客户的余额、杠杆、组在 crm 里会是旧的，MT5 上的外部改动也发现不了。请到后台 MT5 基础信息 › 同步记录看失败原因，检查 mt-gateway 和网关提醒；修好后点“立即同步”，成功后这条提醒自动关闭。",
+        headEn + ". Balances, leverage and groups in crm are stale and external changes on MT5 go unnoticed."
             + " Check the failure reason under MT5 reference › Sync runs and the mt-gateway; after fixing, click Sync now. This alert closes itself after a successful sync."));
   }
 }
