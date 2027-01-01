@@ -582,17 +582,15 @@
     "txHash": "交易哈希 {{hash}}",
     "cancel": "撤回",
     "status": {
-      "PENDING": "待审批",
+      "REVIEWING": "待审批",
       "PAYING": "付款处理中",
-      "PAYOUT_UNKNOWN": "付款处理中",
+      "UNCONFIRMED": "付款处理中",
       "DONE": "已完成",
-      "WAIT_PAYMENT": "付款处理中",
-      "REFUNDED": "付款失败，已退回钱包",
-      "WITHDRAWN": "已撤回",
+      "PAY_FAILED": "付款失败，已退回钱包",
+      "CANCELLED": "已撤回",
+      "REJECTED": "已驳回",
       "FAILED": "失败",
-      "FAILED_VOID": "失败",
-      "PENDING_FIN_CONFIRM": "付款处理中",
-      "REJECTED": "已驳回"
+      "PROCESSING": "处理中"
     },
     "unknown": "出金结果不明，请勿重复提交，稍后查看。"
   },
@@ -718,7 +716,7 @@
     "depositSum": "入金合计",
     "withdrawSum": "出金合计",
     "net": "净入金",
-    "netHint": "入金合计不含已冲正的；出金合计算已完成和处理中的；净入金 = 入金合计 − 出金合计，不含划转和调整。",
+    "netHint": "入金合计不含已冲正的；出金合计只算已完成的（审核中、付款中的不算）；净入金 = 入金合计 − 出金合计，不含划转和调整。",
     "truncated": "这段时间记录太多，只显示最近 {{n}} 条，请缩短日期范围查看更早的",
     "empty": "这段时间没有资金记录",
     "time": "时间",

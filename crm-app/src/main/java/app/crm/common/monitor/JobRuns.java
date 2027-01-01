@@ -25,6 +25,7 @@ public class JobRuns {
   private final Clock clock;
   private final Map<String, Job> jobs = new ConcurrentHashMap<>();
   private final Map<String, Instant> lastOk = new ConcurrentHashMap<>();
+  private final Map<String, Instant> lastBegin = new ConcurrentHashMap<>();
   private volatile Instant started;
 
   public JobRuns(Clock clock) {
@@ -35,6 +36,17 @@ public class JobRuns {
   /** 登记（构造时调）：间隔、首轮延迟用毫秒，和 {@code @Scheduled} 的占位符同值 */
   public void register(String name, String zh, String en, long intervalMs, long initialDelayMs) {
     jobs.put(name, new Job(name, zh, en, Duration.ofMillis(intervalMs), Duration.ofMillis(initialDelayMs)));
+  }
+
+  /**
+   * 这一轮开始了（任务方法第一句调；crm-batch-b#1 调度器改多线程后，用来分"每一轮都出错"和"这一轮卡住没跑完"，见 {@code JobStaleCheck}）
+   */
+  public void begin(String name) {
+    lastBegin.put(name, clock.instant());
+  }
+
+  public Optional<Instant> lastBegin(String name) {
+    return Optional.ofNullable(lastBegin.get(name));
   }
 
   /** 这一轮跑成了 */
@@ -59,5 +71,6 @@ public class JobRuns {
   public void restartedAt(Instant at) {
     this.started = at;
     lastOk.clear();
+    lastBegin.clear();
   }
 }

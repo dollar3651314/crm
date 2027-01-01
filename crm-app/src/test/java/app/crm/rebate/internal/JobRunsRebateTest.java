@@ -27,6 +27,7 @@ class JobRunsRebateTest {
     when(ops.runRound()).thenThrow(new IllegalStateException("x"));
     job.run();
     assertThat(runs.lastOk("COMMISSION_CALC")).isEmpty();
+    assertThat(runs.lastBegin("COMMISSION_CALC")).as("crm-batch-b#1：出错的轮也记开始").contains(clock.instant());
     for (CommissionCalcOps.Outcome o : CommissionCalcOps.Outcome.values()) {
       org.mockito.Mockito.reset(ops);
       when(ops.runRound()).thenReturn(new CommissionCalcOps.Round(o, 0, 0));
@@ -44,6 +45,7 @@ class JobRunsRebateTest {
     org.mockito.Mockito.doThrow(new IllegalStateException("x")).when(ops).prepareGates();
     job.run();
     assertThat(runs.lastOk("SETTLEMENT_GATES")).isEmpty();
+    assertThat(runs.lastBegin("SETTLEMENT_GATES")).as("crm-batch-b#1：出错的轮也记开始").contains(clock.instant());
     org.mockito.Mockito.reset(ops);
     job.run();
     assertThat(runs.lastOk("SETTLEMENT_GATES")).contains(clock.instant());

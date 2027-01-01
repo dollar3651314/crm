@@ -30,6 +30,7 @@ class SettlementJob {
 
   @Scheduled(fixedDelayString = "${crm.rebate.settle-ms:60000}", initialDelayString = "${crm.rebate.settle-initial-delay-ms:60000}")
   void run() {
+    runs.begin(JOB);
     try {
       settlement.prepareGates();
       runs.ok(JOB);

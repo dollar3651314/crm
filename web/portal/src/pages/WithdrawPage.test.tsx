@@ -57,9 +57,9 @@ test('B4-1 门户出金页：显示可用，提交带 chain/address/amount/code/
 
 test('B4-1 门户出金页：没有验证码不发请求；可选记录里的“撤回”', async () => {
   const calls = backend({
-    'GET /api/portal/withdrawals': { body: { items: [{ ...ROW, status: 'PENDING', statusText: '待审批' }] } },
+    'GET /api/portal/withdrawals': { body: { items: [{ ...ROW, status: 'REVIEWING', statusText: '待审批' }] } },
     'POST /api/portal/withdrawals': { body: ROW },
-    'POST /api/portal/withdrawals/req-1/cancel': { body: { ...ROW, status: 'FAILED', statusText: '已驳回' } },
+    'POST /api/portal/withdrawals/req-1/cancel': { body: { ...ROW, status: 'CANCELLED', statusText: '已撤回' } },
   });
   renderAt();
   await screen.findByTestId('wd-quote');
@@ -76,7 +76,7 @@ test('🟡14 出金记录：审批驳回写"已驳回"、付款失败退回写"�
   backend({
     'GET /api/portal/withdrawals': { body: { items: [
       { ...ROW, requestId: 'r-rej', status: 'REJECTED', statusText: '' },
-      { ...ROW, requestId: 'r-ref', status: 'REFUNDED', statusText: '' },
+      { ...ROW, requestId: 'r-ref', status: 'PAY_FAILED', statusText: '' },
     ] } },
   });
   renderAt();
@@ -84,6 +84,20 @@ test('🟡14 出金记录：审批驳回写"已驳回"、付款失败退回写"�
   expect(list).toBeInTheDocument();
   expect(screen.getByText('付款失败，已退回钱包')).toBeInTheDocument();
   expect(screen.queryByText('已拒绝')).toBeNull();
+});
+
+test('crm-batch-b#1（遗留 资金 B10）：接口回对外状态码，付款结果不明（UNCONFIRMED）出提示、待审批（REVIEWING）能撤回，都按对外码显示文字', async () => {
+  backend({
+    'GET /api/portal/withdrawals': { body: { items: [
+      { ...ROW, requestId: 'r-unk', status: 'UNCONFIRMED', statusText: '' },
+      { ...ROW, requestId: 'r-rev', status: 'REVIEWING', statusText: '' },
+    ] } },
+  });
+  renderAt();
+  expect(await screen.findByTestId('wd-unknown')).toBeInTheDocument();
+  expect(screen.getByText('待审批')).toBeInTheDocument();
+  expect(screen.getAllByTestId('wd-cancel')).toHaveLength(1);
+  expect(screen.queryByText('UNCONFIRMED')).toBeNull();
 });
 
 test('AC-05-08 提交响应超时：提示结果不明、按请求编号显示真实状态、没有再提交一笔', async () => {
