@@ -237,7 +237,8 @@ export function WithdrawPage() {
       </Card>
 
       <h2>{t('wd.history')}</h2>
-      {rows.some((r) => r.status === 'PAYOUT_UNKNOWN') && (
+      {/* crm-batch-b#1（遗留 资金 B10）：接口回对外状态码（REVIEWING / PAYING / UNCONFIRMED / DONE / PAY_FAILED / REJECTED / CANCELLED / FAILED），不是内部状态名 */}
+      {rows.some((r) => r.status === 'UNCONFIRMED') && (
         <Alert type="warning" showIcon message={t('wd.unknown')} data-testid="wd-unknown" />
       )}
       {historyError && <Alert type="error" showIcon message={historyError} />}
@@ -252,7 +253,7 @@ export function WithdrawPage() {
               <div className="hint">{t('wd.toAddress', { address: maskAddress(r.address) })}</div>
               <div className="hint">{t('wd.at', { at: when(r.createdAt) })}</div>
               {r.txHash && <div className="hint wrap-any" data-testid="wd-txhash">{t('wd.txHash', { hash: r.txHash })}</div>}
-              {(r.cancellable ?? r.status === 'PENDING') && (
+              {(r.cancellable ?? r.status === 'REVIEWING') && (
                 <Button size="small" onClick={() => void cancel(r.requestId)} data-testid="wd-cancel">{t('wd.cancel')}</Button>
               )}
             </Card>

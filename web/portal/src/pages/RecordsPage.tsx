@@ -92,6 +92,8 @@ export function RecordsPage() {
     const hash = r.txHash ? t('rec.txHash', { hash: r.txHash }) : null;
     if (r.kind === 'DEPOSIT' && r.paidAmount) return [r.chain, t('rec.paid', { v: r.paidAmount }), hash].filter(Boolean).join(' · ');
     if (r.kind === 'DEPOSIT' || r.kind === 'WITHDRAW') return [r.chain, hash].filter(Boolean).join(' · ');
+    // crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：员工填的人工调整原因不给客户看（接口也不再回），说明一律写"人工调整"
+    if (r.type === 'ADJUSTMENT') return t('rec.type.ADJUSTMENT');
     return sysText(r.note, i18n.language); // 英文界面系统说明翻成英文（crm-regression-fix-b#1 第 3 项）
   };
   const stateTag = (r: FundRecord) => <Tag color={STATE_COLOR[r.state]}>{t(`rec.state.${r.state}`, { defaultValue: r.state })}</Tag>;

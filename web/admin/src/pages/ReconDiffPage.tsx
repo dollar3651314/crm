@@ -122,7 +122,7 @@ export function ReconDiffPage() {
       const p = await api<BatchPage>(`/api/admin/recon/batches?${qs.toString()}`);
       setBatches((old) => (after ? [...old, ...p.items] : p.items));
       setBatchNext(p.next);
-    } catch (e) { setBatchError(errorText(t, e)); }
+    } catch (e) { setBatchError(errorText(t, e, 'funds')); }
   }, [t, canView]);
   useEffect(() => { void loadBatches(); }, [loadBatches]);
 
@@ -163,7 +163,7 @@ export function ReconDiffPage() {
       // B6-9b：第一页出错时不留上一次的行和范围提示；"加载更多"出错保留已经显示的
       if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     } finally { if (live()) setLoading(false); }
   }, [t, canView, status, party, type, span, query, batch, latest]);
   useEffect(() => { void load(); }, [load]);
@@ -178,7 +178,7 @@ export function ReconDiffPage() {
     try {
       await api(`${URL}/${r.id}/${action}`, {});
       await load();
-    } catch (e) { setError(errorText(t, e)); await load(); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); await load(); } finally { setBusy(false); }
   };
 
   const doReason = async (reason: string) => {
@@ -207,7 +207,7 @@ export function ReconDiffPage() {
       });
       setClaw(null); setClawReason('');
       await load();
-    } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
 
   const submitAddBack = async () => {
@@ -221,7 +221,7 @@ export function ReconDiffPage() {
       });
       setAddBack(null); setAddBackReason('');
       await load();
-    } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
 
   /** B6-4 补单入账（按 TopUP 实付）：后端再向 TopUP 查一次这笔到账，一个事务建入金单、入账、通知、差异已处理 */
@@ -232,7 +232,7 @@ export function ReconDiffPage() {
       await api(`${URL}/${makeup.id}/makeup`, {});
       setMakeup(null);
       await load();
-    } catch (e) { setError(errorText(t, e)); setMakeup(null); await load(); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); setMakeup(null); await load(); } finally { setBusy(false); }
   };
 
   if (!canView) return <Alert type="warning" showIcon message={t('recon.noPerm')} />;

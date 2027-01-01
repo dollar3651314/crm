@@ -72,6 +72,97 @@ interface WdRow {
 }
 
 /** 资金管理 › 出金（B4-1）：列表 + 详情；审批在审批中心做，这里只读。 */
+/**
+ * 出金"不能退回"的原因（crm-batch-b#1，遗留 资金 B3）：后端给原因码 refundBlockedCode（+ 对账差异号 refundBlockedDiff）就按码翻译，
+ * 英文界面不再显示后端中文；没有码的旧数据照显示 refundBlockedReason。
+ */
+export function refundBlockedText(t: (k: string, o?: Record<string, unknown>) => string, d: Record<string, unknown>): string {
+  const reason = d.refundBlockedReason == null ? '' : String(d.refundBlockedReason);
+  const code = typeof d.refundBlockedCode === 'string' ? d.refundBlockedCode : '';
+  return code ? t(`funds.refundBlocked.${code}`, { diff: d.refundBlockedDiff ?? '', defaultValue: reason }) : reason;
+}
+
+type T = (k: string, o?: Record<string, unknown>) => string;
+const str = (d: Record<string, unknown>, k: string) => (d[k] == null || d[k] === '' ? null : String(d[k]));
+
+/** 详情按字段显示（crm-batch-b#1，遗留 资金 B6：以前是整段 JSON）；空的字段不显示 */
+function FieldList({ testId, fields }: { testId: string; fields: [string, string | null][] }) {
+  return (
+    <Descriptions size="small" column={1} bordered data-testid={testId}
+      items={fields.filter(([, v]) => v != null && v !== '').map(([label, v]) => ({ key: label, label, children: <span className="wrap-any">{v}</span> }))} />
+  );
+}
+
+function customerText(d: Record<string, unknown>): string | null {
+  const no = str(d, 'customerNo');
+  const name = str(d, 'customerName');
+  return no ? `${no}${name ? ` · ${name}` : ''}` : null;
+}
+
+/** 调账详情的字段 */
+export function adjFields(t: T, d: Record<string, unknown>): [string, string | null][] {
+  const code = (k: string, ns: string) => (str(d, k) ? t(`${ns}.${String(d[k])}`, { defaultValue: String(d[k]) }) : null);
+  return [
+    [t('funds.txNo'), str(d, 'txNo')],
+    [t('funds.customer'), customerText(d)],
+    [t('funds.adjWallet'), code('walletKind', 'funds.adjWalletKind')],
+    [t('funds.adjDirection'), code('direction', 'funds.adjDir')],
+    [t('funds.adjSource'), code('source', 'funds.adjSrc')],
+    [t('funds.amount'), str(d, 'amount')],
+    [t('funds.adjActual'), str(d, 'actualAmount')],
+    [t('funds.adjDebt'), str(d, 'debtAmount')],
+    [t('funds.adjDiffId'), str(d, 'reconDiffId')],
+    [t('funds.statusLabel'), code('status', 'funds.adjStatus')],
+    [t('funds.adjReason'), str(d, 'reason')],
+    [t('funds.createdAt'), str(d, 'createdAt') && at(str(d, 'createdAt'))],
+    [t('funds.ledger.f.updatedAt'), str(d, 'updatedAt') && at(str(d, 'updatedAt'))],
+  ];
+}
+
+/** 出金详情的字段（状态、风险标记、挂起原因在上面的标签里） */
+export function withdrawFields(t: T, d: Record<string, unknown>): [string, string | null][] {
+  const c = (d.customer && typeof d.customer === 'object' ? d.customer : {}) as Record<string, unknown>;
+  const a = (d.approval && typeof d.approval === 'object' ? d.approval : {}) as Record<string, unknown>;
+  const time = (k: string) => str(d, k) && at(str(d, k));
+  return [
+    [t('funds.txNo'), str(d, 'txNo')],
+    [t('funds.customer'), customerText({ customerNo: c.no ?? d.customerNo, customerName: c.name ?? d.customerName })],
+    [t('funds.amount'), str(d, 'amount')],
+    [t('funds.chain'), str(d, 'chain')],
+    [t('funds.address'), str(d, 'address')],
+    [t('funds.payoutNo'), str(d, 'payoutNo')],
+    [t('funds.wdF.txHash'), str(d, 'txHash')],
+    [t('funds.wdF.approvalNo'), str(a, 'approval_no')],
+    // 资金第 12 条（crm-batch-b#2，和 #327 合并时并进来）：审批单的状态、摘要
+    [t('funds.wdF.approvalStatus'), str(a, 'status') && t(`apr.st.${String(a.status)}`, { defaultValue: String(a.status) })],
+    [t('funds.wdF.approvalSummary'), str(a, 'summary')],
+    [t('funds.wdF.reason'), str(d, 'reason')],
+    [t('funds.wdF.manualCheckResult'), str(d, 'manualCheckResult')],
+    [t('funds.createdAt'), time('createdAt')],
+    [t('funds.wdF.sentAt'), time('sentAt')],
+    [t('funds.wdF.unknownAt'), time('unknownAt')],
+    [t('funds.wdF.refundedAt'), time('refundedAt')],
+  ];
+}
+
+/** 全部资金单（划转 / 互转）详情的字段 */
+export function transferFields(t: T, d: Record<string, unknown>): [string, string | null][] {
+  return [
+    [t('funds.txNo'), str(d, 'txNo')],
+    [t('funds.customer'), customerText(d)],
+    [t('funds.typeLabel'), str(d, 'type') && t(`funds.type.${String(d.type)}`, { defaultValue: String(d.type) })],
+    [t('funds.statusLabel'), str(d, 'status') && t(`funds.status.${String(d.status)}`, { defaultValue: String(d.status) })],
+    [t('funds.amount'), str(d, 'amount')],
+    [t('funds.login'), str(d, 'login')],
+    [t('funds.toLogin'), str(d, 'toLogin')],
+    [t('funds.ledger.f.leg'), str(d, 'leg')],
+    [t('funds.ledger.f.mt5Deal'), str(d, 'mt5Deal')],
+    [t('funds.ledger.f.reason'), str(d, 'reason')],
+    [t('funds.createdAt'), str(d, 'createdAt') && at(str(d, 'createdAt'))],
+    [t('funds.ledger.f.updatedAt'), str(d, 'updatedAt') && at(str(d, 'updatedAt'))],
+  ];
+}
+
 function Withdrawals({ canView }: { canView: boolean }) {
   const { t } = useTranslation();
   const me = useMe();
@@ -125,7 +216,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
       if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     } finally {
       if (live()) setLoading(false);
     }
@@ -137,7 +228,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
     try {
       setDetail(await api<Record<string, unknown>>(`/api/admin/funds/withdrawals/${r.id}`));
     } catch (e) {
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     }
   };
 
@@ -150,7 +241,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
       });
       setDetail(updated); setRefundOpen(false); setRefundReason(''); setManualCheck('');
       await load();
-    } catch (e) { setError(errorText(t, e)); } finally { setRefunding(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); } finally { setRefunding(false); }
   };
 
   const mask = (v: string) => (v && v.length > 14 ? `${v.slice(0, 7)}…${v.slice(-6)}` : v || '—');
@@ -205,15 +296,14 @@ function Withdrawals({ canView }: { canView: boolean }) {
                 <Tag key={String(f)} color="gold" data-testid="withdraw-risk">{t(`funds.risk.${String(f)}`, { defaultValue: String(f) })}</Tag>
               ))}
             </Space>
-            {/* 资金第 12 条（crm-batch-b#2）：按字段显示，不再把接口回应整段 JSON 摆出来（风险标记在上面按中文标签显示） */}
-            <WithdrawFields d={detail} />
+            <FieldList testId="withdraw-detail" fields={withdrawFields(t, detail)} />
             {detail.refundable
               ? <Button danger onClick={() => setRefundOpen(true)} disabled={!can(me, 'ZJ-05')}>{t('funds.wdRefund')}</Button>
               : (
                 <Space wrap>
-                  <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>
+                  <Tooltip title={refundBlockedText(t, detail)}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>
                   {/* AC-05-54（B6-5）：置灰时原因直接写出来，不只放在悬停提示里 */}
-                  {detail.refundBlockedReason ? <Typography.Text type="secondary" data-testid="refund-blocked-reason">{String(detail.refundBlockedReason)}</Typography.Text> : null}
+                  {detail.refundBlockedReason || detail.refundBlockedCode ? <Typography.Text type="secondary" data-testid="refund-blocked-reason">{refundBlockedText(t, detail)}</Typography.Text> : null}
                 </Space>
               )}
           </Space>
@@ -235,34 +325,6 @@ function Withdrawals({ canView }: { canView: boolean }) {
 }
 
 
-/** 后台出金详情的字段（资金第 12 条）：只显示给人看的字段，原始 payload、内部 id 不显示；没有值的写"—" */
-function WithdrawFields({ d }: { d: Record<string, unknown> }) {
-  const { t } = useTranslation();
-  const v = (x: unknown) => (x == null || x === '' ? '—' : String(x));
-  const c = (d.customer ?? {}) as Record<string, unknown>;
-  const a = (d.approval ?? null) as Record<string, unknown> | null;
-  return (
-    <Descriptions size="small" column={{ xs: 1, md: 2 }} bordered data-testid="withdraw-detail">
-      <Descriptions.Item label={t('funds.txNo')}>{v(d.txNo)}</Descriptions.Item>
-      <Descriptions.Item label={t('funds.customer')}>{[c.no, c.name].filter(Boolean).map(String).join(' · ') || '—'}</Descriptions.Item>
-      <Descriptions.Item label={t('funds.amount')}>{v(d.amount)}</Descriptions.Item>
-      <Descriptions.Item label={t('funds.chain')}>{v(d.chain)}</Descriptions.Item>
-      <Descriptions.Item label={t('funds.address')} span={2}><span className="wrap-any">{v(d.address)}</span></Descriptions.Item>
-      <Descriptions.Item label={t('funds.createdAt')}>{d.createdAt ? at(String(d.createdAt)) : '—'}</Descriptions.Item>
-      <Descriptions.Item label={t('funds.wdSentAt')}>{d.sentAt ? at(String(d.sentAt)) : '—'}</Descriptions.Item>
-      <Descriptions.Item label={t('funds.payoutNo')}>{v(d.payoutNo)}</Descriptions.Item>
-      <Descriptions.Item label={t('funds.wdTxHash')}><span className="wrap-any">{v(d.txHash)}</span></Descriptions.Item>
-      {d.reason ? <Descriptions.Item label={t('funds.wdReason')} span={2}>{String(d.reason)}</Descriptions.Item> : null}
-      {d.manualCheckResult ? <Descriptions.Item label={t('funds.wdManualCheckResult')} span={2}>{String(d.manualCheckResult)}</Descriptions.Item> : null}
-      {d.refundedAt ? <Descriptions.Item label={t('funds.wdRefundedAt')}>{at(String(d.refundedAt))}</Descriptions.Item> : null}
-      {a ? (
-        <Descriptions.Item label={t('funds.wdApproval')} span={2}>
-          {[a.approval_no, a.status ? t(`apr.st.${String(a.status)}`, { defaultValue: String(a.status) }) : null, a.summary].filter(Boolean).map(String).join(' · ')}
-        </Descriptions.Item>
-      ) : null}
-    </Descriptions>
-  );
-}
 
 interface AdjRow {
   id: number; txNo: string; customerNo: string; customerName: string | null; status: string; amount: string;
@@ -325,7 +387,7 @@ function Adjustments({ canView }: { canView: boolean }) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
       if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     } finally { if (live()) setLoading(false); }
   }, [t, canView, status, source, span, latest]);
   useEffect(() => { void load(); }, [load]);
@@ -343,11 +405,11 @@ function Adjustments({ canView }: { canView: boolean }) {
       });
       setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD'); setWalletKind('MAIN');
       await load();
-    } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
   const openDetail = async (r: AdjRow) => {
     try { setDetail(await api<Record<string, unknown>>(`/api/admin/funds/adjustments/${r.id}`)); }
-    catch (e) { setError(errorText(t, e)); }
+    catch (e) { setError(errorText(t, e, 'funds')); }
   };
 
   if (!canView) return null;
@@ -398,7 +460,7 @@ function Adjustments({ canView }: { canView: boolean }) {
         </Space>
       </Modal>
       <Modal open={!!detail} title={t('funds.adjDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
-        {detail && <pre data-testid="adjustment-detail">{JSON.stringify(detail, null, 2)}</pre>}
+        {detail && <FieldList testId="adjustment-detail" fields={adjFields(t, detail)} />}
       </Modal>
     </>
   );
@@ -455,14 +517,14 @@ function DepositExceptions({ canView }: { canView: boolean }) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
       if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     } finally { if (live()) setLoading(false); }
   }, [t, canView, status, span, latest]);
   useEffect(() => { void load(); }, [load]);
 
   const claim = async (r: DepRow) => {
     try { await api(`/api/admin/funds/deposit-exceptions/${r.id}/claim`, {}); await load(); }
-    catch (e) { setError(errorText(t, e)); }
+    catch (e) { setError(errorText(t, e, 'funds')); }
   };
   const submit = async (reason: string) => {
     if (!action) return;
@@ -623,7 +685,7 @@ function Funds({ canView }: { canView: boolean }) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
       if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     } finally {
       if (live()) setLoading(false);
     }
@@ -635,7 +697,7 @@ function Funds({ canView }: { canView: boolean }) {
     try {
       setDetail(await api<Row>(`${URL}/${r.id}`));
     } catch (e) {
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     }
   };
 
@@ -690,7 +752,7 @@ function Funds({ canView }: { canView: boolean }) {
         {next && <Button onClick={() => void load(next)} loading={loading} disabled={loading}>{t('funds.more')}</Button>}
       </div>
       <Modal open={!!detail} title={t('funds.detail')} footer={null} onCancel={() => setDetail(null)}>
-        {detail && <pre data-testid="fund-detail">{JSON.stringify(detail, null, 2)}</pre>}
+        {detail && <FieldList testId="fund-detail" fields={transferFields(t, detail as unknown as Record<string, unknown>)} />}
       </Modal>
       <ReasonModal
         open={!!mark}

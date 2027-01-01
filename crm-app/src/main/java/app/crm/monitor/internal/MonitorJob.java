@@ -13,12 +13,14 @@ class MonitorJob {
   private final RestorePendingCheck restore;
   private final SyncStaleCheck syncStale;
   private final RegisterLimitCheck registerLimit;
+  private final JobStaleCheck jobStale;
 
-  MonitorJob(MonitorService service, RestorePendingCheck restore, SyncStaleCheck syncStale, RegisterLimitCheck registerLimit) {
+  MonitorJob(MonitorService service, RestorePendingCheck restore, SyncStaleCheck syncStale, RegisterLimitCheck registerLimit, JobStaleCheck jobStale) {
     this.service = service;
     this.restore = restore;
     this.syncStale = syncStale;
     this.registerLimit = registerLimit;
+    this.jobStale = jobStale;
   }
 
   @Scheduled(fixedDelayString = "${crm.monitor.poll-ms:60000}", initialDelayString = "${crm.monitor.initial-delay-ms:60000}")
@@ -27,5 +29,6 @@ class MonitorJob {
     restore.runOnce();
     syncStale.runOnce();
     registerLimit.runOnce();
+    jobStale.runOnce();
   }
 }

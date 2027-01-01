@@ -54,7 +54,7 @@ class SettlementJobRegisteredTest {
   @DisplayName("B6-1：SettlementJob 一轮只预建今天、明天的日闸，不补拉、不结（结前一天是夜间任务链第 ①、② 步）")
   void onlyPreparesGates() {
     app.crm.rebate.api.SettlementOps ops = org.mockito.Mockito.mock(app.crm.rebate.api.SettlementOps.class);
-    new SettlementJob(ops).run();
+    new SettlementJob(ops, new app.crm.common.monitor.JobRuns(java.time.Clock.systemUTC()), 60_000L, 60_000L).run();
     org.mockito.Mockito.verify(ops).prepareGates();
     org.mockito.Mockito.verifyNoMoreInteractions(ops);
   }

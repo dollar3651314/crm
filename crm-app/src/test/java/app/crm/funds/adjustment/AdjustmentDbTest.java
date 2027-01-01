@@ -118,6 +118,9 @@ class AdjustmentDbTest {
     assertThat(jdbc.queryForList("SELECT type FROM fund_tx WHERE customer_id=?", String.class, c))
         .containsExactly("ADJUSTMENT");
     assertThat(jdbc.queryForList("SELECT event FROM customer_notice WHERE customer_id=? AND event='E-18'", String.class, c)).hasSize(1);
+    // crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：员工写的原因不进客户站内信
+    assertThat(jdbc.queryForObject("SELECT CONCAT(body_zh, '|', body_en) FROM customer_notice WHERE customer_id=? AND event='E-18'", String.class, c))
+        .contains("人工调整 +20.00 USDT").doesNotContain("补偿").doesNotContain("原因");
 
     // 后台 B3（crm-batch-b#2，Amos 01-01 定，同资金第 11 条）：审批通过不覆盖员工写的原因；后台调账详情、调账列表、资金流水详情都显示它，"调账审批通过"只进状态变更审计
     assertThat(jdbc.queryForObject("SELECT reason FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("补偿");
