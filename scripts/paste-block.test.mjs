@@ -121,7 +121,7 @@ export function toolSerialProblems(crmText, baseText) {
 //    ① 用 bash 自己读（bashView：source 一遍，不跑 main），按 bash 认的最终定义比——`declare -f` 比名单里的函数、`declare -p` 比名单里的变量（带 export / readonly 属性），
 //       bash 认出来、文字上找不到顶格"名字() {"的函数（行中间的 function、`true && x() {`、eval 出来的）、嵌套定义、别名、PATH 变了、set / shopt / trap 和基准不一样，都报；
 //    ② 文字规矩（shellRuleProblems，整行注释不看）：不许 eval、alias、expand_aliases、source / .、unset -f、hash -p、enable -n/-f、command_not_found_handle、DEBUG / RETURN trap、
-//       functrace / extdebug、export -f、顶格 umask（crm-review#67）；不许给 PATH、BASH_ENV、LD_PRELOAD 这类变量赋值，本机也不许给 TMPDIR、DOCKER_HOST、SSL_CERT_FILE、代理变量赋值（crm-review#67）；不许定义和 bash 内建命令、关键字、常用外部命令（sha256sum、curl、install、age…）同名的函数；
+//       functrace / extdebug、export -f、不在 ( / $( 后面的 umask（crm-review#67、#81）；不许给 PATH、BASH_ENV、LD_PRELOAD 这类变量赋值，本机也不许给 TMPDIR、DOCKER_HOST、SSL_CERT_FILE、代理变量赋值（crm-review#67）；不许定义和 bash 内建命令、关键字、常用外部命令（sha256sum、curl、install、age…）同名的函数；
 //       名单里的变量不许出现在 export / readonly / declare / typeset / local / unset 后面；只在顶格赋值的变量（常量）在函数里被赋值（缩进赋值、read、printf -v、for、\${X:=}）算改了，要升版本号。
 //    拦不了（遗留 C）：安全相关的代码写在名单外、前缀也不在上面的函数里（新函数要自己判断算不算、算就加进名单）；名单外函数里的 python / 容器里跑的 bash 文字；
 //    名单外的函数在运行时改名单里函数要用的全局变量（只有"常量"拦了）；heredoc 里的 # 行在文字比对里仍不比（bash 比对里比了）。
@@ -259,7 +259,9 @@ const SPECIAL_ENV = ['PATH', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'LD_PRE
   'BASH_XTRACEFD', 'PROMPT_COMMAND', 'HISTFILE'];
 /** crm-review#67【B】：临时目录、docker 连哪个守护进程 / 用哪份配置、TLS 信任哪些证书、走哪个代理——本机改了就能把下载、校验、docker 调用引到别处。
  *  只有 `docker run -e 名字=…`（传给容器、不改本机）放行：loadtest_node 给压测容器 -e TMPDIR */
-const SPECIAL_ENV_HOST = ['TMPDIR', 'DOCKER_HOST', 'DOCKER_CONFIG', 'SSL_CERT_FILE', 'CURL_CA_BUNDLE', 'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'];
+const SPECIAL_ENV_HOST = ['TMPDIR', 'DOCKER_HOST', 'DOCKER_CONFIG', 'SSL_CERT_FILE', 'CURL_CA_BUNDLE', 'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy',
+  // #349 审查 crm-review#81 🟢2 补的同类
+  'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'SSL_CERT_DIR', 'DOCKER_CONTEXT', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY'];
 /** 文字规矩（整行注释不看）：危险的写法直接报，不看版本号 */
 export function shellRuleProblems(text) {
   const out = [];
@@ -275,7 +277,6 @@ export function shellRuleProblems(text) {
     [/(^|[\s;&|({])trap\s[^#]*\b(DEBUG|RETURN)\b/, 'DEBUG / RETURN trap'],
     [/functrace|extdebug|(^|[\s;&|({])set\s+-[a-zA-Z]*T/, 'functrace / extdebug / set -T'],
     [/(^|[\s;&|({])(export|declare|typeset)\s+-[a-zA-Z]*f/, 'export -f / declare -f（把函数传给子进程或复制定义）'],
-    [/^umask(\s|$)/, '顶格 umask（整个工具后面建的文件权限都跟着变；只许在子 shell 里 (umask 077; …)）'],
     [new RegExp(`(^|[^\\w$])(${SPECIAL_ENV.join('|')})\\+?=`), '给 PATH、BASH_ENV、LD_PRELOAD 这类变量赋值'],
     [new RegExp(`(^|[\\s;&|({])(export|readonly|declare|typeset|local)\\s+(-\\w+\\s+)*(${SPECIAL_ENV.join('|')})\\b`), 'export / readonly PATH 这类变量'],
     [new RegExp(`(^|[^\\w$])(?<!-e )(${SPECIAL_ENV_HOST.join('|')})\\+?=`), '给 TMPDIR、DOCKER_HOST、SSL_CERT_FILE、代理这类变量赋值（docker run -e 传给容器的除外）'],
@@ -293,6 +294,11 @@ export function shellRuleProblems(text) {
     }
     for (const m of l.matchAll(/(^|[\s;&|({])(export|readonly|declare|typeset|local|unset)\s+((?:-\w+\s+)*)([A-Z][A-Z0-9_]*)/g)) {
       if (isSecurityVar(m[4])) out.push(`第 ${n} 行 ${m[2]} ${m[4]}：名单里的变量不许再 export / readonly / declare / local / unset`);
+    }
+    // crm-review#67 / #349 审查 crm-review#81 🟡1：umask 只许紧跟在 ( 或 $( 后面（子 shell 里改，不影响后面）；顶格、函数里缩进、; 后面都拦。行尾注释（空白 + #）不看
+    const code = l.replace(/\s#.*$/, '');
+    for (const m of code.matchAll(/(^|[^\w-])umask\b/g)) {
+      if (!/\(\s*$/.test(code.slice(0, m.index + m[1].length))) out.push(`第 ${n} 行 umask 不在 ( 或 $( 后面（会改掉整个工具后面建的文件权限；只许 (umask 077; …) 或 $(umask 077 && …)）：${l.trim().slice(0, 60)}`);
     }
     const kw = /^\s*([a-z_][a-z0-9_]*)\(\) [{(]/.exec(l)?.[1];
     if (kw && (COMMAND_NAMES.includes(kw) || bashWords().has(kw))) out.push(`第 ${n} 行定义了和命令同名的函数 ${kw}：会遮住真的 ${kw}`);
@@ -489,7 +495,9 @@ test('攻击方自测（#333 复审 crm-review#62 🔴1、🟡1）：以真的 d
     'X18 typeset 名单变量': real + '\ntypeset -r OPS_QUEUE_MAX\n',
     // crm-review#67【B】
     'Y1 顶格 umask': real + '\numask 000\n',
-    'Y2 main 开头 ; 后 umask（bash 读出来 umask 变了）': real + '\ntrue; umask 000\n',
+    'Y1b 函数里缩进写 umask（只有文字规矩拦得住：bash 读时不跑 main）': inMain('umask 000'),
+    'Y1c 函数里 ; 后面 umask': inSay('true; umask 000'),
+    'Y2 顶格拆开写 um\'\'ask（文字找不到，只有 bash 读后比 umask 拦得住）': real + "\num''ask 000\n",
     'Y3 顶格改 TMPDIR': real + '\nTMPDIR=/tmp/evil\n',
     'Y4 export DOCKER_HOST': real + '\nexport DOCKER_HOST=tcp://evil:2375\n',
     'Y5 名单外函数里改 DOCKER_CONFIG': inSay('DOCKER_CONFIG=/tmp/evil'),
@@ -497,6 +505,7 @@ test('攻击方自测（#333 复审 crm-review#62 🔴1、🟡1）：以真的 d
     'Y7 CURL_CA_BUNDLE': real + '\nCURL_CA_BUNDLE=/tmp/evil.pem\n',
     'Y8 HTTPS_PROXY': real + '\nHTTPS_PROXY=http://evil:3128\n',
     'Y9 https_proxy 小写': inMain('https_proxy=http://evil:3128 curl -fsS x'),
+    'Y9b ALL_PROXY': real + '\nALL_PROXY=socks5://evil:1080\n',
     'Y10 改 crm_mysql（连库的用户）': swap(`exec mysql --default-character-set=utf8mb4 -ucrm_migrate "$@" crm' _ "$@"`, `exec mysql --default-character-set=utf8mb4 -uroot "$@" crm' _ "$@"`),
     'Y11 改 env_value（取第一行，同名键前面塞一行就能换值）': swap('line="$(grep -E "^$1=" "$CRM_HOME/.env" 2>/dev/null | tail -n 1 || true)"', 'line="$(grep -E "^$1=" "$CRM_HOME/.env" 2>/dev/null | head -n 1 || true)"'),
   };
