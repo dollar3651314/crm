@@ -267,7 +267,7 @@ class SameNoDealsDbTest {
     org.mockito.Mockito.doThrow(new org.springframework.dao.DataAccessResourceFailureException("发件箱写失败（测试注入）")).when(bad)
         .alertList(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     return new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, bad, restoreGate, sysParams,
-        restrictions);
+        restrictions, mtAlerts);
   }
 
   long manualAudits(long id) {
