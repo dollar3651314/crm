@@ -132,4 +132,46 @@ class ReconDiffsDbTest {
       assertThat(jdbc.queryForObject("SELECT seen_count FROM recon_diff WHERE ref_no = ?", Integer.class, ev)).as("第 %d 轮", round).isEqualTo(8);
     }
   }
+
+  @Autowired
+  org.springframework.transaction.PlatformTransactionManager txm;
+
+  private ReconDiffs.NewDiff conflict(LocalDate day, String deal, String detail) {
+    return new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_MT5, ReconDiffs.DEAL_CONFLICT, deal, null, null, null, null, null, detail);
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1（遗留 返佣与IB B1）：成交内容冲突两轮同时算出同一个 #n（另一轮先提交、本轮的快照看不到）——本轮换成 #n+1 另记一条，不丢；内容一样的按又见到一次")
+  void contentConflictRaceTakesNextNumber() {
+    LocalDate day = LocalDate.of(2026, 12, 17);
+    String deal = String.valueOf(900_000_000L + (System.nanoTime() % 100_000_000L));
+    assertThat(diffs.recordContentConflict(conflict(day, deal, "内容 A"))).isEqualTo(deal);
+    var outer = new org.springframework.transaction.support.TransactionTemplate(txm);
+    var inner = new org.springframework.transaction.support.TransactionTemplate(txm);
+    inner.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    String[] got = new String[2];
+    outer.executeWithoutResult(s -> {
+      // 本轮先读一次，定下快照（只看得到 deal 那一条）
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no LIKE ?", Long.class, deal + "%")).isEqualTo(1);
+      // 另一轮（另一个连接）先记了内容 B，拿走 deal#2 并提交
+      inner.executeWithoutResult(s2 -> got[0] = diffs.recordContentConflict(conflict(day, deal, "内容 B")));
+      // 本轮内容 C：快照里看不到 #2，也会算出 #2——撞键后要换 #3
+      got[1] = diffs.recordContentConflict(conflict(day, deal, "内容 C"));
+    });
+    assertThat(got).containsExactly(deal + "#2", deal + "#3");
+    assertThat(jdbc.queryForList("SELECT CONCAT(ref_no, '=', detail) FROM recon_diff WHERE ref_no LIKE ? ORDER BY id", String.class, deal + "%"))
+        .containsExactly(deal + "=内容 A", deal + "#2=内容 B", deal + "#3=内容 C");
+
+    // 同样的竞争，但本轮的内容和另一轮一样：不另记，按又见到一次（seen_count + 1），返回 null（不再提醒）
+    outer.executeWithoutResult(s -> {
+      jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no LIKE ?", Long.class, deal + "%");
+      inner.executeWithoutResult(s2 -> got[0] = diffs.recordContentConflict(conflict(day, deal, "内容 D")));
+      got[1] = diffs.recordContentConflict(conflict(day, deal, "内容 D"));
+    });
+    assertThat(got[0]).isEqualTo(deal + "#4");
+    assertThat(got[1]).isNull();
+    assertThat(jdbc.queryForObject("SELECT seen_count FROM recon_diff WHERE ref_no = ?", Integer.class, deal + "#4")).isEqualTo(2);
+    assertThat(rows(deal + "#5")).isZero();
+    jdbc.update("DELETE FROM recon_diff WHERE ref_no LIKE ?", deal + "%");
+  }
 }

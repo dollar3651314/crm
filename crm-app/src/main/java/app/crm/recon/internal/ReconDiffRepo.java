@@ -61,11 +61,7 @@ class ReconDiffRepo implements ReconDiffs {
   public boolean recordWithoutCustomer(NewDiff d) {
     Objects.requireNonNull(d, "diff");
     if (d.customerId() != null) throw new IllegalArgumentException("recordWithoutCustomer 只给认不出客户的差异用");
-    if (d.serverDay() == null) throw new IllegalArgumentException("差异的服务器日不能为空");
-    if (d.party() == null || !PARTIES.contains(d.party())) throw new IllegalArgumentException("对账方只许 " + PARTIES);
-    if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
-    if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
-    if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+    checkNoCustomer(d);
     LocalDateTime now = ClockConfig.utc(clock);
     int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
             + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw, party_volume_raw, ib_id)"
@@ -88,7 +84,47 @@ class ReconDiffRepo implements ReconDiffs {
       return null;
     }
     String ref = last.isEmpty() ? d.refNo() : d.refNo() + "#" + (copyNo((String) last.get(0).get("ref_no")) + 1);
-    return recordWithoutCustomer(withRef(d, ref)) ? ref : null;
+    // crm-batch-b#1（遗留 返佣与IB B1）：租约失效时两轮同时算出同一个 #n。以前用"撞键就累加次数"的写法，后写的那份内容不同也被当成同一条、丢了；
+    // 现在只插新行：撞键时锁定读那一行（读最新提交的，不用本事务的快照），内容一样就按"又见到一次"，不一样就换 #n+1 再插
+    for (int i = 0; i < CONFLICT_RETRIES; i++) {
+      try {
+        insertNew(withRef(d, ref));
+        return ref;
+      } catch (org.springframework.dao.DuplicateKeyException dup) {
+        List<String> taken = jdbc.queryForList("SELECT detail FROM recon_diff WHERE server_day = ? AND party = ? AND diff_type = ? AND ref_no = ? FOR SHARE",
+            String.class, d.serverDay(), d.party(), d.type(), ref);
+        if (!taken.isEmpty() && Objects.equals(taken.get(0), clip(d.detail(), 500))) {
+          recordWithoutCustomer(withRef(d, ref));
+          return null;
+        }
+        ref = d.refNo() + "#" + (copyNo(ref) + 1);
+      }
+    }
+    throw new IllegalStateException("成交 " + d.refNo() + " 的内容冲突连续 " + CONFLICT_RETRIES + " 次撞上同一个关联号，没记上（下一轮再见到会补）");
+  }
+
+  /** 没有客户的差异的字段检查（{@link #recordWithoutCustomer}、{@link #insertNew} 共用） */
+  private static void checkNoCustomer(NewDiff d) {
+    if (d.serverDay() == null) throw new IllegalArgumentException("差异的服务器日不能为空");
+    if (d.party() == null || !PARTIES.contains(d.party())) throw new IllegalArgumentException("对账方只许 " + PARTIES);
+    if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
+    if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
+    if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+  }
+
+  /** 同一笔成交的内容冲突，撞关联号最多换几次号 */
+  static final int CONFLICT_RETRIES = 20;
+
+  /** 只插新行（不带 ON DUPLICATE KEY UPDATE）：关联号已被占时抛 {@link org.springframework.dao.DuplicateKeyException}。字段和 {@link #recordWithoutCustomer} 一样 */
+  private void insertNew(NewDiff d) {
+    if (d.customerId() != null) throw new IllegalArgumentException("内容冲突只给认不出客户的差异用");
+    checkNoCustomer(d);
+    LocalDateTime now = ClockConfig.utc(clock);
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
+            + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw, party_volume_raw, ib_id)"
+            + " VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,?,1,?,?,?,?)",
+        d.serverDay(), d.party(), d.type(), d.refNo(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
+        clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId());
   }
 
   /** deal号 → 1，deal号#n → n */
