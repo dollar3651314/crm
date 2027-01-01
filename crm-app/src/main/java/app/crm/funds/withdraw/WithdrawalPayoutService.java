@@ -357,10 +357,20 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private void alertQueryFailed(long id, RuntimeException cause) {
     try {
       String why = cause.getClass().getSimpleName();
+      // crm-review#79 🟢：正文带单号（财务按单号找单），取不到单号时只写 id
+      String txNo = null;
+      try {
+        WithdrawalRepo.Row row = repo.byId(id);
+        txNo = row == null ? null : row.txNo();
+      } catch (RuntimeException ignore) {
+        // 库连不上时提醒多半也写不进去，下面照样试一次
+      }
+      String which = txNo == null ? "出金单 id " + id : "出金单 " + txNo + "（id " + id + "）";
+      String whichEn = txNo == null ? "withdrawal id " + id : "withdrawal " + txNo + " (id " + id + ")";
       alerts.raiseMonitor(new app.crm.mtsync.api.MtAlerts.Alert(app.crm.mtsync.api.MtAlerts.Level.HIGH, QUERY_FAILED_ALERT, QUERY_FAILED_ALERT + ":" + id,
-          "出金查询处理出错（出金单 id " + id + "）", "Withdrawal status query failed (withdrawal id " + id + ")",
-          "定时查询 TopUP 出金状态时，出金单 id " + id + " 处理出错（" + why + "），这张单整张回滚、状态没变；其余单照常处理，这张下一轮会再查。一直出错请看应用日志。",
-          "While querying TopUP for withdrawal status, withdrawal id " + id + " failed (" + why + "). It was rolled back and its status is unchanged; the others"
+          "出金查询处理出错（" + which + "）", "Withdrawal status query failed (" + whichEn + ")",
+          "定时查询 TopUP 出金状态时，" + which + " 处理出错（" + why + "），这张单整张回滚、状态没变；其余单照常处理，这张下一轮会再查。一直出错请看应用日志。",
+          "While querying TopUP for withdrawal status, " + whichEn + " failed (" + why + "). It was rolled back and its status is unchanged; the others"
               + " went on as usual and this one will be queried again next round. If it keeps failing, check the application log."),
           java.util.Set.of(app.crm.alert.api.AlertCategory.UNK), false, null);
     } catch (RuntimeException alertError) {

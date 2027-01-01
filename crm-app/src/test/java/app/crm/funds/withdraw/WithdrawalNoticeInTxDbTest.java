@@ -349,6 +349,8 @@ class WithdrawalNoticeInTxDbTest {
       assertThat(notices("出金已退回钱包")).isEqualTo(1);
       assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isEqualTo(1);
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH'", Long.class, key1)).as("第一张记一条高级提醒").isEqualTo(1);
+      String txNo1 = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, id1);
+      assertThat(jdbc.queryForObject("SELECT title_zh FROM mt_alert WHERE open_key = ?", String.class, key1)).as("crm-review#79 🟢：带单号").contains(txNo1);
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, WithdrawalPayoutService.QUERY_FAILED_ALERT + ":" + id2))
           .isZero();
 

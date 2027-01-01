@@ -380,15 +380,25 @@ class NoticeInTxRebateDbTest extends CommissionCalcContractSupport {
     List<app.crm.ib.internal.IbApplyService.RowReq> rows = List.of(
         new app.crm.ib.internal.IbApplyService.RowReq(w.group, "Forex\\Major", "", List.of("1.00", "3.00", "4.00", "2.00")),
         new app.crm.ib.internal.IbApplyService.RowReq(w.group, "", w.gbp, List.of("1.00", "2.75", "4.25", "2.00")));
-    String no = (String) ibApply.submit(ctx, new app.crm.ib.internal.IbApplyService.SubmitReq(rina, cNo, null, rows, "做得好", java.util.UUID.randomUUID().toString()))
-        .get("no");
-    long aid = jdbc.queryForObject("SELECT id FROM approval WHERE approval_no = ?", Long.class, no);
-    now = now.plusSeconds(60);
-    clock.set(now);
-    tx(() -> center.claim(o1, aid));
+    java.util.function.Supplier<String> submit = () -> {
+      String n = (String) ibApply.submit(ctx, new app.crm.ib.internal.IbApplyService.SubmitReq(rina, cNo, null, rows, "做得好", java.util.UUID.randomUUID().toString()))
+          .get("no");
+      now = now.plusSeconds(60);
+      clock.set(now);
+      return n;
+    };
+    java.util.function.ToLongFunction<String> approvalId = n -> jdbc.queryForObject("SELECT id FROM approval WHERE approval_no = ?", Long.class, n);
+    // #177（12-23）之前建的单 payload 里没有 parentCustomer / parentIb：测试里把新单的这两项删掉来造
+    java.util.function.LongConsumer makeOld = id -> jdbc.update(
+        "UPDATE approval SET payload_json = JSON_REMOVE(payload_json, '$.parentCustomer', '$.parentIb') WHERE id = ?", id);
+    java.util.function.LongFunction<String> st = id -> jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, id);
 
+    // ① 新单（payload 带 parentCustomer）：领取、通过照常走到写通知（外层回滚 → 都没有）
+    String no1 = submit.get();
+    long a1 = approvalId.applyAsLong(no1);
+    tx(() -> center.claim(o1, a1));
     rolledBack(() -> {
-      center.approve(o1, aid);
+      center.approve(o1, a1);
       assertThat(e22(rina, "你已成为 IB")).isEqualTo(1);
       assertThat(e22(w.cCust, "新下级")).isEqualTo(1);
     });
@@ -396,20 +406,38 @@ class NoticeInTxRebateDbTest extends CommissionCalcContractSupport {
     assertThat(e22(rina, "你已成为 IB")).isZero();
     assertThat(e22(w.cCust, "新下级")).isZero();
     assertThat(mails(rina, TemplateKey.CUST_IB_APPROVED)).isZero();
-    // 上面那次是新单（payload 带 parentCustomer）：照常走到写通知，不受下面旧单处理的影响
+    // #347 审查 crm-review#79 🔴1：旧单照常能驳回（lockSubject 不拦）
+    makeOld.accept(a1);
+    tx(() -> center.reject(o1, a1, "材料不全"));
+    assertThat(st.apply(a1)).isEqualTo("REJECTED");
 
-    // #347 审查 crm-review#78 🟡1（主会话 01-01 选 B'）：#177（12-23）之前建的单 payload 里没有 parentCustomer / parentIb。
-    // 直接点通过 → 409 OLD_APPLY_RESAVE，什么都没做（审批状态、审计、站内信、IB 节点前后都不变）
-    jdbc.update("UPDATE approval SET payload_json = JSON_REMOVE(payload_json, '$.parentCustomer', '$.parentIb') WHERE id = ?", aid);
+    // ② 旧单、没领取：发起人照常能撤回
+    String no2 = submit.get();
+    long a2 = approvalId.applyAsLong(no2);
+    makeOld.accept(a2);
+    tx(() -> center.withdraw(zs, a2));
+    assertThat(st.apply(a2)).isEqualTo("WITHDRAWN");
+
+    // ③ 旧单、没领取：照常能领取；直接点通过 → 409 HANDLER_REJECTED（why = OLD_APPLY_RESAVE，后台按 why 取文案），
+    // 什么都没写（审批状态、审计、站内信、IB 节点前后都不变）
+    String no = submit.get();
+    long aid = approvalId.applyAsLong(no);
+    makeOld.accept(aid);
+    tx(() -> center.claim(o1, aid));
+    assertThat(st.apply(aid)).isEqualTo("CLAIMED");
     int auditsBefore = count("SELECT COUNT(*) FROM audit_log");
+    int stepsBefore = count("SELECT COUNT(*) FROM approval_step WHERE approval_id = ?", aid);
     int noticesBefore = count("SELECT COUNT(*) FROM customer_notice WHERE customer_id IN (?, ?)", rina, w.cCust);
-    org.assertj.core.api.Assertions.assertThatThrownBy(() -> tx(() -> center.approve(o1, aid))).isInstanceOfSatisfying(app.crm.common.error.BizException.class,
-        e -> assertThat(e.code()).isEqualTo("OLD_APPLY_RESAVE"));
-    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("CLAIMED");
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> tx(() -> center.approve(o1, aid))).isInstanceOfSatisfying(app.crm.common.error.BizException.class, e -> {
+      assertThat(e.code()).isEqualTo("HANDLER_REJECTED");
+      assertThat(e.extra()).containsEntry("why", "OLD_APPLY_RESAVE");
+    });
+    assertThat(st.apply(aid)).isEqualTo("CLAIMED");
     assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(auditsBefore);
+    assertThat(count("SELECT COUNT(*) FROM approval_step WHERE approval_id = ?", aid)).isEqualTo(stepsBefore);
     assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id IN (?, ?)", rina, w.cCust)).isEqualTo(noticesBefore);
     assertThat(count("SELECT COUNT(*) FROM ib_node WHERE customer_id = ?", rina)).isZero();
-    // 审核人在第 1 步点一次"保存"（上级没变）→ payload 补回上级节点和它的客户，之后照常能通过
+    // 领取人在第 1 步点一次"保存"（上级没变）→ payload 补回上级节点和它的客户，之后照常能通过
     var oCtx = new app.crm.admin.api.AdminContext(o1.staffId(), o1.name(), o1.emailLc(), "ops", o1.perms(), "127.0.0.1", "x", false, "ALL");
     int rev = count("SELECT rev FROM ib_application WHERE order_no = ?", no);
     ibApply.saveDraft(oCtx, no, new app.crm.ib.internal.IbApplyService.DraftReq(cNo, null, rows, rev));

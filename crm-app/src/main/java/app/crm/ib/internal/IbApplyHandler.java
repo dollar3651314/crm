@@ -104,12 +104,6 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     if (!payloadParent.isMissingNode() && !java.util.Objects.equals(payloadParent.isNull() ? null : payloadParent.asLong(), app.parentIbId())) {
       throw new BizException(409, "STATE_CHANGED", "申请单的上级刚被改过，请刷新后重试");
     }
-    // #347 审查 crm-review#78 🟡1（主会话 01-01 选 B'）：payload 里的 parentCustomer 是 #177（2026-12-23）才加的。更早建的单选了上级却没有这一项，
-    // 开头锁不到上级客户行，通过时给上级写"新下级"会抛错、整个回滚。这里不能先普通读去补（规则 15），也不能在申请单之后再锁客户行（锁顺序），
-    // 所以回 409、什么都没做：审核人在第 1 步点一次"保存"（IbApplyService#saveDraft 会把上级和它的客户号写回 payload）再通过
-    if (app.parentIbId() != null && parentCustomerOf(a) == null) {
-      throw new BizException(409, OLD_APPLY_RESAVE, "这是 2026-12-23 之前提交的旧申请，缺上级信息：请先在审核第 1 步点“保存”补上，再点通过");
-    }
     Optional<Conflict> conflict = Optional.empty();
     if (app.parentIbId() != null) {
       // 冲突表"IB 申请'通过'"一行只看链（所选上级那条链 = 链底是上级的链）和子树（所选上级在别人的子树里），所以 ibIds 给上级一个就够判；
@@ -160,6 +154,14 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   public void onApproved(Approval a, Reviewer by, Object subject) {
     Subject s = (Subject) subject;
     App app = s.app();
+    // #347 审查 crm-review#78 🟡1 / crm-review#79 🔴1（主会话 01-01 选 B'）：payload 里的 parentCustomer 是 #177（2026-12-23）才加的。更早建的单选了上级却没有这一项，
+    // lockSubject 锁不到上级客户行，往下给上级写"新下级"会抛错。lockSubject 里不能先普通读去补（规则 15），也不能在申请单之后再锁客户行（锁顺序）；
+    // 也不能在 lockSubject 里拦（领取、释放、驳回、撤回、挂起都先走它，会一起挡住）。只在"通过"这里拦：第一句、什么都还没写，
+    // 审批中心包成 409 HANDLER_REJECTED（why = OLD_APPLY_RESAVE）、整个回滚。审核人在第 1 步点一次"保存"（IbApplyService#saveDraft 会补 payload）再通过。
+    // a 是审批中心锁住的审批单、app 是 lockSubject 锁住的申请单，都不是普通读
+    if (app.parentIbId() != null && parentCustomerOf(a) == null) {
+      throw new BizException(409, OLD_APPLY_RESAVE, "这是 2026-12-23 之前提交的旧申请，缺上级信息：请在 IB 申请页审核第 1 步点“保存”补上，再点通过");
+    }
     if (!IbApplyRepo.PENDING.equals(app.status())) throw new BizException(409, "NOT_PENDING", "这张申请已经不在审核中");
     if (!s.customer().kycVerified()) throw new BizException(409, "NOT_VERIFIED", "客户还没认证");
     if (s.conflict().isPresent()) {
