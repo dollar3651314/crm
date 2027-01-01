@@ -47,8 +47,8 @@ public class WithdrawalRejudgeService {
   }
 
   public Map<String, Object> rejudge(AdminContext ctx, long diffId, String reason) {
-    ReconDiffs.Diff d = diffs.find(diffId);
-    if (d == null) throw new BizException(404, "NOT_FOUND", "没有这条差异");
+    // 先核数据范围，再做跟这条差异有关的检查（crm-batch-b#1：以前先判类型、领取人，范围外的单号能按 409 探出存在）
+    ReconDiffs.Diff d = diffs.findVisible(ctx, diffId, "POST /api/admin/recon/diffs/{id}/rejudge");
     if (!ReconDiffs.PARTY_TOPUP.equals(d.party()) || !ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())) {
       throw new BizException(409, "DIFF_METHOD", "只有\"出金已退回钱包后 TopUP 又付了\"的差异能改判已完成");
     }
