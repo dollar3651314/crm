@@ -467,19 +467,15 @@ public class SystemParams {
   }
 
   private static Integer intOrNull(String v, int min, int max) {
-    if (v == null || v.isEmpty() || v.length() > 9 || !v.chars().allMatch(Character::isDigit)) return null;
+    if (v == null || v.isEmpty() || v.length() > 9 || !v.chars().allMatch(c -> c >= '0' && c <= '9')) return null;
     int n = Integer.parseInt(v);
     return n < min || n > max ? null : n;
   }
 
   private static BigDecimal moneyOrNull(String v, boolean whole) {
-    if (v == null || v.isEmpty() || v.length() > 20) return null;
-    BigDecimal m;
-    try {
-      m = new BigDecimal(v);
-    } catch (NumberFormatException e) {
-      return null;
-    }
+    // 严格写法（crm-accept-fix#1：科学计数、全角数字都不算，和资金入口同一个 Amounts.wellFormed）
+    if (v == null || v.isEmpty() || v.length() > 20 || !app.crm.common.money.Amounts.wellFormed(v)) return null;
+    BigDecimal m = new BigDecimal(v);
     if (m.signum() <= 0 || m.compareTo(AMOUNT_MAX) > 0) return null;
     if (whole) {
       if (m.stripTrailingZeros().scale() > 0) return null;

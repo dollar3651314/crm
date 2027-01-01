@@ -372,8 +372,9 @@ class StaffAuthRepo {
   // ---------------------------------------------------------------- 禁用、改角色、角色管理（第 1 批 D1）
 
   /** 禁用：在职 → 已禁用（条件更新） */
-  boolean disable(long id) {
-    return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = 'ACTIVE'", id) == 1;
+  /** 在职 / 已邀请 → 已禁用（from 是锁住时读到的状态，条件更新再核一遍；已邀请的也能禁用，crm-accept-fix#1） */
+  boolean disable(long id, String from) {
+    return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = ?", id, from) == 1;
   }
 
   /**

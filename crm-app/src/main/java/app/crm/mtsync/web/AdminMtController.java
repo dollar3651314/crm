@@ -207,8 +207,10 @@ public class AdminMtController {
       args.add(group);
     }
     if (keyword != null && !keyword.isBlank()) {
-      where.append(" AND (c.customer_no LIKE ? OR c.name LIKE ? OR CAST(a.login AS CHAR) LIKE ?)");
-      String like = "%" + keyword.strip() + "%";
+      String e = app.crm.common.web.Like.ESCAPE;
+      where.append(" AND (c.customer_no LIKE ?" + e + " OR c.name LIKE ?" + e + " OR CAST(a.login AS CHAR) LIKE ?" + e + ")");
+      // % _ 按字面找（crm-accept-fix#1 🟢1）
+      String like = "%" + app.crm.common.web.Like.escape(keyword.strip()) + "%";
       args.add(like);
       args.add(like);
       args.add(like);

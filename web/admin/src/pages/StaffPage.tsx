@@ -397,7 +397,7 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
           onOk={(reason) => post('resend-invite', { reason, confirm: true }, t('staff.resendDone'))()} />
       )}
       {modal === 'disable' && (
-        <ReasonModal open title={t('staff.disableTitle', { name: r.name })} warn={t('staff.disableWarn')} okText={t('staff.disable')} onCancel={close} onRefresh={refresh}
+        <ReasonModal open title={t('staff.disableTitle', { name: r.name })} warn={t(r.status === 'INVITED' ? 'staff.disableWarnInvited' : 'staff.disableWarn')} okText={t('staff.disable')} onCancel={close} onRefresh={refresh}
           onOk={(reason) => post('disable', { reason, confirm: true }, t('staff.disableDone', { name: r.name }))()} />
       )}
       {modal === 'restore' && (

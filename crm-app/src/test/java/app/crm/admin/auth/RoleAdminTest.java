@@ -445,14 +445,17 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, f9.id())).isEqualTo(roleId("fn"));
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("不是 ★ 被拒，不记\"越权·★\"").isEqualTo(stars0 + 2);
-    // 禁用：原因必填；已邀请的不能禁用；禁用后再禁用 409；恢复后原密码 + 2FA 能登录
+    // 禁用：原因必填；已邀请的也能禁用（crm-accept-fix#1 整体验收 🟡2 改了要求：以前这里断言"已邀请的不能禁用 409 NOT_ACTIVE"，现在能禁用、记一条禁用审计，
+    // 链接作废等细节在 StaffInviteDisableTest）；禁用后再禁用 409；恢复后原密码 + 2FA 能登录
     postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req("confirm", false), saC).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("CONFIRM_REQUIRED"));
     assertThat(stOf(f9.id())).isEqualTo("ACTIVE");
-    Staff inv = staff("fn", "INV1", "INVITED");
-    postJson("/api/admin/staff/" + inv.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
-    assertThat(stOf(inv.id())).isEqualTo("INVITED");
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    Staff inv = staff("fn", "INV1", "INVITED");
+    postJson("/api/admin/staff/" + inv.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isOk());
+    assertThat(stOf(inv.id())).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits + 1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '禁用' AND object_id = ?", String.valueOf(inv.id()))).isOne();
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("不是 ★ 被拒，不记\"越权·★\"").isEqualTo(stars0 + 2);
     Cookie f9C = login(f9, OFFICE_IP);
     // f9 是直接插库造的（没走邀请）：补一条用掉的邀请，表示激活过

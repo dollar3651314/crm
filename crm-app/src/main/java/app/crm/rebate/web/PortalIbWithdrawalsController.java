@@ -60,12 +60,9 @@ public class PortalIbWithdrawalsController {
     return row(service.cancel(PortalCustomerId.current(), requestId, ClientIp.of(req)));
   }
 
+  /** 严格写法（crm-accept-fix#1：科学计数、全角数字都拒，400 AMOUNT_INVALID reason=FORMAT） */
   private static BigDecimal amount(String s) {
-    try {
-      return new BigDecimal(s == null ? "" : s.strip());
-    } catch (RuntimeException e) {
-      throw new BizException(400, "AMOUNT_INVALID", "金额格式不对");
-    }
+    return app.crm.common.money.Amounts.parse(s);
   }
 
   private Map<String, Object> row(CommissionWithdrawalRepo.Row r) {
