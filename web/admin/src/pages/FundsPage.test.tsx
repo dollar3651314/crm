@@ -492,6 +492,24 @@ test('crm-batch-b#1（遗留 资金 B6）：资金单、调账详情按字段（
   expect(af[i18n.t('funds.adjWallet')]).toBe(i18n.t('funds.adjWalletKind.COMMISSION'));
 });
 
+test('第 7 批 B7-4 ②（crm-batch-b#5）首页待办"调账执行失败"点进来（?tab=adjust&status=EXEC_FAILED）：第一次请求就按执行失败筛，状态下拉和那一行都显示"执行失败·可用不足（回财务处理）"；不认识的 status 不带', async () => {
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07'] };
+  const f = loggedIn({
+    '/api/admin/funds/adjustments?size=20&span=30d&status=EXEC_FAILED': () => json({ items: [{ ...ADJ, status: 'EXEC_FAILED', direction: 'SUBTRACT' }], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/adjustments?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+  }, FIN2);
+  const adjCalls = () => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/funds/adjustments?'));
+  const view = render(<MemoryRouter initialEntries={['/funds?tab=adjust&status=EXEC_FAILED']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  expect(adjCalls()[0]).toBe('/api/admin/funds/adjustments?size=20&span=30d&status=EXEC_FAILED');
+  expect(screen.getAllByText('执行失败·可用不足（回财务处理）').length).toBeGreaterThanOrEqual(2); // 下拉框里选中的 + 表格里那一行
+  view.unmount();
+  f.mockClear();
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust&status=BOGUS']}><Providers><App /></Providers></MemoryRouter>);
+  await waitFor(() => expect(adjCalls()).toContain('/api/admin/funds/adjustments?size=20&span=30d'), LONG);
+  expect(adjCalls().some((u) => u.includes('status='))).toBe(false);
+});
+
 test('#327 审查 crm-review#57 🟡2：出金详情逐个字段（去掉地址、进入状态不明的时间等任何一格都红）', () => {
   const t = ((k: string) => k) as unknown as (k: string, o?: Record<string, unknown>) => string;
   const d = {
@@ -508,4 +526,47 @@ test('#327 审查 crm-review#57 🟡2：出金详情逐个字段（去掉地址�
     ['funds.wdF.sentAt', '2026-12-18 08:01:00'], ['funds.wdF.unknownAt', '2026-12-18 08:02:00'], ['funds.wdF.refundedAt', '2026-12-19 09:00:00'],
     ['funds.wdF.refundedBy', '李四'],
   ]);
+});
+
+test('#346 复审 crm-review#83 🟡1：执行失败的调账详情有"已核（附说明）"：说明空着点 → 提示、不发请求；写了说明 → 发 note、显示谁核的和说明；已完成的单没有这块', async () => {
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07'] };
+  const row = { ...ADJ, status: 'EXEC_FAILED', direction: 'SUBTRACT' };
+  let acked = false;
+  const f = loggedIn({
+    '/api/admin/funds/adjustments?size=20&span=30d&status=EXEC_FAILED': () => json({ items: [row], total: 1, size: 20, next: null, stats: {} }),
+    [`/api/admin/funds/adjustments/${ADJ.id}`]: () => json({ ...row, execFailedAck: acked ? { actorName: '财务甲', at: '2027-01-01 10:00:00', reason: '已补发 ADJ-2' } : null }),
+    [`/api/admin/funds/adjustments/${ADJ.id}/ack-exec-failed`]: () => {
+      acked = true;
+      return json({ ...row, execFailedAck: { actorName: '财务甲', at: '2027-01-01 10:00:00', reason: '已补发 ADJ-2' } });
+    },
+  }, FIN2);
+  const ackCalls = () => f.mock.calls.filter(([u]) => u === `/api/admin/funds/adjustments/${ADJ.id}/ack-exec-failed`);
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust&status=EXEC_FAILED']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  await userEvent.click(await screen.findByTestId('adj-ack-btn', {}, LONG));
+  expect(await screen.findByText('请写说明')).toBeInTheDocument();
+  expect(ackCalls()).toHaveLength(0);
+  await userEvent.type(screen.getByTestId('adj-ack-note'), '  已补发 ADJ-2 ');
+  await userEvent.click(screen.getByTestId('adj-ack-btn'));
+  expect(await screen.findByTestId('adj-ack-info', {}, LONG)).toHaveTextContent('已核：财务甲，2027-01-01 10:00:00：已补发 ADJ-2');
+  expect(ackCalls()).toHaveLength(1);
+  expect(JSON.parse(String((ackCalls()[0][1] as RequestInit).body))).toEqual({ note: '已补发 ADJ-2' });
+  expect(screen.queryByTestId('adj-ack-btn')).toBeNull();
+});
+
+test('#346 复审 crm-review#83 🟡1：不是执行失败的调账（已完成）详情里没有"已核"', async () => {
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07'] };
+  loggedIn({
+    '/api/admin/funds/adjustments?size=20&span=30d': () => json({ items: [{ ...ADJ, status: 'DONE' }], total: 1, size: 20, next: null, stats: {} }),
+    [`/api/admin/funds/adjustments/${ADJ.id}`]: () => json({ ...ADJ, status: 'DONE', execFailedAck: null }),
+  }, FIN2);
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  expect(await screen.findByTestId('adjustment-detail', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('adj-ack-btn')).toBeNull();
+  expect(screen.queryByTestId('adj-ack-info')).toBeNull();
 });

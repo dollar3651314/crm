@@ -460,3 +460,19 @@ test('成交时刻只到秒（后端带毫秒）；"未配返佣"标签页状态
   table = screen.getByRole('table');
   expect(within(table).getByText('未配返佣')).toBeInTheDocument();
 });
+
+test('第 7 批 B7-2 ④（crm-batch-b#5）提佣单"审批通过·等恢复确认"（APPROVED_WAITING）：列表写中文、状态筛选里有这一项并按它发请求', async () => {
+  const user = setupUser();
+  const base = '/api/admin/commission/withdrawals?size=20&span=30d';
+  const pg = (items: object[]) => json({ items, total: items.length, size: 20, next: null, stats: { from: '2026-11-10', to: '2026-12-09' } });
+  const item = { id: 5, txNo: 'CWD-5', ibNo: 'C000005', ibName: 'IB5', status: 'APPROVED_WAITING', amount: '6.00', createdAt: '2026-12-01T08:00:00', updatedAt: '2026-12-01T08:00:00' };
+  const f = loggedIn({ [base]: () => pg([item]), [`${base}&status=APPROVED_WAITING`]: () => pg([item]) }, { ...ME, perms: ['FY-05', 'SP-07'] });
+  renderAt('/commission?tab=withdrawals');
+  expect(await screen.findByText('已通过·等执行（恢复数据确认后自动执行）', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByText('APPROVED_WAITING')).toBeNull();
+  await user.click(screen.getByRole('combobox', { name: '状态' }));
+  const opts = await screen.findAllByTitle('已通过·等执行（恢复数据确认后自动执行）', {}, LONG);
+  await user.click(opts[opts.length - 1]);
+  await user.click(screen.getByRole('button', { name: /查\s*询/ }));
+  await waitFor(() => expect(f.mock.calls.map(([u]) => String(u))).toContain(`${base}&status=APPROVED_WAITING`), LONG);
+});

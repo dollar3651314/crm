@@ -16,7 +16,8 @@ interface Row { id: number; txNo: string; ibNo: string; ibName: string | null; s
 interface Page { items: Row[]; total: number; size: number; next: string | null; stats?: { from?: string | null; to?: string } }
 interface Filter { ibNo: string; status: string }
 const EMPTY: Filter = { ibNo: '', status: '' };
-const COLOR: Record<string, string> = { PENDING: 'gold', DONE: 'green', REJECTED: 'red', WITHDRAWN: 'default' };
+// APPROVED_WAITING：第 7 批 B7-2 ④（crm-batch-b#5）审批通过、恢复数据待确认，确认后自动执行
+const COLOR: Record<string, string> = { PENDING: 'gold', APPROVED_WAITING: 'blue', DONE: 'green', REJECTED: 'red', WITHDRAWN: 'default' };
 
 export function CommissionWithdrawalsTab() {
   const { t } = useTranslation();
@@ -102,7 +103,7 @@ export function CommissionWithdrawalsTab() {
         <Input aria-label={t('comm.ibNo')} placeholder={t('comm.ibNo')} style={{ width: 150 }} value={draft.ibNo}
           onChange={(e) => setDraft({ ...draft, ibNo: e.target.value })} onPressEnter={() => setFilter(draft)} />
         <Select aria-label={t('comm.status')} style={{ width: 130 }} value={draft.status} onChange={(v) => setDraft({ ...draft, status: v })}
-          options={[{ value: '', label: t('settle.allStatus') }, ...['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((s) => ({ value: s, label: t(`cwd.st.${s}`) }))]} />
+          options={[{ value: '', label: t('settle.allStatus') }, ...['PENDING', 'APPROVED_WAITING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((s) => ({ value: s, label: t(`cwd.st.${s}`) }))]} />
         <Button type="primary" onClick={() => setFilter(draft)}>{t('comm.search')}</Button>
         <Button onClick={clearFilters}>{t('comm.reset')}</Button>
       </Space>

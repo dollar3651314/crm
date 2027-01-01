@@ -261,6 +261,86 @@ class SameNoDealsDbTest {
     assertThat(dupMails(id)).isEqualTo(1);
   }
 
+  /** 一个写发件箱就抛错的 TransferService（其余同 setUp 那个）：证明提醒和转人工在同一事务（提醒写不进去整个回滚） */
+  TransferService failingMailTransfers() {
+    app.crm.notify.api.TemplateMailer bad = org.mockito.Mockito.spy(mailer);
+    org.mockito.Mockito.doThrow(new org.springframework.dao.DataAccessResourceFailureException("发件箱写失败（测试注入）")).when(bad)
+        .alertList(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+    return new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, bad, restoreGate, sysParams,
+        restrictions, mtAlerts);
+  }
+
+  long manualAudits(long id) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '恢复确认后转人工' AND object_id = ?", Long.class, String.valueOf(id));
+  }
+
+  @Test
+  @DisplayName("#346 审查 crm-review#76 🟡2：恢复后发划转，同单号 2 笔 → 提醒和转待人工同一事务：发件箱写失败 → 整个回滚（还是待发、标记还在、没有转人工审计、"
+      + "没有提醒）；下一轮正常了才转、发 1 封")
+  void restoreResumeDuplicateAlertSameTx() {
+    long id = order(customer(), "WALLET_TO_MT5", null, null, "PENDING", "30.00");
+    jdbc.update("UPDATE fund_tx SET restore_check = 'PENDING_CHECK' WHERE id = ?", id);
+    mt5Has(id, "30.00", "30.00");
+    TransferService bad = failingMailTransfers();
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> bad.resumeAfterRestore(id))
+        .isInstanceOf(org.springframework.dao.DataAccessResourceFailureException.class);
+    assertThat(tx(id).status()).isEqualTo(FundTxStatus.PENDING);
+    assertThat(jdbc.queryForObject("SELECT restore_check FROM fund_tx WHERE id = ?", String.class, id)).isEqualTo("PENDING_CHECK");
+    assertThat(manualAudits(id)).isZero();
+    assertThat(dupMails(id)).isZero();
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.MANUAL);
+    assertThat(dupMails(id)).isEqualTo(1);
+    assertThat(manualAudits(id)).isEqualTo(1);
+    assertThat(gateway.send.get()).as("不发").isZero();
+  }
+
+  int queryFailMails(long id) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to,
+        "%高级%恢复后查 MT5 连续 % 次失败，转待人工%" + tx(id).txNo() + "%");
+  }
+
+  @Test
+  @DisplayName("#346 审查 crm-review#76 🟡2：恢复后发划转，按单号查 MT5 连续 3 轮失败 → 转待人工并发 1 封高级提醒（和转人工同一事务：发件箱写失败整个回滚，"
+      + "还是待发、下一轮再转）；之后不再发、不重发提醒；MT5 0 次")
+  void restoreResumeQueryFailsAlerts() {
+    long id = order(customer(), "WALLET_TO_MT5", null, null, "PENDING", "30.00");
+    jdbc.update("UPDATE fund_tx SET restore_check = 'PENDING_CHECK' WHERE id = ?", id);
+    gateway.queryError = new app.crm.common.error.BizException(502, "GATEWAY_DEAL_QUERY", "查成交失败");
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.RETRY);
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.RETRY);
+    assertThat(queryFailMails(id)).isZero();
+    TransferService bad = failingMailTransfers();
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> bad.resumeAfterRestore(id))
+        .isInstanceOf(org.springframework.dao.DataAccessResourceFailureException.class);
+    assertThat(tx(id).status()).as("提醒写不进去，转人工一起回滚").isEqualTo(FundTxStatus.PENDING);
+    assertThat(jdbc.queryForObject("SELECT restore_check FROM fund_tx WHERE id = ?", String.class, id)).isEqualTo("PENDING_CHECK");
+    assertThat(manualAudits(id)).isZero();
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.MANUAL);
+    assertThat(tx(id).status()).isEqualTo(FundTxStatus.MANUAL);
+    assertThat(queryFailMails(id)).isEqualTo(1);
+    assertThat(manualAudits(id)).isEqualTo(1);
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.SKIPPED);
+    assertThat(queryFailMails(id)).as("不重发").isEqualTo(1);
+    assertThat(gateway.send.get()).as("不发").isZero();
+  }
+
+  @Test
+  @DisplayName("第 7 批 B7-4 ⑬（crm-batch-b#5）恢复后发待发划转：MT5 已有同单号 1 笔但金额不一致（30.00 / 31.00）→ 不发、转待人工，"
+      + "发 E-43 高级提醒 1 封（标题写两边金额）；再跑一次已不是待发，不重发")
+  void restoreResumeMismatchAlerts() {
+    long id = order(customer(), "WALLET_TO_MT5", null, null, "PENDING", "30.00");
+    jdbc.update("UPDATE fund_tx SET restore_check = 'PENDING_CHECK' WHERE id = ?", id);
+    mt5Has(id, "31.00");
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.MANUAL);
+    assertThat(tx(id).status()).isEqualTo(FundTxStatus.MANUAL);
+    assertThat(gateway.send.get()).as("不发").isZero();
+    String subject = "%划转金额不一致 30.00 / 31.00%" + tx(id).txNo() + "%";
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, subject)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", String.class, to, subject)).contains("高级");
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.SKIPPED);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, subject)).as("不重发").isEqualTo(1);
+  }
+
   @Test
   @DisplayName("日对账解冻标失败的钱包 → MT5 单前实时查，查到同单号 2 笔：不改判完成、不解冻（继续冻结，结果写明多笔）")
   void reconFailedFrozenDuplicateKept() {
