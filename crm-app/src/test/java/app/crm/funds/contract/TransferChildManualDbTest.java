@@ -327,6 +327,8 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     assertWallet(x.customer(), "1000.00", "0.00", "1000.00", "0.00");
     assertThat(mt5.balanceOf(x.b())).as("B 只加一次").isEqualByComparingTo("100.00");
     assertThat(jdbc.queryForObject("SELECT mt5_deal FROM fund_tx WHERE id = ?", String.class, x.child())).isEqualTo(onlySendTo(x.b()).ticket());
+    // #327 审查 crm-review#57 🟢2：后台"全部资金单"详情（transferFields 的 MT5 成交号那一格）确实回了 deal 号
+    assertThat(transfers.detail(finance(105L), x.child())).containsEntry("mt5Deal", onlySendTo(x.b()).ticket());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger WHERE fund_tx_id = ? AND kind = 'UNFREEZE'", Long.class, x.child())).isZero();
     assertThat(health.checkCustomer(x.customer()).mismatches()).isEmpty();
     assertThat(portalRow(x.customer())).containsEntry("status", "DONE").doesNotContainKey("checking");
@@ -426,5 +428,23 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     // 收尾：有权限的财务照常标完成（被拒的几次没有挡住正常处理），不留进行中的单
     accountTransfers.markDone(finance(109L), x.child(), "MT5 里有");
     assertThat(status(x.parent())).isEqualTo("DONE");
+  }
+
+  @Test
+  @DisplayName("#337 复审 🟡1：待人工的子单也由定时补查自动复查——转待人工后 MT5 才看得见这笔，下一轮补查改判完成、父单完成，财务待办不再有它")
+  void manualChildRecheckedByRound() {
+    Made x = manual(2, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    // 财务待办按这个口径数（FundManualTodoSource）；只看这一张，不比总数（测试库里有别的用例留下的待人工单）
+    String inTodo = "SELECT COUNT(*) FROM fund_tx WHERE id = ? AND type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_CHILD') AND status = 'MANUAL'";
+    assertThat(jdbc.queryForObject(inTodo, Long.class, x.child())).as("补查前这张在财务待办里").isEqualTo(1);
+    mt5.reveal(x.b());
+    clock.advance(Duration.ofMinutes(1));
+    ops.resolveRound();
+    assertThat(status(x.child())).as("待人工子单被自动复查、查到就改判完成").isEqualTo("DONE");
+    assertThat(status(x.parent())).as("父单完成").isEqualTo("DONE");
+    assertThat(jdbc.queryForObject("SELECT mt5_deal FROM fund_tx WHERE id = ?", String.class, x.child())).isEqualTo(onlySendTo(x.b()).ticket());
+    assertThat(jdbc.queryForObject(inTodo, Long.class, x.child())).as("这张不在财务待办里了").isZero();
+    assertThat(manualAudits(x.child())).as("不是人工标的").isZero();
+    assertWallet(x.customer(), "1000.00", "0.00", "1000.00", "0.00");
   }
 }

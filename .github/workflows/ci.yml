@@ -135,8 +135,14 @@ jobs:
           # 来源分支：发版 PR（staging → main）跳过、热修 PR（别的分支 → main）照查（crm-doc-split#4）；只经 env 传，不拼进 run
           HEAD_REF: ${{ github.head_ref }}
         run: node scripts/split-index.mjs --verify --base-ref origin/$BASE_REF
-      - name: 遗留标记检查（项目索引/遗留/ 下每条开头都有【档位 状态】，写法见脚本文件头；迁移已一次补齐，全量查。总表 项目索引/遗留总表.md 由主会话每天单独刷新、发版 PR 再刷一次，CI 不比总表；crm-leftover-board#3）
+      - name: 遗留标记检查（项目索引/遗留/ 下每条开头都有【档位 状态】，写法见脚本文件头；迁移已一次补齐，全量查；crm-leftover-board#3。总表 项目索引/遗留总表.md 不许再提交，提交了这一步就红；crm-leftover-board-gen#1）
         run: node scripts/check-leftover-board.mjs --check
+      # crm-leftover-board-gen#1（主会话 01-01 选做法 1）：总表不进仓库，推到 staging 时生成一份写进这次运行的 Job Summary（网页上直接看；不是 artifact，不占存储）。
+      # 不加 uses:，只跑仓库里的脚本；--ref HEAD 读的是这次推上来的提交里的遗留文件。
+      - name: 遗留总表写进 Job Summary（只在推到 staging 时）
+        if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+        # 本机 pre-push-basic 不看 if:，也会跑这一步；没有 GITHUB_STEP_SUMMARY 时写进 /dev/null（顺带核一遍能生成）
+        run: node scripts/check-leftover-board.mjs --print --ref HEAD --name staging >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
       # 第 8 批 B8-5（07 页第 4 节第 6 条）：npm 依赖没有高危漏洞（npm 自带的 audit，0 元、不用账号；只读 package-lock.json，不装）。
       # 两个前端只管进产物的依赖（--omit=dev）：开发依赖 jsdom 25.0.1 有一条高危（经 parse5，GHSA-wp8c-jm64-5g84；只在单元测试里用），npm 给的修法是升到 31.3.0、大版本，进《待统一修复清单》；
       # e2e、scripts 全部依赖都管（现在都是 0）。Maven 依赖在 maven-osv 那个 job 查 OSV

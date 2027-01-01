@@ -136,16 +136,22 @@ class AccountTransferContractTest extends AccountTransferContractSupport {
     long b = account(c, "0.00", "0.00");
     // #337 审查 🟡2：先造 201 张更早（id 更小）的待人工子单（没有对应成交，不会被改），以前合在一个 ORDER BY id LIMIT 200 里会把下面那张挤掉
     String prefix = "TSTCM" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+    // #337 复审 🟢1：子单挂在一张真的父单上（以前 parent_tx_id 为空，以后补查对父单为空不容错时会误报）
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, login, to_login, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_PARENT', 'PROCESSING', ?, 1.00, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", prefix + "P", c, a, b);
+    long backlogParent = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, prefix + "P");
     List<Object[]> backlog = new java.util.ArrayList<>();
-    for (int i = 0; i <= 200; i++) backlog.add(new Object[] {prefix + i, c, b});
-    jdbc.batchUpdate("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, login, leg, sent_at_utc, created_at, updated_at)"
-        + " VALUES (?, 'TRANSFER_CHILD', 'MANUAL', ?, 1.00, ?, 2, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", backlog);
+    for (int i = 0; i <= 200; i++) backlog.add(new Object[] {prefix + i, c, b, backlogParent});
     try {
+      jdbc.batchUpdate("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, login, leg, parent_tx_id, sent_at_utc, created_at, updated_at)"
+          + " VALUES (?, 'TRANSFER_CHILD', 'MANUAL', ?, 1.00, ?, 2, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", backlog);
       secondLegUnknownThenFound(c, a, b);
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE tx_no LIKE ? AND status = 'MANUAL'", Integer.class, prefix + "%"))
           .as("待人工子单不动").isEqualTo(201);
+      assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, backlogParent)).as("它们的父单也不动").isEqualTo("PROCESSING");
     } finally {
-      jdbc.update("DELETE FROM fund_tx WHERE tx_no LIKE ?", prefix + "%");
+      jdbc.update("DELETE FROM fund_tx WHERE tx_no LIKE ? AND type = 'TRANSFER_CHILD'", prefix + "%");
+      jdbc.update("DELETE FROM fund_tx WHERE id = ?", backlogParent);
     }
   }
 
