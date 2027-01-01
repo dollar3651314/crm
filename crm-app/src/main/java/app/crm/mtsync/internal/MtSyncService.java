@@ -345,10 +345,10 @@ public class MtSyncService implements MtSync {
     String list = listLogins(logins);
     alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_GONE, "MT5GONE:" + now, cut("MT5 里找不到 " + logins.size() + " 个账号：" + list),
         cut(logins.size() + " account(s) not found in MT5: " + list),
-        "账号同步时 MT5 里没有 crm 记着的 " + logins.size() + " 个账号：" + list + "。门户和后台这些账号的余额改显示\"未同步 / 取不到\"（crm 里的旧快照不再当真，也不删）。"
-            + "请核对它们是不是在 MT5 后台被删了、或换到了别的服务器；账号在 MT5 再出现时下一轮同步自动恢复显示，再点\"已处理\"。",
-        "The account sync did not find " + logins.size() + " account(s) that crm has in MT5: " + list + ". Their balances now show \"not synced\" in the portal"
-            + " and the admin (the old snapshot is kept but no longer shown as current). Check whether they were deleted in the MT5 back office or moved to"
+        "账号同步时 MT5 里没有 crm 记着的 " + logins.size() + " 个账号：" + list + "。后台标成\"MT5 缺失\"，门户余额显示\"未同步 / 取不到\"；crm 里的账号和旧快照不自动删除。"
+            + "请运维核对它们是不是在 MT5 后台被删了、或换到了别的服务器；账号在 MT5 再出现时下一轮同步自动恢复显示，再点\"已处理\"。",
+        "The account sync did not find " + logins.size() + " account(s) that crm has in MT5: " + list + ". The admin marks them \"Missing in MT5\" and the portal"
+            + " shows their balances as \"not synced\"; the accounts and the old snapshot in crm are not deleted automatically. Check whether they were deleted in the MT5 back office or moved to"
             + " another server; the next sync restores them once they are back, then mark this alert handled."),
         java.util.Set.of(app.crm.alert.api.AlertCategory.MT5), true, null);
   }

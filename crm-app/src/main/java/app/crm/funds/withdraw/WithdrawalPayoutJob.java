@@ -1,7 +1,9 @@
 package app.crm.funds.withdraw;
 
+import app.crm.common.monitor.JobRuns;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -10,10 +12,22 @@ import org.springframework.stereotype.Component;
 public class WithdrawalPayoutJob {
   private static final Logger log = LoggerFactory.getLogger(WithdrawalPayoutJob.class);
 
+  /** 运行监控"定时任务太久没跑成"里的名字（crm-batch-b#1） */
+  static final String JOB_RETRY = "WITHDRAW_PAYOUT_RETRY";
+  static final String JOB_REDISPATCH = "WITHDRAW_PAYOUT_REDISPATCH";
+  static final String JOB_QUERY = "WITHDRAW_PAYOUT_QUERY";
   private final WithdrawalPayoutService service;
+  private final JobRuns runs;
 
-  public WithdrawalPayoutJob(WithdrawalPayoutService service) {
+  public WithdrawalPayoutJob(WithdrawalPayoutService service, JobRuns runs,
+      @Value("${crm.withdraw.payout-retry-ms:60000}") long retryMs, @Value("${crm.withdraw.payout-retry-initial-delay-ms:30000}") long retryFirstMs,
+      @Value("${crm.withdraw.payout-redispatch-ms:60000}") long redispatchMs, @Value("${crm.withdraw.payout-redispatch-initial-delay-ms:45000}") long redispatchFirstMs,
+      @Value("${crm.withdraw.payout-query-ms:300000}") long queryMs, @Value("${crm.withdraw.payout-query-initial-delay-ms:60000}") long queryFirstMs) {
     this.service = service;
+    this.runs = runs;
+    runs.register(JOB_RETRY, "出金待付款重发", "Resend waiting payouts", retryMs, retryFirstMs);
+    runs.register(JOB_REDISPATCH, "出金付款中补发", "Re-dispatch stuck payouts", redispatchMs, redispatchFirstMs);
+    runs.register(JOB_QUERY, "出金付款查询", "Query payout status", queryMs, queryFirstMs);
   }
 
   /** B4-5：每 1 分钟重发「待付款」单；TopUP 恢复后自动再发，同一 merchant_ref。 */
@@ -23,6 +37,7 @@ public class WithdrawalPayoutJob {
     try {
       int n = service.retryWaiting();
       if (n > 0) log.info("出金待付款重发 {} 笔", n);
+      runs.ok(JOB_RETRY);
     } catch (RuntimeException e) {
       log.warn("出金待付款重发失败，下一轮再试", e);
     }
@@ -38,6 +53,7 @@ public class WithdrawalPayoutJob {
     try {
       int n = service.redispatchRound();
       if (n > 0) log.info("出金付款中补发 {} 笔", n);
+      runs.ok(JOB_REDISPATCH);
     } catch (RuntimeException e) {
       log.warn("出金付款中补发失败，下一轮再试", e);
     }
@@ -49,6 +65,7 @@ public class WithdrawalPayoutJob {
     try {
       int n = service.queryRound();
       if (n > 0) log.info("出金付款查询推进 {} 笔", n);
+      runs.ok(JOB_QUERY);
     } catch (RuntimeException e) {
       log.warn("出金付款查询失败，下一轮再试", e);
     }

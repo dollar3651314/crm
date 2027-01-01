@@ -48,4 +48,13 @@ class MonitorJobRegisteredTest {
     assertThat(defaultOf(s.fixedDelayString())).isEqualTo(60_000L);
     assertThat(defaultOf(s.initialDelayString())).isEqualTo(60_000L);
   }
+
+  @Test
+  @DisplayName("crm-batch-b#1：和钱相关的 7 个定时任务都登记进了\"定时任务太久没跑成\"（间隔取的是测试 profile 里 @Scheduled 同一个占位符的值）")
+  void moneyJobsWatched() {
+    app.crm.common.monitor.JobRuns runs = ctx.getBean(app.crm.common.monitor.JobRuns.class);
+    assertThat(runs.jobs()).extracting(app.crm.common.monitor.JobRuns.Job::name).containsExactly("COMMISSION_CALC", "SETTLEMENT_GATES", "TRANSFER_STALE_SCAN",
+        "TRANSFER_UNKNOWN_QUERY", "WITHDRAW_PAYOUT_QUERY", "WITHDRAW_PAYOUT_REDISPATCH", "WITHDRAW_PAYOUT_RETRY");
+    assertThat(runs.jobs()).allSatisfy(j -> assertThat(j.interval().toMillis()).as(j.name()).isPositive());
+  }
 }
