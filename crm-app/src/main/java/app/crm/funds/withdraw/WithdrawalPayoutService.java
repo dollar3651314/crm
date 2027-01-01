@@ -1168,19 +1168,28 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** 同 {@link #notifyRefunded}，退回事务提交之后在事务外发（站内信自己开事务、先锁客户行，{@link Customers#inOwnTxLocked}） */
   void notifyRefundedAfterCommit(WithdrawalRepo.Row row, String reason, boolean email) {
+    notifyRefundedAfterCommit(row, reason, email ? TemplateKey.CUST_WITHDRAW_REJECTED : null);
+  }
+
+  /** 同上，邮件用哪个模板（null = 只发站内信）；财务手工退回用 {@link TemplateKey#CUST_WITHDRAW_REFUNDED}（crm-a-batch#1#12） */
+  void notifyRefundedAfterCommit(WithdrawalRepo.Row row, String reason, TemplateKey mail) {
     try {
       String why = reason == null ? "TopUP 付款未成功" : reason;
       Text t = refundedText(row, why);
       customers.inOwnTxLocked(row.customerId(), () -> customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn()));
-      if (email) refundedMail(row, why);
+      if (mail != null) refundedMail(row, why, mail);
     } catch (RuntimeException e) {
       log.warn("出金退回通知失败 customer={}", row.customerId(), e);
     }
   }
 
   private void refundedMail(WithdrawalRepo.Row row, String why) {
+    refundedMail(row, why, TemplateKey.CUST_WITHDRAW_REJECTED);
+  }
+
+  private void refundedMail(WithdrawalRepo.Row row, String why, TemplateKey key) {
     Customers.Customer c = customers.get(row.customerId());
-    mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of().put("amount", money(row.amount())).put("reason", why));
+    mailer.send(key, c.email(), MailVars.of().put("amount", money(row.amount())).put("reason", why));
   }
 
   /** 付款完成的站内信 + 邮件：调用方事务里、已锁本客户行 */
@@ -1596,7 +1605,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       // B6-10（E-46）：要附人工核对结果的退回（TG-1 没上线）才算"TG-1 前退回"；和退回同一事务
       if (again.manualCheck()) largeAlerts.refunded(locked.txNo(), locked.amount(), ctx.staffId(), ctx.name());
     });
-    notifyRefundedAfterCommit(row, why, false);
+    // crm-a-batch#1#12：财务手工退回也给客户发邮件（以前只有站内信）；资金记录不另加一行（Amos 定）
+    notifyRefundedAfterCommit(row, why, TemplateKey.CUST_WITHDRAW_REFUNDED);
     return adminDetail(id, ctx);
   }
 
