@@ -24,7 +24,12 @@
 #   crm update-compose --check | --diff | --operator <姓名> [--overwrite-local] [--confirm]
 #                             编排文件（$CRM_HOME/compose.yml）跟上正在跑的镜像（crm-a-batch#3#7）：镜像标签里带着同一个提交的编排文件和校验值（测试、生产各一份），
 #                             crm update 每分钟比对，不一样就告警一次（类别 compose）；--check 只看、--diff 看差别；更新先核校验值、能被 compose 解析，再备份旧文件、替换；
-#                             本机改过的（和装的时候那一版不一样）不覆盖，要 --overwrite-local；执行人核对同 rollback；不带 --confirm 只打印计划。不会自动替换
+#                             本机改过的（和装的时候那一版不一样）不覆盖，要 --overwrite-local；执行人核对同 rollback；不带 --confirm 只打印计划。不会自动替换。
+#                             crm-compose-gate#5：镜像里的编排只认这版工具写死的 sha256（KNOWN_COMPOSE_TEST / _PROD），不等就拒、不显示内容；标签限量取（360 KB / 解压 256 KB）；
+#                             差别输出前把控制字符换成 \x..。编排改了以后先 crm tool-verify 换工具，再 update-compose
+#   crm tool-verify <40 位提交号>
+#                             核实新版工具（crm-compose-gate#5）：向 GitHub 核实提交在受信分支上（生产只认 main，测试服 staging 或 main；compare 结果只认 behind / identical），
+#                             按这个提交下载 deploy/crm 和《项目地图》，sha256 等于项目地图里记的才打印 sudo install 命令。root；只读、不自动替换；离线或核不上就拒（退出码 1），只打印人工核对步骤
 #   crm operators list | add-temp <登录名> <姓名> <SHA256:指纹> | remove-temp
 #                             允许名单（技术方案 13.4）：list 只读（root）；add-temp、remove-temp 只许控制台 root（应急：Amos 的 SSH 钥匙坏了），
 #                             临时那一行 1 小时后自动失效；加、删都记高危审计 + 高级提醒；没删的临时行 crm update 每小时提醒一次
@@ -540,75 +545,19 @@ env_value() {
 #   挂载 crm 命名卷和 $CRM_HOME 以外的宿主机路径，一律不通过（两种模式都管）
 # 参数 $2 = production（生产机，第 8 批 B8-1）：profile 只能是 prod、不能有 mt5-sim、解析后任何地方都没有 mt5-sim 和 /sim/、没有 build、五个服务都在、
 #   三个应用镜像只能是 :production 标签或 digest（B8-3）
-# 编排原文件顶层（crm-a-batch#3#10）：compose 解析时会把 include 展开、删掉，解析结果里看不到；include 还能带自己的 env_file，
-# 把 root 能读的任何 KEY=VAL 文件用变量替换读进容器。所以解析之前先扫原文件：每个顶格写的行都必须是"键:"，键只许
-# name、services、networks、volumes、configs 和 x- 开头的；第一行有内容的行必须顶格（整份缩进、{…} 写法、带引号的键、? / << / & / * / ! 开头、
-# --- 多文档都拒）。参数是要叠的编排文件；通过不打印，不通过打印原因
-compose_raw_check() {
-  python3 -c '
-import re, sys
-TOP = {"name", "services", "networks", "volumes", "configs"}
-for f in sys.argv[1:]:
-    try:
-        text = open(f, encoding="utf-8").read()
-    except Exception:
-        print(f"读不到编排文件 {f}"); sys.exit(0)
-    first = True
-    for n, line in enumerate(text.split(chr(10)), 1):
-        if line.strip() == "" or line.startswith("#"): continue
-        if line[0] == " ":
-            if first: print(f"{f} 第 {n} 行：第一行有内容的行要顶格写（整份缩进的写法认不出顶层项）"); sys.exit(0)
-            continue
-        first = False
-        m = re.fullmatch(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ \t].*)?", line.rstrip(chr(13)))
-        if not m: print(f"{f} 第 {n} 行：顶层写法认不出（{line[:60]!r}；只许 键: 这种写法）"); sys.exit(0)
-        k = m.group(1)
-        if k == "include": print(f"{f} 第 {n} 行：编排里有 include（解析后看不到，还能用自己的 env_file 把宿主机文件读进容器），不许"); sys.exit(0)
-        if k not in TOP and not k.startswith("x-"): print(f"{f} 第 {n} 行：编排顶层有不认识的项 {k}"); sys.exit(0)
-' "$@"
-}
-# 解析阶段被展开、删掉的服务级读文件项（crm-a-batch#3#10，#305 复审 🔴1）：env_file 默认展开进 environment 再删掉，check_resolved 看不到。
-# --no-env-resolution 靠不住（本机实测：compose 2.30 不认，2.36 / 2.39 认了照样展开，只有 5.x 保留），所以另解析一份 --no-interpolate 的
-# （2.24～5.7 都保留 env_file、label_file 原样）：① 里面有 env_file / label_file 就拒；② 每个服务解析后的环境变量名必须都是编排里写的
-# （多出来的就是 env_file 之类读进来的，和 compose 版本无关）。标准输入：解析后的 JSON，一行 \x1e，再 --no-interpolate 的 JSON
-compose_struct_check() {
-  python3 -c '
-import json, sys
-try:
-    a, b = sys.stdin.read().split(chr(30), 1)
-    full, raw = json.loads(a), json.loads(b)
-    assert isinstance(full, dict) and isinstance(raw, dict)
-except Exception:
-    print("读不到 compose 解析后的配置"); sys.exit(0)
-def names(env):
-    if isinstance(env, dict): return set(env)
-    if isinstance(env, list): return {str(x).split("=", 1)[0] for x in env}
-    return set()
-fs, rs = full.get("services") or {}, raw.get("services") or {}
-if set(fs) != set(rs): print("两次解析的服务不一样，核对不了"); sys.exit(0)
-for n, s in rs.items():
-    for k in ("env_file", "label_file"):
-        if k in (s or {}): print(f"{n} 用了 {k}（root 能读的任何 KEY=VAL 文件都能读进容器），不许，变量直接写在 environment 里"); sys.exit(0)
-    extra = sorted(names(fs[n].get("environment")) - names((s or {}).get("environment")))
-    if extra: print(f"{n} 解析后多出编排里没写的环境变量 {chr(12289).join(extra[:5])}（env_file 之类从宿主机文件读进来的），不许"); sys.exit(0)
-'
-}
-# 门禁用的解析结论（crm update、crm update-compose 都用这个；DC_MAIN 前缀赋值时核新编排）：
-#   ① 扫原文件顶层（compose_raw_check：include）；② 解析两份——平常的和 --no-interpolate 的，核读文件项（compose_struct_check：env_file、label_file）；
-#   ③ 平常那份逐层核（check_resolved）。两次解析都加 --profile "*"（被 profile 藏起来的服务也解析出来核）；解析失败照"读不到"拒，不换参数重试
+# 门禁用的解析结论（crm update、crm update-compose 都用这个；DC_MAIN 前缀赋值时核新编排）：一次普通解析
+# docker compose --profile "*" config --format json（被 profile 藏起来的服务也解析出来核），再交 check_resolved 逐层白名单核。
+# crm-compose-gate#5（#305 方案第 4 轮 B）：镜像标签里的编排只认工具里写死的 sha256（KNOWN_COMPOSE_*，见 update-compose），sha 不等不解析、不显示；
+# 这里防的是本机手误和本机叠加文件（compose.public.yml 来自工具同目录，compose.rollback.yml 工具自己生成，compose.verify.yml 工具自带）。
+# 前三轮为了判断"任意编排"加的原文件扫描（include）、--no-interpolate 对照解析（env_file）已删：和 compose 版本绑定（2.24.6 不认），对抗不完。
+# 解析失败照"读不到"拒，不换参数重试；报错带上 compose 版本（已实测 2.24.6、2.30.3、2.40.3、5.7.1）
 resolved_verdict() {
-  local raw json plain files=("${DC_MAIN:-$CRM_HOME/compose.yml}")
-  if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && [ -f "$CRM_HOME/compose.public.yml" ]; then files+=("$CRM_HOME/compose.public.yml"); fi
-  if [ -f "$CRM_HOME/compose.rollback.yml" ]; then files+=("$CRM_HOME/compose.rollback.yml"); fi
-  if [ -n "$RESTORE_OVERLAY" ]; then files+=("$RESTORE_OVERLAY"); fi
-  raw="$(compose_raw_check "${files[@]}")" || raw="核对不了编排原文件"
-  if [ -n "$raw" ]; then printf '%s\n' "$raw"; return 0; fi
-  if ! json="$(crm_dc --profile '*' config --format json 2>/dev/null)" || ! plain="$(crm_dc --profile '*' config --format json --no-interpolate 2>/dev/null)"; then
-    echo "读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --profile * / --no-interpolate 时也会这样，先升级 compose）"
+  local json ver
+  if ! json="$(crm_dc --profile '*' config --format json 2>/dev/null)"; then
+    ver="$(docker compose version --short 2>/dev/null | sed -n 1p | tr -cd '0-9A-Za-z.+-' | cut -c1-40 || true)"
+    echo "读不到 compose 解析后的配置（docker compose config 失败；本机 compose 版本 ${ver:-读不到}，最低 2.24.6）"
     return 0
   fi
-  raw="$(printf '%s\n\036\n%s' "$json" "$plain" | compose_struct_check)" || raw="核对不了解析结果"
-  if [ -n "$raw" ]; then printf '%s\n' "$raw"; return 0; fi
   printf '%s' "$json" | check_resolved "$1" "$2"
 }
 check_resolved() {
@@ -671,8 +620,9 @@ else:
 #   - 命名卷、网络不许 external / driver_opts，name 必须等于自己的名字或 compose 默认起的 crm_<名字>（不许接到别的项目的卷、网络）；网络 driver 只许 bridge；
 #   - network_mode / ipc 只许指向 crm 自己的服务；pid / uts / userns_mode 只许不写；cgroup 只许 private；
 #     security_opt 只许 no-new-privileges / no-new-privileges:true；logging.driver 只许 json-file、local；pull_policy 只许 always、missing、never。
-# 解析阶段会展开或删掉、这里看不到的项：env_file / label_file（调用处另解析一份 --no-interpolate 的核，见 compose_struct_check）、被 profile 藏起来的服务（调用处加 --profile "*"）、
-# include（调用处先扫原文件顶层，见 compose_raw_check）、extends（内容已合并进来，照样核）、变量替换（值已替换，照样核）。
+# 解析阶段会展开或删掉、这里看不到的项：env_file / label_file / include（crm-compose-gate#5 起不再另行扫描：镜像里的编排只认工具写死的 sha，
+# 本机的编排和叠加文件是受信的，见 resolved_verdict）、被 profile 藏起来的服务（调用处加 --profile "*"）、extends（内容已合并进来，照样核）、变量替换（值已替换，照样核；
+# 哪个服务能用哪些变量由仓库侧测试按服务的白名单核，见 deploy/crm.test.mjs"变量白名单"）。
 # 看不到的：镜像自己里面的东西（那是镜像的事，靠 Amos 批准移动 production 标签）。
 VOLS = {"crm-mysql", "crm-kyc", "crm-mt5-sim"}
 BINDS = {"certbot", "tls"}
@@ -2658,8 +2608,9 @@ restore_pending_notice() {
 releases_path() { printf '%s/.releases' "$CRM_HOME"; }
 # 某个服务正在跑的镜像：优先仓库 digest（repo@sha256:…，换机器也拉得到），没有就用本机镜像号（sha256:…）
 # 工具本身的版本（B8-2 追加）：crm update 只换镜像，不换 $CRM_HOME/crm。CI 打镜像时把同一个提交里 deploy/crm 的 sha256 写进镜像标签
-# app.crm.deploy-tool.sha256；这里拿正在跑的 crm-app 的标签和本机工具比，不一样就醒目提示、给出更新步骤（只提示，不自动替换）。
-# 镜像没有这个标签（老镜像、本机构建的）就不比
+# app.crm.deploy-tool.sha256；这里拿正在跑的 crm-app 的标签和本机工具比，不一样就醒目提示（只提示，不自动替换）。镜像没有这个标签（老镜像、本机构建的）就不比。
+# crm-compose-gate#5（#305 方案第 4 轮 B，🔴1）：镜像标签可能被攻破镜像的人写，标签里的提交号、校验值只当线索：提示里不再给 curl / sha256sum 命令，
+# 改成 sudo crm tool-verify <40 位提交号>，由它向 GitHub 核实提交在受信分支上、按同一提交的《项目地图》核对校验值
 TOOL_LABEL=app.crm.deploy-tool.sha256
 tool_version_check() {
   local cid want rev have
@@ -2671,11 +2622,90 @@ tool_version_check() {
   [ -f "$CRM_HOME/crm" ] || return 0
   have="$(sha256sum "$CRM_HOME/crm" | cut -d' ' -f1)"
   [ "$have" != "$want" ] || return 0
-  [[ "$rev" =~ ^[0-9a-f]{7,40}$ ]] || rev=staging
-  alert "！！！工具版本旧：$CRM_HOME/crm 和正在跑的镜像（版本 ${rev:0:12}）配套的那一版不一样（本机 ${have:0:12}…，应为 ${want:0:12}…）。请按项目地图\"更新工具\"一节更新工具（只提示，不会自动替换）"
-  say "  更新步骤（在服务器上由 Amos 执行；下载后先核对校验值，对上了才替换）："
-  say "    t=\$(mktemp -d); curl -fsSL https://raw.githubusercontent.com/dollar3651314/crm/$rev/deploy/crm -o \"\$t/crm\""
-  say "    echo \"$want  \$t/crm\" | sha256sum -c && sudo install -m 755 \"\$t/crm\" $CRM_HOME/crm"
+  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || rev=""
+  alert "！！！工具版本旧：$CRM_HOME/crm 和正在跑的镜像（版本 ${rev:0:12}）配套的那一版不一样（本机 ${have:0:12}…，应为 ${want:0:12}…）。请按项目地图\"更新工具\"一节用 crm tool-verify 核实后更新（只提示，不会自动替换）"
+  say "  更新步骤（在服务器上由 Amos 执行）：sudo $CRM_HOME/crm tool-verify ${rev:-<40 位提交号>}"
+  say "    镜像标签里的提交号${rev:+ $rev}只当线索（镜像可能被篡改）：tool-verify 向 GitHub 核实它在受信分支上（生产只认 main，测试服认 staging 或 main），"
+  say "    再按同一提交的《项目地图》核对下载的工具，对上了才给出替换命令；离线或核不上就拒绝，只打印人工核对步骤"
+}
+# ---- crm tool-verify <40 位提交号>（crm-compose-gate#5，#305 方案第 4 轮 B 第 3 节）----
+# 工具的信任根 = 受信分支上的提交（都经过审查，靠 GitHub 仓库规则"main 和 staging"和 production 环境批准规则，Amos 管）。只读，不自动替换：
+#   ① 参数只收 40 位小写十六进制；② GET api.github.com …/compare/<分支>...<提交号>，status 只认 behind / identical，merge_base 必须就是这个提交
+#      （生产只认 main；测试服 staging 或 main 任一个通过）；ahead、diverged、404、限流、网络错误都拒；
+#   ③ 按这个提交下载 deploy/crm 和同一提交的《项目地图》，下载文件的 sha256 必须等于项目地图里唯一那行"<64 位>  crm"（paste-block 测试保证两者一致）；
+#   ④ 都通过才打印 sudo install 命令；任一步失败：删掉下载的文件，只打印人工核对步骤，退出码 1
+TOOL_REPO=dollar3651314/crm
+TOOL_API="https://api.github.com/repos/$TOOL_REPO"
+TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
+TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
+TOOL_VERIFY_USAGE="用法：sudo crm tool-verify <40 位提交号>（提交号是 40 位小写十六进制；crm update 的\"工具版本旧\"提示里有镜像标签上的那个，只当线索）"
+# 下载到文件，限大小（$3 字节）；只走 https
+tool_fetch() {
+  curl -fsS --proto '=https' --tlsv1.2 --max-time 60 --max-filesize "$3" -H 'User-Agent: crm-tool-verify' "${@:4}" -o "$2" -- "$1" 2>/dev/null || return 1
+  [ -f "$2" ] && [ "$(wc -c < "$2")" -le "$3" ]
+}
+tool_verify_manual() {
+  say "  没有给出替换命令。人工核对（在自己的电脑上）："
+  say "    ① 浏览器打开 https://github.com/$TOOL_REPO/compare/$1...$2 ，页面要写着 identical 或 behind（这个提交在 $1 上）；"
+  say "    ② 打开 https://github.com/$TOOL_REPO/blob/$2/项目地图.md ，记下\"<64 位>  crm\"那一行的校验值；"
+  say "    ③ 下载 https://raw.githubusercontent.com/$TOOL_REPO/$2/deploy/crm ，sha256sum 等于上一步的值才替换 $CRM_HOME/crm"
+}
+cmd_tool_verify() {
+  pin_crm_home tool-verify
+  local sha="${1:-}" branches b ok="" st t want have n
+  [ $# -eq 1 ] && [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { say "$TOOL_VERIFY_USAGE"; exit 2; }
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm tool-verify <提交号>）"; exit 2; }
+  if [ "$(deploy_mode)" = production ]; then branches="main"; else branches="staging main"; fi
+  t="$(mktemp -d)"
+  TV_TMP=$t
+  trap 'if [ -n "$TV_TMP" ]; then rm -rf "$TV_TMP"; fi' EXIT
+  for b in $branches; do
+    st=""
+    if tool_fetch "$TOOL_API/compare/$b...$sha" "$t/compare.json" 5242880 -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28'; then
+      st="$(python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    s = d.get("status")
+    mb = (d.get("merge_base_commit") or {}).get("sha")
+    print("OK:" + s if s in ("behind", "identical") and mb == sys.argv[2] else "拒:" + str(s)[:20])
+except Exception:
+    print("拒:读不懂")' "$t/compare.json" "$sha" 2>/dev/null || true)"
+    else
+      st="拒:取不到"
+    fi
+    rm -f "$t/compare.json"
+    case "$st" in
+      OK:*) ok=$b; say "✓ GitHub 核实：提交 $sha 在 $b 上（compare 结果 ${st#OK:}）"; break ;;
+      *) say "  $b：没核实（${st#拒:}；ahead / diverged = 不在这个分支上，取不到 = 离线、限流或提交不存在）" ;;
+    esac
+  done
+  if [ -z "$ok" ]; then
+    say "拒绝：没能向 GitHub 核实提交 $sha 在受信分支（$(printf '%s' "$branches" | sed 's/ / 或 /')）上"
+    tool_verify_manual "${branches%% *}" "$sha"
+    exit 1
+  fi
+  if ! tool_fetch "$TOOL_RAW/$sha/deploy/crm" "$t/crm" 2097152 || ! tool_fetch "$TOOL_RAW/$sha/$TOOL_MAP_PATH" "$t/map.md" 2097152; then
+    say "拒绝：下载不到提交 $sha 的 deploy/crm 或《项目地图》（离线、限流，或文件超过 2 MB）"
+    tool_verify_manual "$ok" "$sha"
+    exit 1
+  fi
+  n="$(grep -cE '^[0-9a-f]{64}  crm$' "$t/map.md" || true)"
+  want="$(grep -E '^[0-9a-f]{64}  crm$' "$t/map.md" | sed -n 1p | cut -d' ' -f1 || true)"
+  have="$(sha256sum "$t/crm" | cut -d' ' -f1)"
+  if [ "$n" != 1 ] || [ "$have" != "$want" ]; then
+    if [ "$n" != 1 ]; then say "拒绝：提交 $sha 的《项目地图》里\"<64 位>  crm\"那一行有 ${n:-0} 行（应为 1 行），核对不了"
+    else say "拒绝：下载的 deploy/crm（sha256 $have）和同一提交《项目地图》里记的（$want）不一样"
+    fi
+    tool_verify_manual "$ok" "$sha"
+    exit 1
+  fi
+  chmod 700 "$t"; rm -f "$t/map.md"
+  TV_TMP=""
+  trap - EXIT
+  say "✓ 下载的 deploy/crm sha256 = $have，等于同一提交《项目地图》里记的"
+  say "  替换（Amos 执行）：sudo install -m 755 $t/crm $CRM_HOME/crm && rm -rf $t"
+  say "  替换后下一轮 crm update 不再提示工具旧；编排也旧了的话再按提示执行 sudo crm update-compose --operator <姓名>"
 }
 # ---- 编排文件跟上镜像（crm-a-batch#3#7，遗留 crm-sim-restore-topup#1 第 1 条）----
 # crm install 只复制一次编排文件（测试 compose.yml / 生产 compose.prod.yml → $CRM_HOME/compose.yml），crm update 只换镜像：以后改了编排（新卷、新变量、
@@ -2685,8 +2715,14 @@ tool_version_check() {
 # 给出 crm update-compose 命令（只提示，不自动替换：生产机换编排是上线操作，执行人是 Amos）。
 # 本机改过的不悄悄覆盖：install、update-compose 把写进去的那一版校验值记在 .compose.sha256；本机和它也不一样 = 运维手工改过，要 --overwrite-local；
 # 没有这个记录（这个功能之前装的）= 不知道装的是哪一版，同样要 --overwrite-local。镜像没有这些标签（老镜像、本机构建的）就不比
+# crm-compose-gate#5（#305 方案第 4 轮 B 第 4 节）：镜像标签可能被攻破镜像的人写，换进来的编排只认这版工具里写死的 sha256（同一提交的
+# deploy/compose.yml、deploy/compose.prod.yml；scripts/paste-block.test.mjs 核两者一致，改编排不改这里 CI 就红）。标签里的 .sha256 只当提示。
+# 编排改了以后的顺序：先 crm tool-verify 换工具（新值跟着进来），再 crm update-compose
+KNOWN_COMPOSE_TEST=e1ff62cdcd4233d1445663c5c2c9df933e11043f6881c25fec93ad573a22b82c
+KNOWN_COMPOSE_PROD=1c1792781505b0cd1c942bf091bcd345c25f65d984fb25217cb588892fe319e4
 COMPOSE_TAG_TEST=app.crm.deploy-compose
 COMPOSE_TAG_PROD=app.crm.deploy-compose-prod
+known_compose() { if [ "$(deploy_mode)" = production ]; then printf '%s' "$KNOWN_COMPOSE_PROD"; else printf '%s' "$KNOWN_COMPOSE_TEST"; fi; }
 compose_tag() { if [ "$(deploy_mode)" = production ]; then printf '%s' "$COMPOSE_TAG_PROD"; else printf '%s' "$COMPOSE_TAG_TEST"; fi; }
 compose_which() { if [ "$(deploy_mode)" = production ]; then printf '生产编排（deploy/compose.prod.yml）'; else printf '测试编排（deploy/compose.yml）'; fi; }
 compose_record_path() { printf '%s/.compose.sha256' "$CRM_HOME"; }
@@ -2725,13 +2761,17 @@ compose_state() {
 }
 # 不一致时的一句话（先调 compose_state）
 compose_problem() {
-  local base
+  local base tv=""
+  # 镜像标签说的那一份不是这版工具认的（crm-compose-gate#5）：update-compose 会拒，先换工具
+  if [ "$cs_state" != rollback ] && [ -n "$cs_want" ] && [ "$cs_want" != "$(known_compose)" ]; then
+    tv="。这版工具认的编排是 $(known_compose | cut -c1-12)…，和镜像标签里的不一样：先 sudo crm tool-verify <提交号> 核实并更新工具，再 update-compose"
+  fi
   base="编排文件旧：$CRM_HOME/compose.yml 和正在跑的镜像（版本 ${cs_rev:0:12}）配套的$(compose_which)不一样（本机 ${cs_have:0:12}…，应为 ${cs_want:0:12}…）"
   case "$cs_state" in
-    old) printf '%s。更新：sudo crm update-compose --operator <姓名>（先打印计划，加 --confirm 才换；先备份、核对能被 compose 解析再替换；不会自动替换）' "$base" ;;
-    local) printf '%s；本机这份还被手工改过（和装的时候那一版 %s… 也不一样），不会被覆盖。先看差别：sudo crm update-compose --diff；本机改的不要了再加 --overwrite-local' "$base" "${cs_rec:0:12}" ;;
-    unknown) printf '%s；不知道本机装的是哪一版（装机时还没有记录），可能手工改过。先看差别：sudo crm update-compose --diff；确认后加 --overwrite-local' "$base" ;;
-    nofile) printf '编排文件旧：没有 %s/compose.yml（应为 %s…，重跑 crm install 或 sudo crm update-compose --operator <姓名>）' "$CRM_HOME" "${cs_want:0:12}" ;;
+    old) printf '%s。更新：sudo crm update-compose --operator <姓名>（先打印计划，加 --confirm 才换；先备份、核对能被 compose 解析再替换；不会自动替换）%s' "$base" "$tv" ;;
+    local) printf '%s；本机这份还被手工改过（和装的时候那一版 %s… 也不一样），不会被覆盖。先看差别：sudo crm update-compose --diff；本机改的不要了再加 --overwrite-local%s' "$base" "${cs_rec:0:12}" "$tv" ;;
+    unknown) printf '%s；不知道本机装的是哪一版（装机时还没有记录），可能手工改过。先看差别：sudo crm update-compose --diff；确认后加 --overwrite-local%s' "$base" "$tv" ;;
+    nofile) printf '编排文件旧：没有 %s/compose.yml（应为 %s…，重跑 crm install 或 sudo crm update-compose --operator <姓名>）%s' "$CRM_HOME" "${cs_want:0:12}" "$tv" ;;
     rollback) printf '回滚中，编排比镜像新：正在跑的是回滚后的旧镜像（版本 %s），本机 %s/compose.yml（%s…）和它配套的%s（%s…）不一样是正常的。不要执行 update-compose（会把编排降回旧版）；恢复自动更新（sudo crm update --resume --operator <姓名>）后会回到配套的版本' "${cs_rev:0:12}" "$CRM_HOME" "${cs_have:0:12}" "$(compose_which)" "${cs_want:0:12}" ;;
   esac
 }
@@ -2771,23 +2811,74 @@ compose_check() {
   alert_mail compose "！！！$(compose_problem)"
   [ "$DRY" = 1 ] || printf '%s\n' "$pair" > "$(compose_alerted_path)"
 }
-# 把正在跑的镜像里的编排文件取到 $1（标签里 gzip + base64 的全文），核对校验值等于 cs_want。不对返回 1
-compose_extract() {
-  local tag
-  tag="$(compose_tag)"
-  docker container inspect -f "{{index .Config.Labels \"$tag.gzb64\"}}" "$cs_cid" 2>/dev/null | base64 -d 2>/dev/null | gunzip -c > "$1" 2>/dev/null || return 1
-  [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$cs_want" ]
+# 把正在跑的镜像里的编排文件取到 $1（标签里 gzip + base64 的全文），限量（crm-compose-gate#5，#305 方案 4.1）：
+#   标签超过 COMPOSE_B64_MAX（360 KB）不解码（多出来的只读掉、不存）；解压到 COMPOSE_MAX + 1 字节就停（zlib 按 max_length 增量解压，压缩炸弹不会解完），
+#   超过 COMPOSE_MAX（256 KB）算超限。方案原写 gunzip -c | head -c，改成 python 增量解压：本文件的机器检查不许管道里接 head（pipefail 下前面的命令偶发 SIGPIPE），
+#   也就不用再分辨"gunzip 因 SIGPIPE 退出"。base64 严格解码；gzip 流没结束（截断）、后面还有别的数据都算取不出。
+#   设 ce_sha = 取出来那份的 sha256（这版工具拿它和 KNOWN_COMPOSE_* 比；标签里的 .sha256 不参与判断）。返回 0 取到、1 取不出、2 超限
+COMPOSE_B64_MAX=368640
+COMPOSE_MAX=262144
+compose_label_decode() {
+  B64_MAX="$COMPOSE_B64_MAX" OUT_MAX="$COMPOSE_MAX" python3 -c '
+import base64, binascii, os, sys, zlib
+bmax, omax = int(os.environ["B64_MAX"]), int(os.environ["OUT_MAX"])
+buf, n = bytearray(), 0
+while True:
+    c = sys.stdin.buffer.read(65536)
+    if not c: break
+    n += len(c)
+    if len(buf) <= bmax + 1: buf += c[: bmax + 2 - len(buf)]
+if n > bmax + 1: sys.exit(2)
+text = bytes(buf).rstrip(b"\n")
+if len(text) > bmax: sys.exit(2)
+try:
+    raw = base64.b64decode(text, validate=True)
+except (binascii.Error, ValueError):
+    sys.exit(1)
+d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+try:
+    out = d.decompress(raw, omax + 1)
+except zlib.error:
+    sys.exit(1)
+if len(out) > omax: sys.exit(2)
+if not d.eof or d.unused_data or d.unconsumed_tail or not out: sys.exit(1)
+open(sys.argv[1], "wb").write(out)' "$1"
 }
-# 打印本机 compose.yml 和 $1（镜像里取出来的）的差别；没有本机文件时整份算新增
+compose_extract() {
+  local tag rc=0
+  ce_sha=""
+  tag="$(compose_tag)"
+  { docker container inspect -f "{{index .Config.Labels \"$tag.gzb64\"}}" "$cs_cid" 2>/dev/null || true; } | compose_label_decode "$1" || rc=$?
+  case "$rc" in 0) ;; 2) : > "$1"; return 2 ;; *) : > "$1"; return 1 ;; esac
+  ce_sha="$(sha256sum "$1" | cut -d' ' -f1)"
+}
+# 取不出 / 超限 / 不是这版工具认的那一份时的一句话（$1 = compose_extract 的返回值）；都不打印内容
+compose_extract_problem() {
+  case "$1" in
+    2) printf '镜像里的编排文件超过上限（标签 %s 字节 / 解压后 %s 字节以内），不解压、不显示' "$COMPOSE_B64_MAX" "$COMPOSE_MAX" ;;
+    1) printf '取不出镜像里的编排文件（标签不是 gzip + base64，或是空的）' ;;
+    *) printf '镜像里的编排文件不是这版工具认的那一份（镜像里的 sha256 = %s；这版工具认的 = %s），不显示内容、不出差别。先 sudo crm tool-verify <提交号> 核实并更新工具（新工具带着新编排的校验值），再执行 update-compose' "$ce_sha" "$(known_compose)" ;;
+  esac
+}
+# 输出给终端前把控制字符换成看得见的 \x..（crm-compose-gate#5，#305 方案 4.2：防 ANSI / OSC 52 之类借差别输出操纵终端）：
+# C0（保留换行）、DEL、C1、以及看不见的换行 / 方向控制字符（U+2028、U+2029、U+200B～U+200F、U+202A～U+202E、U+2066～U+2069、U+FEFF）；读不成 UTF-8 的字节照 \x.. 写
+safe_text() {
+  python3 -c '
+import sys
+BAD = set(range(0x00, 0x20)) - {0x0a} | {0x7f} | set(range(0x80, 0xa0)) | {0x2028, 0x2029, 0xfeff} | set(range(0x200b, 0x2010)) | set(range(0x202a, 0x202f)) | set(range(0x2066, 0x206a))
+t = sys.stdin.buffer.read().decode("utf-8", "backslashreplace")
+sys.stdout.write("".join(("\\x%02x" % ord(c)) if ord(c) < 0x100 and ord(c) in BAD else ("\\u%04x" % ord(c)) if ord(c) in BAD else c for c in t))'
+}
+# 打印本机 compose.yml 和 $1（镜像里取出来、sha 已核对过的）的差别；没有本机文件时整份算新增。输出过滤控制字符
 compose_diff() {
   local cur="$CRM_HOME/compose.yml"
   [ -f "$cur" ] || cur=/dev/null
-  diff -u --label "本机 $CRM_HOME/compose.yml" --label "镜像 ${cs_rev:0:12} 里的$(compose_which)" "$cur" "$1" || true
+  { diff -u --label "本机 $CRM_HOME/compose.yml" --label "镜像 ${cs_rev:0:12} 里的$(compose_which)" "$cur" "$1" || true; } | safe_text
 }
 UPDATE_COMPOSE_USAGE="用法：sudo crm update-compose --check | --diff | --operator <姓名> [--overwrite-local] [--confirm]"
 cmd_update_compose() {
   pin_crm_home update-compose
-  local op="" confirm=0 overwrite=0 mode="" new verdict public=0 bak have
+  local op="" confirm=0 overwrite=0 mode="" new verdict public=0 bak have ce got
   UC_NEW=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -2811,7 +2902,9 @@ cmd_update_compose() {
     new="$(mktemp "$CRM_HOME/.compose.new.XXXXXX")"
     UC_NEW=$new
     trap 'if [ -n "$UC_NEW" ]; then rm -f "$UC_NEW"; fi' EXIT
-    if ! compose_extract "$new"; then say "取不出镜像里的编排文件，或取出来的校验值不对（应为 ${cs_want:0:12}…）"; exit 1; fi
+    # 先比 sha 再显示（crm-compose-gate#5，#305 方案 4.2）：不是这版工具认的那一份，不出差别
+    ce=0; compose_extract "$new" || ce=$?
+    if [ "$ce" != 0 ] || [ "$ce_sha" != "$(known_compose)" ]; then say "$(compose_extract_problem "$ce")"; exit 1; fi
     compose_diff "$new"
     exit 0
   fi
@@ -2829,7 +2922,10 @@ cmd_update_compose() {
   # 下面任何一步失败都删掉临时文件；原来的 compose.yml 到替换那一步之前一个字节都不动（trap 里用全局变量：exit 时函数的局部变量不一定还在）
   UC_NEW=$new
   trap 'if [ -n "$UC_NEW" ]; then rm -f "$UC_NEW"; fi' EXIT
-  compose_extract "$new" || refuse update-compose "$op" "取不出镜像里的编排文件，或取出来的校验值不对（应为 ${cs_want:0:12}…）：没有替换，原文件没动"
+  # 只认这版工具里写死的 sha（crm-compose-gate#5）：取不出、超限、sha 不等都拒，不解析、不显示内容
+  ce=0; compose_extract "$new" || ce=$?
+  if [ "$ce" != 0 ] || [ "$ce_sha" != "$(known_compose)" ]; then refuse update-compose "$op" "$(compose_extract_problem "$ce")：没有替换，原文件没动"; fi
+  got="$ce_sha"
   # 和 crm update 一样按 compose 解析后的结果核对（叠同样的 compose.public.yml、同样的 .env），不过就不换
   [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && public=1
   if ! verdict="$(DC_MAIN="$new" crm_dc config -q 2>&1)"; then
@@ -2841,7 +2937,7 @@ cmd_update_compose() {
     *) refuse update-compose "$op" "新编排文件核对没通过（${verdict:-读不到核对结果}）：没有替换，原文件没动" ;;
   esac
   have="$cs_have"
-  say "编排文件更新计划：$CRM_HOME/compose.yml ${have:+${have:0:12}… }→ ${cs_want:0:12}…（镜像版本 ${cs_rev:0:12} 里的$(compose_which)，解析、核对通过）"
+  say "编排文件更新计划：$CRM_HOME/compose.yml ${have:+${have:0:12}… }→ ${got:0:12}…（镜像版本 ${cs_rev:0:12} 里的$(compose_which)，是这版工具认的那一份，解析、核对通过）"
   [ "$cs_state" = old ] || [ "$cs_state" = nofile ] || say "  注意：会覆盖本机的手工改动（--overwrite-local）"
   # 计划里默认打印差别（crm-a-batch#3#8，#301 审查 🟡1）：执行人确认前看到换的是什么，不只看两个校验值
   say "  差别（- 本机，+ 镜像里的）："
@@ -2862,12 +2958,12 @@ cmd_update_compose() {
   local note=""
   [ "$overwrite" = 1 ] && [ "$cs_state" != old ] && note="，覆盖了本机改动"
   # 先记审计（#301 审查 🟢1：磁盘满、后面写记录失败时，换文件这件事也已经记下了）
-  server_audit update-compose "$op" "编排文件 ${have:0:12} → ${cs_want:0:12}（镜像版本 ${cs_rev:0:12}${bak:+，旧文件备份 ${bak##*/}}${note}）"
+  server_audit update-compose "$op" "编排文件 ${have:0:12} → ${got:0:12}（镜像版本 ${cs_rev:0:12}${bak:+，旧文件备份 ${bak##*/}}${note}）"
   compose_record
   rm -f "$(compose_alerted_path)"
   # harden-check 读的比对结果马上改成"一致"（不等下一轮 crm update）
-  cs_state=same; cs_have="$cs_want"; cs_rec="$cs_want"; compose_state_save
-  say "✓ 已更新编排文件（${cs_want:0:12}…）${bak:+；旧文件备份为 $bak（不会自动清理，见运维手册）}"
+  cs_state=same; cs_want="$got"; cs_have="$got"; cs_rec="$got"; compose_state_save
+  say "✓ 已更新编排文件（${got:0:12}…）${bak:+；旧文件备份为 $bak（不会自动清理，见运维手册）}"
 }
 service_image_ref() {
   local cid img ref
@@ -4680,6 +4776,7 @@ main() {
     setup) shift; cmd_setup "$@" ;;
     rollback) shift; cmd_rollback "$@" ;;
     update-compose) shift; cmd_update_compose "$@" ;;
+    tool-verify) shift; cmd_tool_verify "$@" ;;
     operators) shift; cmd_operators "$@" ;;
     harden-check) shift; cmd_harden_check "$@" ;;
     connlimit) shift; cmd_connlimit "$@" ;;

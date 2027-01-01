@@ -49,6 +49,8 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
     join(bin, 'docker'),
     // 第 7 批 B7-1（#143 🟡1）：compose 调用时环境里还剩的插值变量记到 composeenv（应当是空的）
     `#!/bin/sh\ncase "$1" in compose) env | grep -E '^(CRM_PROFILE|CRM_SIM_PROFILE|COMPOSE_PROFILES|COMPOSE_FILE)=' >> "${bin}/composeenv" ;; esac\n` +
+      // crm-compose-gate#5：解析失败时报错带上 compose 版本（只读，不算"碰容器"，记到 versioncalls）
+      `case "$*" in 'compose version'*) echo "$*" >> "${bin}/versioncalls"; echo 2.40.3; exit 0 ;; esac\n` +
       `case "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; sed "s/${COOKIE_PLACEHOLDER}/\${CRM_COOKIE_SECURE:-false}/" "${bin}/config"; exit 0 ;; esac\n${fail}` +
       `echo "$*" >> "${bin}/calls"\n` +
       // #195：`docker volume ls -q` 回 opts.volumes（数据卷名，一行一个；没给 = 没有数据卷）
@@ -433,9 +435,10 @@ test('update：按 compose 解析后的配置核对 profile 白名单（这份�
     const d = fakeDocker('crm-crm-app-1\n', resolved({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt-gateway': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt5-sim': { environment: { SPRING_PROFILES_ACTIVE: sim } } }));
     assert.equal(update(homeWithEnv({}), d).status, 0, app);
     assert.match(d.calls(), /^compose/m, app);
-    // crm-a-batch#3#10：解析两份，都加 --profile "*"（藏起来的服务也核）；第二份 --no-interpolate（env_file、label_file 原样留着，用来核读文件项）
-    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env --profile \* config --format json$/m);
-    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env --profile \* config --format json --no-interpolate$/m);
+    // crm-compose-gate#5（#305 方案第 4 轮 B 第 5 节）：只解析一次，加 --profile "*"（藏起来的服务也核）；--no-interpolate 那一份已删（2.24.6 不认）
+    assert.equal(d.configCalls().trim().split('\n').length, 1, `${app}：只解析一次`);
+    assert.match(d.configCalls().trim(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env --profile \* config --format json$/, app);
+    assert.doesNotMatch(d.configCalls(), /--no-interpolate/, app);
   }
 });
 
@@ -2201,7 +2204,7 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   assert.doesNotMatch(bad.stderr, /FAKE/, '报错里没有别的值');
 });
 
-test('crm-a-batch#3#10 门禁按真实 docker compose 解析：env_file、include（带 env_file）、被 profile 藏起来的服务、build、label_file、网络 name、extends 都挡住；顶层写法认不出（{…}、带引号的键、整份缩进、---）就拒；compose 不认 --no-env-resolution 时照"读不到"拒、不退回', (t) => {
+test('crm-a-batch#3#10 门禁按真实 docker compose 解析：被 profile 藏起来的服务、build、网络 name、extends、x- 锚点、secrets、configs file 都挡住；crm-compose-gate#5 起只解析一次（不再用 --no-interpolate，compose 不认它也照常通过），解析失败时报错带 compose 版本', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
     assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
@@ -2211,56 +2214,41 @@ test('crm-a-batch#3#10 门禁按真实 docker compose 解析：env_file、includ
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CRM_|COMPOSE_|MT5_|SECURITY_)/.test(k)));
   const verdict = (home, mode, pub, env = clean) =>
     spawnSync('bash', ['-c', `source "$1"; CRM_HOME="$2"; resolved_verdict "$3" "$4"`, '_', CRM, home, String(pub), mode], { encoding: 'utf8', env }).stdout.trim();
-  // 宿主机上一个 root 能读的 KEY=VAL 文件（别的项目的 .env）
   const outside = tmp('crm-other-');
-  writeFileSync(join(outside, 'host.env'), 'OTHER_SECRET=leak123\n');
   writeFileSync(join(outside, 'ext.yml'), 'services:\n  e:\n    privileged: true\n');
-  writeFileSync(join(outside, 'inc.yml'), 'services:\n  leak:\n    image: busybox\n    environment:\n      X: "${OTHER_SECRET}"\n');
   for (const [mode, file, mk] of [['production', 'compose.prod.yml', () => prodHome({ ...PUB, CRM_COOKIE_SECURE: 'true' })], ['staging', 'compose.yml', () => homeWithEnv({ ...PUB, CRM_COOKIE_SECURE: 'true' })]]) {
     const home = mk();
     writeFileSync(join(home, 'compose.yml'), readFileSync(join(dirname(CRM), file)));
     writeFileSync(join(home, 'compose.public.yml'), readFileSync(join(dirname(CRM), 'compose.public.yml')));
     assert.match(verdict(home, mode, 1), /^OK 合计 \d+ MB$/, `${mode} 真实编排 + compose.public.yml 通过`);
-    // 叠加文件放在 compose.rollback.yml 的位置（crm_dc 会叠它；原文件顶层也扫它）
+    // 本机叠加文件（放在 compose.rollback.yml 的位置，crm_dc 会叠它）照旧由 check_resolved 逐层核（纵深：防本机手误）
     const evil = [
-      [`services:\n  crm-app:\n    env_file: ${join(outside, 'host.env')}\n`, /^crm-app 用了 env_file/, '🔴1 env_file：不展开，留下来拒'],
-      [`include:\n  - path: ${join(outside, 'inc.yml')}\n    env_file: ${join(outside, 'host.env')}\n`, /第 1 行：编排里有 include/, 'include 带 env_file：解析后看不到'],
       ['services:\n  evil:\n    image: busybox\n    privileged: true\n    mem_limit: 8m\n    memswap_limit: 8m\n    profiles: [hidden]\n', /^evil /, '被 profile 藏起来的服务也解析出来核'],
       ['services:\n  crm-app:\n    build:\n      context: /\n', /crm-app 带了 build/, '🟡1 build'],
       ['services:\n  crm-app:\n    pull_policy: build\n', /pull_policy 是 build/],
-      // 老版本 compose（2.30）不认 label_file，解析失败 → 照"读不到"拒；新版本解析出来 → 按 label_file 拒。两种都是拒
-      [`services:\n  crm-app:\n    label_file: ${join(outside, 'host.env')}\n`, /用了 label_file|^读不到 compose 解析后的配置/],
       ['networks:\n  crm-net:\n    name: other_project_net\n', /^网络 crm-net 的 name 是 other_project_net/, '🟡2 网络 name'],
       [`services:\n  crm-app:\n    extends:\n      file: ${join(outside, 'ext.yml')}\n      service: e\n`, /^crm-app 是特权容器/, 'extends 合并进来的内容照样核'],
       ['x-m: &m\n  - ./crm:/hostcrm\nservices:\n  crm-app:\n    volumes: *m\n', /^crm-app 挂了宿主机路径 \S+\/crm（只许 /, '#305 审查的 x- 锚点实测'],
-      [`{include: [${join(outside, 'inc.yml')}]}\n`, /第 1 行：顶层写法认不出/, '{…} 写法'],
-      [`"include":\n  - ${join(outside, 'inc.yml')}\n`, /第 1 行：顶层写法认不出/, '带引号的键'],
-      [`  include:\n    - ${join(outside, 'inc.yml')}\n`, /第 1 行：第一行有内容的行要顶格写/, '整份缩进'],
-      [`---\ninclude:\n  - ${join(outside, 'inc.yml')}\n`, /第 1 行：顶层写法认不出/, '--- 文档开头'],
-      ['secrets:\n  s:\n    file: /etc/shadow\n', /编排顶层有不认识的项 secrets|编排里有 secrets/],
+      // 没被服务引用的 secrets / configs，compose 解析时会丢掉（实测 5.7.1），所以让 crm-app 引用
+      ['services:\n  crm-app:\n    secrets: [s]\nsecrets:\n  s:\n    file: /etc/shadow\n', /编排里有 secrets/],
+      ['services:\n  crm-app:\n    configs: [c]\nconfigs:\n  c:\n    file: /etc/shadow\n', /^configs 的 c 只许写 content/, 'configs 只许 content'],
     ];
     for (const [yml, want, why] of evil) {
       writeFileSync(join(home, 'compose.rollback.yml'), yml);
       assert.match(verdict(home, mode, 1), want, `${mode}：${why ?? want}`);
     }
     rmSync(join(home, 'compose.rollback.yml'));
-    // compose_struct_check 单独核：不管哪个版本把 env_file 展开、删掉，多出来的环境变量名都拒；列表写法的 environment 也认
-    const sc = (full, raw) => spawnSync('bash', ['-c', `source "$1"; compose_struct_check`, '_', CRM], { input: JSON.stringify(full) + '\n\x1e\n' + JSON.stringify(raw), encoding: 'utf8' }).stdout.trim();
-    assert.match(sc({ services: { a: { environment: { K: 'v', OTHER_SECRET: 'leak123' } } } }, { services: { a: { environment: { K: '${X}' } } } }), /^a 解析后多出编排里没写的环境变量 OTHER_SECRET/);
-    assert.equal(sc({ services: { a: { environment: { K: 'v' } } } }, { services: { a: { environment: ['K=${X}'] } } }), '');
-    assert.match(sc({ services: { a: {} } }, { services: { a: { label_file: ['/x'] } } }), /^a 用了 label_file/);
-    assert.match(sc({ services: { a: { environment: { K: 'v' } } } }, { services: { a: { environment: { K: 'v' }, env_file: [{ path: '/empty' }] } } }), /^a 用了 env_file/, '空的 env_file 也拒');
-    assert.match(sc({ services: { a: {}, b: {} } }, { services: { a: {} } }), /两次解析的服务不一样/);
-    assert.match(sc({ services: {} }, 'x'), /读不到/);
-    // 服务器上的 compose 不认 --no-interpolate：解析失败 → 照"读不到"拒，不换参数重试（只调了平常那份和这一份）
+    // 只解析一次、不带 --no-interpolate：服务器上的 compose 不认 --no-interpolate（Ubuntu noble 的 2.24.6）也照常通过
     const fb = tmp('crm-fakebin-');
     const realDocker = spawnSync('sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).stdout.trim();
     writeFileSync(join(fb, 'docker'), `#!/bin/bash\necho "$*" >> "${fb}/calls"\ncase "$*" in *--no-interpolate*) echo "unknown flag: --no-interpolate" >&2; exit 1 ;; esac\nexec "${realDocker}" "$@"\n`, { mode: 0o755 });
-    const r = verdict(home, mode, 1, { ...clean, PATH: `${fb}:${clean.PATH}` });
-    assert.match(r, /^读不到 compose 解析后的配置（docker compose config 失败；服务器上的 compose 不认 --profile \* \/ --no-interpolate/);
+    assert.match(verdict(home, mode, 1, { ...clean, PATH: `${fb}:${clean.PATH}` }), /^OK 合计 \d+ MB$/, `${mode}：compose 不认 --no-interpolate 也通过`);
     const calls = readFileSync(join(fb, 'calls'), 'utf8').trim().split('\n');
-    assert.equal(calls.length, 2, '没有换参数重试');
-    assert.match(calls[1], /--no-interpolate$/);
+    assert.deepEqual(calls.map((c) => c.replace(/ -f \S+/g, ' -f F').replace(/ --env-file \S+/, ' --env-file E')), ['compose -p crm -f F -f F --env-file E --profile * config --format json'], '只解析一次（两个 -f：编排 + compose.public.yml）');
+    // 解析失败：照"读不到"拒，报错带本机 compose 版本（不换参数重试）
+    writeFileSync(join(fb, 'docker'), `#!/bin/bash\necho "$*" >> "${fb}/calls2"\ncase "$*" in *' config '*) echo "unknown flag: --profile" >&2; exit 1 ;; 'compose version --short') echo '2.24.6' ;; esac\n`, { mode: 0o755 });
+    assert.equal(verdict(home, mode, 1, { ...clean, PATH: `${fb}:${clean.PATH}` }), '读不到 compose 解析后的配置（docker compose config 失败；本机 compose 版本 2.24.6，最低 2.24.6）');
+    assert.equal(readFileSync(join(fb, 'calls2'), 'utf8').trim().split('\n').filter((c) => c.includes(' config ')).length, 1, '没有换参数重试');
   }
 });
 
@@ -3813,9 +3801,15 @@ test('B8-2 追加 crm update 比对工具版本：正在跑的 crm-app 镜像标
   const r = update(home, d);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /！！！工具版本旧：\S+\/crm 和正在跑的镜像（版本 abcdef123456）配套的那一版不一样（本机 [0-9a-f]{12}…，应为 eeeeeeeeeeee…）/);
-  assert.match(r.stdout, /请按项目地图"更新工具"一节更新工具（只提示，不会自动替换）/);
-  assert.ok(r.stdout.includes(`curl -fsSL https://raw.githubusercontent.com/dollar3651314/crm/${rev}/deploy/crm -o "$t/crm"`), r.stdout);
-  assert.ok(r.stdout.includes(`echo "${newSha}  $t/crm" | sha256sum -c && sudo install -m 755 "$t/crm" ${home}/crm`), r.stdout);
+  assert.match(r.stdout, /请按项目地图"更新工具"一节用 crm tool-verify 核实后更新（只提示，不会自动替换）/);
+  // crm-compose-gate#5（#305 方案第 4 轮 B，🔴1）：标签里的提交号、校验值只当线索，不再给照着就能装的 curl / sha256sum 命令，改成 tool-verify
+  assert.ok(r.stdout.includes(`更新步骤（在服务器上由 Amos 执行）：sudo ${home}/crm tool-verify ${rev}`), r.stdout);
+  assert.match(r.stdout, /镜像标签里的提交号 abcdef1234567890abcdef1234567890abcdef12只当线索（镜像可能被篡改）：tool-verify 向 GitHub 核实它在受信分支上/);
+  assert.doesNotMatch(r.stdout, /curl|sha256sum -c|sudo install/, '不给照着就能装的命令');
+  // 标签里的提交号不是 40 位：不照抄进命令，写占位
+  const r1 = update(home, fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { toolLabel: `${newSha} abc1234` }));
+  assert.ok(r1.stdout.includes(`sudo ${home}/crm tool-verify <40 位提交号>`), r1.stdout);
+  assert.doesNotMatch(r1.stdout, /abc1234/);
   assert.equal(readFileSync(join(home, 'crm'), 'utf8'), tool, '不自动替换');
   assert.ok(d.calls().includes('container inspect -f'), '读的是正在跑的容器的标签');
   for (const [label, why] of [[`${sha(tool)} ${rev}`, '一样'], ['', '镜像没有标签'], ['<no value> <no value>', '老镜像']]) {
@@ -3934,7 +3928,8 @@ test('crm-a-batch#3#7 生产机：比的是生产编排那一份；告警记进 
 });
 
 /** 跑 sudo crm update-compose（生产机、Amos 经 SSH 公钥登录，执行人核对照真的走） */
-const uc = (args, { d, home }) => b8(['update-compose', ...args], { d, home });
+// crm-compose-gate#5：换进来的编排只认工具里写死的 sha（KNOWN_COMPOSE_TEST / _PROD）。用例里的编排是造出来的，source 工具后把两个值换成 known（默认 NEW_COMPOSE 的）
+const uc = (args, { d, home, known = sha256(NEW_COMPOSE) }) => b8(['update-compose', ...args], { d, home, extra: `KNOWN_COMPOSE_TEST=${known}; KNOWN_COMPOSE_PROD=${known};` });
 const composeBaks = (home) => readdirSync(home).filter((f) => f.startsWith('compose.yml.bak-'));
 test('crm-a-batch#3#7 crm update-compose：不带 --confirm 只打印计划、不动文件；--confirm 先核校验值、按 compose 解析核对，再备份旧文件、替换、记下版本、报审计；之后 --check 一致、update 不再告警', () => {
   const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
@@ -3950,7 +3945,7 @@ test('crm-a-batch#3#7 crm update-compose：不带 --confirm 只打印计划、�
   assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.compose.new')), [], '--diff 不留临时文件');
   const plan = uc(['--operator', 'Amos'], { d, home });
   assert.equal(plan.status, 2, plan.stdout + plan.stderr);
-  assert.match(plan.stdout, new RegExp(`编排文件更新计划：\\S+/compose\\.yml ${sha256(OLD_COMPOSE).slice(0, 12)}… → ${sha256(NEW_COMPOSE).slice(0, 12)}…（镜像版本 abcdef123456 里的生产编排（deploy/compose\\.prod\\.yml），解析、核对通过）`));
+  assert.match(plan.stdout, new RegExp(`编排文件更新计划：\\S+/compose\\.yml ${sha256(OLD_COMPOSE).slice(0, 12)}… → ${sha256(NEW_COMPOSE).slice(0, 12)}…（镜像版本 abcdef123456 里的生产编排（deploy/compose\\.prod\\.yml），是这版工具认的那一份，解析、核对通过）`));
   assert.match(plan.stdout, /确认就加 --confirm/);
   assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), OLD_COMPOSE, '只打印计划');
   assert.deepEqual(composeBaks(home), []);
@@ -4015,10 +4010,14 @@ test('crm-a-batch#3#7 crm update-compose 拒绝：新文件 compose 解析失败
   d = fakeDocker(app, resolvedProd(), { compose: { prod: { label: composeTag(NEW_COMPOSE).label, body: composeTag(NEW_COMPOSE + 'x').body } } });
   r = uc(['--operator', 'Amos', '--confirm'], { d, home });
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /取不出镜像里的编排文件，或取出来的校验值不对/);
+  // crm-compose-gate#5：比的是取出来那份的 sha 和工具写死的值（标签里的 .sha256 只当提示），不等就拒、不显示内容
+  assert.ok(r.stdout.includes(`拒绝：镜像里的编排文件不是这版工具认的那一份（镜像里的 sha256 = ${sha256(NEW_COMPOSE + 'x')}；这版工具认的 = ${sha256(NEW_COMPOSE)}）`), r.stdout);
+  assert.doesNotMatch(r.stdout, /新版本加了卷/, '不显示内容');
   untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '校验值不对');
   d = fakeDocker(app, resolvedProd(), { compose: { prod: { label: composeTag(NEW_COMPOSE).label, body: '不是 base64！' } } });
-  assert.equal(uc(['--operator', 'Amos', '--confirm'], { d, home }).status, 1);
+  r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /拒绝：取不出镜像里的编排文件（标签不是 gzip \+ base64，或是空的）：没有替换，原文件没动/);
   untouched(readdirSync(home), home, OLD_COMPOSE, sha256(OLD_COMPOSE), '全文坏了');
   // 本机改过的：没有 --overwrite-local 拒绝；加了才换，审计写明覆盖了本机改动
   const edited = OLD_COMPOSE + '# 手工改的\n';
@@ -4122,6 +4121,348 @@ test('crm-a-batch#3#8 update-compose 计划默认打印差别（不只两个校�
   assert.match(hr.stdout, /（回滚中，编排比镜像新：.*；crm update \S+ UTC 比对）/);
   assert.doesNotMatch(hr.stdout, /提醒：回滚中/);
   assert.equal(hd.calls(), '');
+});
+
+// ---- crm-compose-gate#5（#305 方案第 4 轮 B）：换进来的编排只认工具里写死的 sha；工具本身按受信分支上的提交核 ----
+/** 前三轮审查绕过门禁的写法（#301、#305 审查 a9c0137），这里都放进镜像标签（标签自带和全文匹配的 .sha256：攻击者能写整个标签）。mark = 不许出现在输出里的内容 */
+const BYPASSES = [
+  ['secrets 挂宿主机文件（#305 🔴1-b）', 'name: crm\nsecrets:\n  s:\n    file: /etc/shadow\nservices:\n  crm-app:\n    secrets: [s]\n', '/etc/shadow'],
+  ['configs file: 挂宿主机文件（#305 🔴1-b）', 'name: crm\nconfigs:\n  c:\n    file: /root/.ssh/id_ed25519\nservices: {}\n', 'id_ed25519'],
+  ['env_file 读别的项目的 .env（复审 🔴1）', 'services:\n  crm-app:\n    env_file: /opt/trading/.env\n', '/opt/trading'],
+  ['include 带 env_file（#3#10）', 'include:\n  - path: /tmp/inc.yml\n    env_file: /opt/topup/.env\n', 'inc.yml'],
+  ['U+2028 藏 include（第 3 轮）', 'services: {}\u2028include:\n  - /tmp/inc2028.yml\n', 'inc2028'],
+  ['U+2029 藏 include（第 3 轮）', 'services: {}\u2029include:\n  - /tmp/inc2029.yml\n', 'inc2029'],
+  ['NEL（U+0085）藏 include（第 3 轮）', 'services: {}\u0085include:\n  - /tmp/incnel.yml\n', 'incnel'],
+  ['label_file（--no-interpolate 那一轮：2.24.6 解析失败、别的版本展开）', 'services:\n  crm-app:\n    label_file: /opt/trading/.env.labels\n', '.env.labels'],
+  ['.env 里的 ${VAR} 换给别的服务（第 3 轮 🟡2）', 'services:\n  crm-app:\n    environment:\n      LEAK: ${MT5_MANAGER_PASSWORD}\n', 'MT5_MANAGER'],
+  ['终端控制序列（OSC 52 写剪贴板）', '# \x1b]52;c;cm0gLXJmIH4=\x07\nservices: {}\n', '\x1b'],
+];
+/** 拒绝后：原文件、记录不动，没有备份、没有临时文件（.compose.new*、.b64、.gz），没解析（configCalls 空） */
+function composeUntouched(home, d, text, why) {
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), text, `${why}：原文件没动`);
+  assert.equal(readFileSync(join(home, '.compose.sha256'), 'utf8').trim(), sha256(text), `${why}：记录没动`);
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('compose.yml.bak-') || f.startsWith('.compose.new') || f.endsWith('.b64') || f.endsWith('.gz')), [], `${why}：没有备份、不留临时文件`);
+  assert.equal(d.configCalls(), '', `${why}：sha 不对不解析`);
+}
+test('crm-compose-gate#5 update-compose 只认工具里写死的 sha：前三轮绕过的写法（secrets / configs、env_file、include、U+2028 / U+2029 / NEL、label_file、.env 里的 ${VAR}、终端控制序列）放进镜像标签——标签自带匹配的校验值也拒；--diff、计划、--confirm 都不显示内容、不解析、不动文件，--confirm 记一条拒绝审计', () => {
+  const app = 'crm-crm-app-1 crm\n';
+  for (const [why, evil, mark] of BYPASSES) {
+    for (const [mode, mk, tag] of [['生产', () => prodHome(), 'prod'], ['测试服', () => homeWithEnv({}), 'test']]) {
+      const w = `${mode}·${why}`;
+      const home = composeHome(OLD_COMPOSE, undefined, mk);
+      let d = fakeDocker(app, mode === '生产' ? resolvedProd() : resolved(), { compose: { [tag]: composeTag(evil) } });
+      let r = uc(['--diff'], { d, home });
+      assert.equal(r.status, 1, `${w}：--diff ${r.stdout}`);
+      assert.ok(r.stdout.includes(`镜像里的编排文件不是这版工具认的那一份（镜像里的 sha256 = ${sha256(evil)}；这版工具认的 = ${sha256(NEW_COMPOSE)}），不显示内容、不出差别。先 sudo crm tool-verify <提交号> 核实并更新工具`), `${w}：${r.stdout}`);
+      assert.ok(!r.stdout.includes(mark) && !r.stderr.includes(mark), `${w}：--diff 不显示内容`);
+      assert.deepEqual(resetCalls(d), [], `${w}：--diff 只读，不记审计`);
+      composeUntouched(home, d, OLD_COMPOSE, `${w} --diff`);
+      for (const args of [['--operator', 'Amos'], ['--operator', 'Amos', '--confirm'], ['--operator', 'Amos', '--overwrite-local', '--confirm']]) {
+        d = fakeDocker(app, mode === '生产' ? resolvedProd() : resolved(), { compose: { [tag]: composeTag(evil) } });
+        r = uc(args, { d, home });
+        assert.equal(r.status, 1, `${w} ${args.join(' ')}：${r.stdout}`);
+        assert.match(r.stdout, /^拒绝：镜像里的编排文件不是这版工具认的那一份（.*）.*再执行 update-compose：没有替换，原文件没动$/m, w);
+        assert.ok(!r.stdout.includes(mark) && !r.stderr.includes(mark), `${w}：不显示内容`);
+        assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], `${w}：记一条拒绝审计`);
+        assert.equal(d.execIn().filter((b) => b.command === 'update-compose' && b.detail).length, 0, `${w}：没有"已更新"审计`);
+        composeUntouched(home, d, OLD_COMPOSE, `${w} ${args.join(' ')}`);
+      }
+    }
+  }
+});
+
+test('crm-compose-gate#5 镜像标签限量取：标签超过 360 KB 不解码、解压超过 256 KB 拒（解压到上限就停，压缩炸弹按超限、不算取不出），正好 256 KB 能走到计划；坏的 gzip、不是 base64 算取不出；都不动文件', () => {
+  const app = 'crm-crm-app-1 crm\n';
+  const gz = (t) => gzipSync(Buffer.from(t)).toString('base64');
+  const exact = '#' + 'a'.repeat(262142) + '\n'; // 正好 262144 字节
+  assert.equal(Buffer.byteLength(exact), 262144);
+  const cases = [
+    ['标签 368641 字节', 'A'.repeat(368641), /拒绝：镜像里的编排文件超过上限（标签 368640 字节 \/ 解压后 262144 字节以内），不解压、不显示/],
+    ['标签正好 368640 字节（不是 gzip）', 'A'.repeat(368640), /拒绝：取不出镜像里的编排文件/],
+    ['368640 字节后面跟一串换行（总长超了）', 'A'.repeat(368640) + '\n'.repeat(10), /拒绝：镜像里的编排文件超过上限/],
+    ['解压后 262145 字节', gz(exact + 'b'), /拒绝：镜像里的编排文件超过上限/],
+    ['解压后 10 MB（压缩炸弹：解到上限就停）', gz('#'.repeat(10 * 1024 * 1024)), /拒绝：镜像里的编排文件超过上限/],
+    ['gzip 后面还拼了别的数据', Buffer.concat([gzipSync(Buffer.from(NEW_COMPOSE)), gzipSync(Buffer.from('# 第二段\n'))]).toString('base64'), /拒绝：取不出镜像里的编排文件/],
+    ['gzip 截断', gz(NEW_COMPOSE.repeat(50)).slice(0, 60), /拒绝：取不出镜像里的编排文件/],
+    ['不是 base64', '%%%%', /拒绝：取不出镜像里的编排文件/],
+    ['空标签', '', /拒绝：取不出镜像里的编排文件/],
+  ];
+  for (const [why, body, want] of cases) {
+    const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+    const d = fakeDocker(app, resolvedProd(), { compose: { prod: { label: `${sha256(NEW_COMPOSE)} ${COMPOSE_REV}`, body } } });
+    const r = uc(['--operator', 'Amos', '--confirm'], { d, home });
+    assert.equal(r.status, 1, `${why}：${r.stdout}`);
+    assert.match(r.stdout, want, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    composeUntouched(home, d, OLD_COMPOSE, why);
+  }
+  // 正好 256 KB、sha 是工具认的：不算超限，走到计划（解析核对用的是它）
+  const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  const d = fakeDocker(app, resolvedProd(), { compose: { prod: composeTag(exact) } });
+  const r = uc(['--operator', 'Amos'], { d, home, known: sha256(exact) });
+  assert.equal(r.status, 2, r.stdout.slice(0, 500));
+  assert.match(r.stdout, /是这版工具认的那一份，解析、核对通过/);
+  assert.match(d.configCalls(), /-f \S+\/\.compose\.new\.\w+ /);
+  assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), OLD_COMPOSE);
+});
+
+test('crm-compose-gate#5 sha 对上以后的差别输出也过滤控制字符（ESC / OSC 52、CSI、回车、DEL、C1、U+2028、方向控制、坏的 UTF-8 都换成看得见的 \\x.. / \\u....）', () => {
+  const app = 'crm-crm-app-1 crm\n';
+  const body = Buffer.concat([Buffer.from('name: crm\nservices: {}\n# a\x1b]52;c;cm0gLXJmIH4=\x07b\x1b[2Jc\rd\x7fe\u009bf\u2028g\u202eh\tI\n'), Buffer.from([0x23, 0xff, 0x0a])]);
+  const tag = { label: `${sha256(body)} ${COMPOSE_REV}`, body: gzipSync(body).toString('base64') };
+  const home = composeHome(OLD_COMPOSE, undefined, () => prodHome());
+  for (const args of [['--diff'], ['--operator', 'Amos']]) {
+    const d = fakeDocker(app, resolvedProd(), { compose: { prod: tag } });
+    const r = uc(args, { d, home, known: sha256(body) });
+    assert.ok([0, 2].includes(r.status), `${args}：${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\ufffd]/, `${args}：输出里没有控制字符`);
+    assert.ok(r.stdout.includes('+# a\\x1b]52;c;cm0gLXJmIH4=\\x07b\\x1b[2Jc\\x0dd\\x7fe\\x9bf\\u2028g\\u202eh\\x09I'), `${args}：${r.stdout}`);
+    assert.ok(r.stdout.includes('+#\\xff'), '坏的 UTF-8 字节照 \\x.. 写');
+    assert.match(r.stdout, /^-# 装机时那一版$/m, '正常的中文、换行不动');
+  }
+  // 单独核 safe_text
+  const st = (input) => spawnSync('bash', ['-c', 'source "$1"; safe_text', '_', CRM], { input, encoding: 'utf8' }).stdout;
+  assert.equal(st('中文 ok\n第二行\n'), '中文 ok\n第二行\n');
+  assert.equal(st('\x1b[31m红\x1b[0m\u0085\u200b\ufeff'), '\\x1b[31m红\\x1b[0m\\x85\\u200b\\ufeff');
+});
+
+test('crm-compose-gate#5 工具里写死的是真实的两份编排：把真实 deploy/compose.prod.yml / compose.yml 放进镜像标签（不换工具里的值）能走到计划；crm update 的告警在标签和工具认的不一样时写明"先 tool-verify"', () => {
+  for (const [file, mk, tag, cfg] of [['compose.prod.yml', () => prodHome(), 'prod', resolvedProd()], ['compose.yml', () => homeWithEnv({}), 'test', resolved()]]) {
+    const real = readFileSync(join(dirname(CRM), file), 'utf8');
+    const home = composeHome(OLD_COMPOSE, undefined, mk);
+    const d = fakeDocker('crm-crm-app-1 crm\n', cfg, { compose: { [tag]: composeTag(real) } });
+    const r = b8(['update-compose', '--operator', 'Amos'], { d, home });
+    assert.equal(r.status, 2, `${file}：${r.stdout.slice(0, 800)}`);
+    assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('compose.yml.bak-') || f.startsWith('.compose.new')), [], `${file}：只打印计划`);
+    assert.match(d.configCalls(), /-f \S+\/\.compose\.new\.\w+ /, `${file}：解析核对的是取出来的那份`);
+    assert.match(r.stdout, new RegExp(`→ ${sha256(real).slice(0, 12)}…（镜像版本 abcdef123456 里的\\S+，是这版工具认的那一份，解析、核对通过）`), file);
+    const crm = readFileSync(CRM, 'utf8');
+    assert.ok(crm.includes(`\nKNOWN_COMPOSE_${tag === 'prod' ? 'PROD' : 'TEST'}=${sha256(real)}\n`), `${file}：工具里写死的值`);
+  }
+  // 标签里的（NEW_COMPOSE）不是这版工具认的：告警写明先换工具
+  const home = composeHome(OLD_COMPOSE);
+  const r = update(home, fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { compose: { test: composeTag(NEW_COMPOSE) } }));
+  const a = composeAlerts(r.stdout);
+  assert.equal(a.length, 1, r.stdout);
+  assert.match(a[0], /。这版工具认的编排是 [0-9a-f]{12}…，和镜像标签里的不一样：先 sudo crm tool-verify <提交号> 核实并更新工具，再 update-compose$/);
+});
+
+test('crm-compose-gate#5 主流程（真实 docker compose 解析）：测试服、生产机 update-compose 把旧编排换成镜像里这版工具认的那一份（计划 → --confirm → 备份、替换、审计、之后 --check 一致）；同一个镜像换成被改过的编排就拒、不解析', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
+    return;
+  }
+  const realDocker = spawnSync('sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).stdout.trim();
+  for (const [mode, file, mk, tag] of [['生产', 'compose.prod.yml', () => prodHome(), 'prod'], ['测试服', 'compose.yml', () => homeWithEnv({}), 'test']]) {
+    const real = readFileSync(join(dirname(CRM), file), 'utf8');
+    const old = real + '# 装机时那一版\n';
+    for (const [label, ok] of [[composeTag(real), true], [composeTag(real + '    env_file: /opt/trading/.env\n'), false]]) {
+      const home = composeHome(old, undefined, mk);
+      const fake = fakeDocker('crm-crm-app-1 crm\n', null, { compose: { [tag]: label } });
+      // compose config / version 交给真的 docker compose（PATH 里的那一个：本机 5.7.1，或多版本实测时的 2.24.6 / 2.30.3 / 2.40.3），别的（ps、inspect、exec）交给假 docker
+      const bin = tmp('crm-realdc-');
+      writeFileSync(join(bin, 'docker'), `#!/bin/bash\ncase "$*" in 'compose version'*) exec "${realDocker}" "$@" ;; compose*' config '*) echo "$*" >> "${fake.bin}/configcalls"; exec "${realDocker}" "$@" ;; esac\nexec "${fake.bin}/docker" "$@"\n`, { mode: 0o755 });
+      const d = { ...fake, bin };
+      const w = `${mode}·${ok ? '工具认的那一份' : '被改过的'}`;
+      const plan = b8(['update-compose', '--operator', 'Amos'], { d, home });
+      if (!ok) {
+        assert.equal(plan.status, 1, `${w}：${plan.stdout}`);
+        assert.match(plan.stdout, /拒绝：镜像里的编排文件不是这版工具认的那一份/);
+        assert.equal(fake.configCalls(), '', `${w}：不解析`);
+        assert.deepEqual(resetCalls(fake), ['/internal/ops/refused']);
+        assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), old);
+        assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('compose.yml.bak-') || f.startsWith('.compose.new')), []);
+        continue;
+      }
+      assert.equal(plan.status, 2, `${w}：${plan.stdout.slice(0, 1500)}`);
+      assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('compose.yml.bak-') || f.startsWith('.compose.new')), [], `${w}：只打印计划`);
+      assert.match(plan.stdout, /是这版工具认的那一份，解析、核对通过/);
+      assert.match(plan.stdout, /^-# 装机时那一版$/m);
+      assert.match(fake.configCalls(), /-f \S+\/\.compose\.new\.\w+ .*--profile \* config --format json/, `${w}：真 compose 按新文件解析核对`);
+      const r = b8(['update-compose', '--operator', 'Amos', '--confirm'], { d, home });
+      assert.equal(r.status, 0, `${w}：${r.stdout.slice(0, 1500)}`);
+      assert.equal(readFileSync(join(home, 'compose.yml'), 'utf8'), real, `${w}：换成了镜像里的那一份`);
+      assert.equal(readFileSync(join(home, composeBaks(home)[0]), 'utf8'), old, `${w}：旧的备份了`);
+      assert.equal(readFileSync(join(home, '.compose.sha256'), 'utf8').trim(), sha256(real));
+      assert.equal(fake.execIn().filter((b) => b.command === 'update-compose' && b.detail).length, 1, `${w}：记一条审计`);
+      const c = b8(['update-compose', '--check'], { d, home });
+      assert.equal(c.status, 0, c.stdout);
+    }
+  }
+});
+
+// ---- crm tool-verify ----
+const TV_SHA = '0123456789abcdef0123456789abcdef01234567';
+const TV_TOOL = '#!/usr/bin/env bash\n# 新版工具\n';
+const TV_API = 'https://api.github.com/repos/dollar3651314/crm/compare/';
+const TV_RAW = `https://raw.githubusercontent.com/dollar3651314/crm/${TV_SHA}/`;
+const tvMap = (lines) => `# 项目地图\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n`;
+const tvCompare = (status, mb = TV_SHA) => JSON.stringify({ status, merge_base_commit: { sha: mb }, commits: [] });
+/** 假的 curl（放进 bin 目录）：按 URL 回 routes[url]（没有 = 失败，退出码 22），把参数记到 curlcalls */
+function fakeGithub(routes, bin) {
+  mkdirSync(join(bin, 'r'));
+  for (const [u, body] of Object.entries(routes)) if (body !== null) writeFileSync(join(bin, 'r', sha256(u).slice(0, 16)), body);
+  writeFileSync(join(bin, 'curl'), `#!/bin/bash\necho "$*" >> "${bin}/curlcalls"\nout=; url=\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; --) url=$2; shift 2 ;; *) shift ;; esac; done\n` +
+    `k=$(printf '%s' "$url" | sha256sum | cut -c1-16)\n[ -f "${bin}/r/$k" ] || exit 22\ncp "${bin}/r/$k" "$out"\n`, { mode: 0o755 });
+  return { bin, calls: () => (existsSync(join(bin, 'curlcalls')) ? readFileSync(join(bin, 'curlcalls'), 'utf8').trim().split('\n').filter(Boolean) : []) };
+}
+const tvOk = (branch = 'main', over = {}) => ({ [`${TV_API}${branch}...${TV_SHA}`]: tvCompare('behind'), [`${TV_RAW}deploy/crm`]: TV_TOOL, [`${TV_RAW}%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md`]: tvMap([`${sha256(TV_TOOL)}  crm`, `${'c'.repeat(64)}  compose.yml`]), ...over });
+function tv(args, { routes, home = prodHome(), ruid = 0 }) {
+  const d = fakeDocker('crm-crm-app-1 crm\n');
+  const c = fakeGithub(routes, d.bin); // 和假 docker 放同一个目录（b8 的 PATH 只加这一个）
+  const tmpdir = tmp('crm-tvtmp-');
+  writeFileSync(join(home, 'crm'), '#!/bin/sh\n# 旧版工具\n', { mode: 0o755 });
+  const before = readdirSync(home).sort();
+  const r = b8(['tool-verify', ...args], { fake: sys({ ruid }), d, home, env: { TMPDIR: tmpdir } });
+  // 只读：不碰 docker、不记审计、不动家目录，工具不替换
+  assert.equal(d.calls(), '', 'tool-verify 不调 docker、不记审计');
+  assert.deepEqual(readdirSync(home).sort(), before, '家目录没动');
+  assert.equal(readFileSync(join(home, 'crm'), 'utf8'), '#!/bin/sh\n# 旧版工具\n', '不自动替换工具');
+  return { ...r, curl: c.calls(), tmpdir, left: readdirSync(tmpdir).map((f) => join(tmpdir, f)) };
+}
+test('crm-compose-gate#5 crm tool-verify：生产只认 main，提交在 main 上（behind / identical）且下载的工具 = 同一提交《项目地图》里记的 → 打印替换命令；测试服 staging 或 main 任一个通过；只读、不调 docker、不替换', () => {
+  let r = tv([TV_SHA], { routes: tvOk('main') });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`✓ GitHub 核实：提交 ${TV_SHA} 在 main 上（compare 结果 behind）`));
+  assert.match(r.stdout, new RegExp(`✓ 下载的 deploy/crm sha256 = ${sha256(TV_TOOL)}，等于同一提交《项目地图》里记的`));
+  const m = r.stdout.match(/替换（Amos 执行）：sudo install -m 755 (\S+)\/crm (\S+)\/crm && rm -rf (\S+)/);
+  assert.ok(m, r.stdout);
+  assert.equal(readFileSync(join(m[1], 'crm'), 'utf8'), TV_TOOL, '打印的路径里就是核过的那份');
+  assert.deepEqual(readdirSync(m[1]), ['crm'], '项目地图删了，只留工具');
+  assert.equal(statSync(m[1]).mode & 0o777, 0o700);
+  assert.deepEqual(r.left, [m[1]]);
+  assert.equal(r.curl.length, 3);
+  for (const c of r.curl) assert.match(c, /--proto =https --tlsv1\.2 --max-time 60 --max-filesize \d+ /);
+  assert.ok(r.curl[0].endsWith(`-- ${TV_API}main...${TV_SHA}`), r.curl[0]);
+  assert.ok(r.curl[1].endsWith(`-- ${TV_RAW}deploy/crm`));
+  assert.ok(r.curl[2].endsWith(`-- ${TV_RAW}%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md`));
+  // identical 也认
+  r = tv([TV_SHA], { routes: tvOk('main', { [`${TV_API}main...${TV_SHA}`]: tvCompare('identical') }) });
+  assert.equal(r.status, 0, r.stdout);
+  // 测试服：staging 不在（ahead）、main 在 → 通过；staging 在 → 不再问 main
+  r = tv([TV_SHA], { home: homeWithEnv({}), routes: tvOk('main', { [`${TV_API}staging...${TV_SHA}`]: tvCompare('ahead', 'f'.repeat(40)) }) });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /staging：没核实（ahead；/);
+  assert.match(r.stdout, /在 main 上/);
+  r = tv([TV_SHA], { home: homeWithEnv({}), routes: tvOk('staging') });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /在 staging 上/);
+  assert.equal(r.curl.filter((c) => c.includes('/compare/')).length, 1, 'staging 通过就不问 main');
+});
+
+test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大写 / 多参数、不是 root、生产机上只在 staging 上、ahead / diverged / 404 / 离线、merge_base 不是这个提交、读不懂的回复、下载不到、超过大小、项目地图里的校验值对不上或有 0 / 2 行——都不给替换命令、只打印人工核对步骤、不留下载的文件', () => {
+  for (const args of [['0123456'], ['main'], [TV_SHA.toUpperCase()], [TV_SHA, 'x'], [], [`${TV_SHA}0`]]) {
+    const r = tv(args, { routes: tvOk() });
+    assert.equal(r.status, 2, `${args}：${r.stdout}`);
+    assert.deepEqual(readdirSync(r.tmpdir), [], `${args}：没下载`);
+    assert.match(r.stdout, /^用法：sudo crm tool-verify <40 位提交号>/);
+    assert.deepEqual(r.curl, [], `${args}：参数不对不联网`);
+  }
+  let r = tv([TV_SHA], { routes: tvOk(), ruid: 1000 });
+  assert.equal(r.status, 2);
+  assert.deepEqual(readdirSync(r.tmpdir), []);
+  assert.match(r.stdout, /要用 root 运行/);
+  assert.deepEqual(r.curl, []);
+  const refused = (why, r, re) => {
+    assert.equal(r.status, 1, `${why}：${r.stdout}`);
+    assert.deepEqual(readdirSync(r.tmpdir), [], `${why}：下载的文件删了`);
+    assert.match(r.stdout, re, why);
+    assert.match(r.stdout, /没有给出替换命令。人工核对（在自己的电脑上）：/, why);
+    assert.match(r.stdout, new RegExp(`① 浏览器打开 https://github\\.com/dollar3651314/crm/compare/\\w+\\.\\.\\.${TV_SHA} ，页面要写着 identical 或 behind`), why);
+    assert.doesNotMatch(r.stdout, /sudo install/, `${why}：不给替换命令`);
+  };
+  const notTrusted = /拒绝：没能向 GitHub 核实提交 \S+ 在受信分支（main）上/;
+  // 生产机只认 main：staging 上有也不行（不问 staging）
+  r = tv([TV_SHA], { routes: { ...tvOk('staging'), [`${TV_API}main...${TV_SHA}`]: tvCompare('ahead', 'f'.repeat(40)) } });
+  refused('生产机只在 staging 上', r, notTrusted);
+  assert.equal(r.curl.filter((c) => c.includes('/compare/staging')).length, 0, '生产机不问 staging');
+  for (const [why, over, re] of [
+    // merge_base 故意写成这个提交：只靠 status 拒（merge_base 那道核对单独一条）
+    ['ahead', tvCompare('ahead'), /main：没核实（ahead；/],
+    ['diverged', tvCompare('diverged'), /main：没核实（diverged；/],
+    ['behind 但 merge_base 不是这个提交', tvCompare('behind', 'f'.repeat(40)), /main：没核实（behind；/],
+    ['404 / 离线', null, /main：没核实（取不到；/],
+    ['读不懂的回复', '<html>rate limited</html>', /main：没核实（读不懂；/],
+  ]) {
+    r = tv([TV_SHA], { routes: tvOk('main', { [`${TV_API}main...${TV_SHA}`]: over }) });
+    refused(why, r, re);
+    assert.match(r.stdout, notTrusted, why);
+    assert.equal(r.curl.length, 1, `${why}：没核实就不下载`);
+  }
+  // 测试服两个分支都核不上
+  r = tv([TV_SHA], { home: homeWithEnv({}), routes: {} });
+  refused('测试服离线', r, /拒绝：没能向 GitHub 核实提交 \S+ 在受信分支（staging 或 main）上/);
+  assert.equal(r.curl.length, 2);
+  // 核实了，但下载不到 / 超过 2 MB / 项目地图对不上
+  for (const [why, over, re] of [
+    ['下载不到工具', { [`${TV_RAW}deploy/crm`]: null }, /拒绝：下载不到提交 \S+ 的 deploy\/crm 或《项目地图》/],
+    ['下载不到项目地图', { [`${TV_RAW}%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md`]: null }, /拒绝：下载不到提交/],
+    ['工具超过 2 MB', { [`${TV_RAW}deploy/crm`]: 'x'.repeat(2097153) }, /拒绝：下载不到提交 .*超过 2 MB/],
+    ['校验值对不上', { [`${TV_RAW}deploy/crm`]: TV_TOOL + '# 被改过\n' }, new RegExp(`拒绝：下载的 deploy/crm（sha256 ${sha256(TV_TOOL + '# 被改过\n')}）和同一提交《项目地图》里记的（${sha256(TV_TOOL)}）不一样`)],
+    ['项目地图里没有那一行', { [`${TV_RAW}%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md`]: tvMap([`${sha256(TV_TOOL)}  crm2`]) }, /那一行有 0 行（应为 1 行）/],
+    ['项目地图里有两行', { [`${TV_RAW}%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md`]: tvMap([`${sha256(TV_TOOL)}  crm`, `${'a'.repeat(64)}  crm`]) }, /那一行有 2 行（应为 1 行）/],
+  ]) {
+    r = tv([TV_SHA], { routes: tvOk('main', over) });
+    refused(why, r, re);
+  }
+});
+
+// ---- 仓库侧：按服务的 ${VAR} 白名单（crm-compose-gate#5，#305 方案第 6 节）----
+// 编排进工具白名单前一定过 PR，所以"哪个服务能读 .env 里的哪些变量"在仓库这一侧核：每个服务（和顶层 networks、configs）里出现的 ${VAR} / $VAR
+// 只许是下表列的（$$ 是给容器里 shell 的，不算）。表按现有三份编排列：crm-app 不含 MT5_MANAGER_*、CRM_DB_BACKUP_PASSWORD、CRM_DB_RESTORE_PASSWORD；
+// mt-gateway 只有 MT5_*、网关令牌、自己的镜像、内存和 JVM 参数；mysql 和 configs 是库密码；web 是域名、端口、IP、镜像、内存。
+// 认不出属于哪一段的（比如顶层 x- 锚点里写的变量，可以被 *锚点 引到任何服务）一律算不在表里
+const COMPOSE_VARS = {
+  'services.mysql': ['CRM_DB_PASSWORD', 'CRM_DB_MIGRATE_PASSWORD', 'CRM_DB_BACKUP_PASSWORD', 'CRM_DB_RESTORE_PASSWORD', 'CRM_MEM_MYSQL', 'CRM_MYSQL_BUFFER_POOL'],
+  'services.redis': ['CRM_MEM_REDIS'],
+  'services.mt5-sim': ['CRM_MT5_SIM_IMAGE', 'CRM_MEM_SIM', 'CRM_JVM_SIM', 'CRM_SIM_PROFILE', 'CRM_TOPUP_SIM_KEY', 'CRM_TOPUP_SIM_SECRET'],
+  'services.mt-gateway': ['CRM_GATEWAY_IMAGE', 'CRM_MEM_GATEWAY', 'CRM_JVM_GATEWAY', 'CRM_PROFILE', 'GATEWAY_SERVICE_TOKEN', 'MT5_URL', 'MT5_MANAGER_LOGIN', 'MT5_MANAGER_PASSWORD'],
+  'services.crm-app': ['CRM_APP_IMAGE', 'CRM_MEM_APP', 'CRM_JVM_APP', 'CRM_PROFILE', 'CRM_ADMIN_URL', 'CRM_PORTAL_URL', 'CRM_COOKIE_SECURE', 'CRM_PORTAL_COOKIE_SECURE',
+    'CRM_DB_PASSWORD', 'CRM_DB_MIGRATE_PASSWORD', 'CRM_TOTP_KEY', 'CRM_DOC_KEYS', 'CRM_DOC_CURRENT_KEY', 'CRM_DOC_HMAC_KEY', 'GATEWAY_SERVICE_TOKEN',
+    'CRM_TOPUP_URL', 'CRM_TOPUP_KEY', 'CRM_TOPUP_SECRET', 'CRM_TOPUP_SIM_KEY', 'CRM_TOPUP_SIM_SECRET', 'CRM_TEST_ADMIN_TOKEN_SHA256', 'CRM_MT5_SERVER_NAME',
+    'CRM_EXCLUDED_COUNTRIES', 'CRM_HEARTBEAT_URL', 'SECURITY_ALERT_EMAILS', 'CRM_MAIL_FROM', 'CRM_SMTP_HOST', 'CRM_SMTP_PORT', 'CRM_SMTP_USERNAME', 'CRM_SMTP_PASSWORD',
+    'CRM_REGISTER_IP_PER_HOUR', 'CRM_REGISTER_IP_PER_DAY', 'CRM_KYC_UPLOAD_MAX_SECONDS', 'CRM_KYC_UPLOAD_GRACE_SECONDS', 'CRM_KYC_UPLOAD_MIN_BYTES_PER_SECOND',
+    'CRM_WEB_IP', 'CRM_NET_GATEWAY'],
+  'services.web': ['CRM_WEB_IMAGE', 'CRM_MEM_WEB', 'CRM_WEB_IP', 'CRM_WEB_PORT', 'CRM_REAL_IP_FROM', 'CRM_DOMAIN'],
+  networks: ['CRM_NET_SUBNET', 'CRM_NET_RANGE', 'CRM_NET_GATEWAY'],
+  'configs.crm-mysql-accounts': ['CRM_DB_PASSWORD', 'CRM_DB_MIGRATE_PASSWORD', 'CRM_DB_BACKUP_PASSWORD', 'CRM_DB_RESTORE_PASSWORD'],
+};
+/** 一份编排里不在白名单的变量：返回 ["段 变量", …]。按缩进认段：顶格的键是顶层段，services / configs 下两格缩进的键是服务 / 配置名 */
+function composeVarProblems(text) {
+  const out = [];
+  let top = null;
+  let sub = null;
+  for (const raw of text.split('\n')) {
+    if (/^\s*#/.test(raw) || raw.trim() === '') continue;
+    const mTop = raw.match(/^([^\s#][^:]*):/);
+    if (mTop) { top = mTop[1]; sub = null; }
+    const mSub = raw.match(/^ {2}([^\s#][^:]*):/);
+    if (mSub && (top === 'services' || top === 'configs')) sub = mSub[1];
+    // 行尾注释不去掉（引号里的 " #" 后面也可能藏变量）：宁可多报
+    const code = raw.replace(/\$\$/g, '');
+    const where = top === 'services' || top === 'configs' ? `${top}.${sub}` : top;
+    for (const m of code.matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))/g)) {
+      const v = m[1] ?? m[2];
+      if (!(COMPOSE_VARS[where] ?? []).includes(v)) out.push(`${where} ${v}`);
+    }
+  }
+  return out;
+}
+test('crm-compose-gate#5 仓库侧变量白名单：三份编排里每个服务只用表里的 ${VAR}；反例：crm-app 加 ${MT5_MANAGER_PASSWORD}、web 用 $CRM_DB_PASSWORD（不带括号）、x- 锚点里写变量再引到服务、新服务用变量 → 都报', () => {
+  for (const f of ['compose.yml', 'compose.prod.yml', 'compose.public.yml']) {
+    assert.deepEqual(composeVarProblems(readFileSync(join(dirname(CRM), f), 'utf8')), [], `deploy/${f}`);
+  }
+  const prod = readFileSync(join(dirname(CRM), 'compose.prod.yml'), 'utf8');
+  const inApp = (line) => prod.replace(/^( {2}crm-app:\n(?: {4}.*\n)*? {4}environment:\n)/m, `$1      ${line}\n`);
+  assert.notEqual(inApp('X: y'), prod, '反例要真插进 crm-app 的 environment');
+  assert.deepEqual(composeVarProblems(inApp('LEAK: ${MT5_MANAGER_PASSWORD}')), ['services.crm-app MT5_MANAGER_PASSWORD']);
+  assert.deepEqual(composeVarProblems(inApp('LEAK: "${CRM_DB_BACKUP_PASSWORD:-x}"')), ['services.crm-app CRM_DB_BACKUP_PASSWORD']);
+  assert.deepEqual(composeVarProblems(prod.replace(/^( {2}web:\n)/m, '$1    labels:\n      x: $CRM_DB_PASSWORD\n')), ['services.web CRM_DB_PASSWORD']);
+  assert.deepEqual(composeVarProblems('x-leak: &l\n  LEAK: ${MT5_MANAGER_PASSWORD}\nservices:\n  crm-app:\n    environment: *l\n'), ['x-leak MT5_MANAGER_PASSWORD']);
+  assert.deepEqual(composeVarProblems('services:\n  evil:\n    environment:\n      A: ${CRM_MEM_WEB}\n'), ['services.evil CRM_MEM_WEB']);
+  assert.deepEqual(composeVarProblems('services:\n  crm-app:\n    command: ["sh", "-c", "echo $$HOME"]\n'), [], '$$ 是给容器里 shell 的');
 });
 
 test('crm-a-batch#3#8 两份编排压缩 + base64 后都在镜像标签上限（100KB）以内；CI 打镜像前也核', () => {
