@@ -119,8 +119,8 @@ services:
       # 生产必须填（留空 = 忘了填，这里和 ProductionGuard 都拦）；所有国家都接受就明确写 NONE（Amos 2026-12-31 定，crm-a-batch#1#2）
       CRM_EXCLUDED_COUNTRIES: ${CRM_EXCLUDED_COUNTRIES:?用 crm setup 填 CRM_EXCLUDED_COUNTRIES（所有国家都接受就写 NONE）}
       # 注册按来源地址限数（crm-a-batch#1#6）：同一地址每小时 / 每天注册成功的账号数上限。生产按 application.yml 的默认值（理由写在那里）；crm-a-batch#1#9 起只在第一次启动导入后台一次，之后推介会等同一出口地址集中注册时在后台"设置 › 系统参数"调高（马上生效）
-      CRM_REGISTER_IP_PER_HOUR: ${CRM_REGISTER_IP_PER_HOUR:-10}
-      CRM_REGISTER_IP_PER_DAY: ${CRM_REGISTER_IP_PER_DAY:-30}
+      CRM_REGISTER_IP_PER_HOUR: ${CRM_REGISTER_IP_PER_HOUR:-30}
+      CRM_REGISTER_IP_PER_DAY: ${CRM_REGISTER_IP_PER_DAY:-200}
       # 证件上传的慢速保护（crm-a-batch#1#6 改成可调，默认不变；理由在 application.yml crm.kyc.upload）
       CRM_KYC_UPLOAD_MAX_SECONDS: ${CRM_KYC_UPLOAD_MAX_SECONDS:-120}
       CRM_KYC_UPLOAD_GRACE_SECONDS: ${CRM_KYC_UPLOAD_GRACE_SECONDS:-10}

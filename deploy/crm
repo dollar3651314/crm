@@ -888,6 +888,9 @@ cmd_install() {
   install_docker
   say "建 $CRM_HOME"
   run mkdir -p "$CRM_HOME"
+  # crm-a-batch#1#12：安装目录只许 root 进（.env 里有内部密码、compose.yml、告警队列、备份都在这下面）；重装时已有的目录也改回 700。
+  # 容器的挂载由 docker（root）解析，其余都是 root 跑的 crm 命令和定时器，没有别的用户要进；harden-check 发现不是 700 会提醒
+  run chmod 700 "$CRM_HOME"
   # 只复制自己用得到的：compose.yml 只引用镜像，不引用仓库目录。生产机复制的是 compose.prod.yml（没有 mt5-sim），名字同样叫 compose.yml，之后的命令都用它
   if [ "$prod" = 1 ]; then
     say "复制生产编排 compose.prod.yml → $CRM_HOME/compose.yml（没有 mt5-sim、profile 写死 prod）"
@@ -2722,7 +2725,7 @@ except Exception:
 # deploy/compose.yml、deploy/compose.prod.yml；scripts/paste-block.test.mjs 核两者一致，改编排不改这里 CI 就红）。标签里的 .sha256 只当提示。
 # 编排改了以后的顺序：先 crm tool-verify 换工具（新值跟着进来），再 crm update-compose
 KNOWN_COMPOSE_TEST=e1ff62cdcd4233d1445663c5c2c9df933e11043f6881c25fec93ad573a22b82c
-KNOWN_COMPOSE_PROD=1c1792781505b0cd1c942bf091bcd345c25f65d984fb25217cb588892fe319e4
+KNOWN_COMPOSE_PROD=f524e9ec9616129455f847980a3b1346287bac055c8e6690aba0868b240c2fe3
 COMPOSE_TAG_TEST=app.crm.deploy-compose
 COMPOSE_TAG_PROD=app.crm.deploy-compose-prod
 known_compose() { if [ "$(deploy_mode)" = production ]; then printf '%s' "$KNOWN_COMPOSE_PROD"; else printf '%s' "$KNOWN_COMPOSE_TEST"; fi; }
@@ -3368,6 +3371,13 @@ harden_report() {
   fi
   d="$(auto_upgrades_conf)"
   if grep -Eq 'APT::Periodic::Unattended-Upgrade[[:space:]]+"1"' <<< "$d"; then say "  ✓ 自动安装安全更新开着"; else say "  提醒：自动安全更新没开（/etc/apt/apt.conf.d/20auto-upgrades 里要有 APT::Periodic::Unattended-Upgrade \"1\"）"; n=$((n + 1)); fi
+  # crm-a-batch#1#12：安装目录要是 700（crm install 会改；别人手工放宽了这里提醒，不替他改——本检查只读）
+  if [ -d "$CRM_HOME" ]; then
+    v="$(stat -L -c %a -- "$CRM_HOME" 2>/dev/null)"
+    if [ "$v" = 700 ]; then say "  ✓ 安装目录 $CRM_HOME 权限 700（只有 root 能进）"
+    else say "  提醒：安装目录 $CRM_HOME 权限是 ${v:-读不到}，要是 700（里面有 .env 内部密码）：sudo chmod 700 $CRM_HOME"; n=$((n + 1)); fi
+  else say "  （没有 $CRM_HOME：不查安装目录权限）"
+  fi
   if loginuid_locked; then say "  ✓ loginuid 已锁定"; else say "  提醒：loginuid 没锁定（crm install --production 默认开 --harden-loginuid；刚开的要重启一次才生效）"; n=$((n + 1)); fi
   # 按来源地址的连接上限（crm-a-batch#1 PR-1）：只读，不改
   if ! connlimit_live; then say "  （不是装在 /opt/crm 的机器：不查连接上限）"

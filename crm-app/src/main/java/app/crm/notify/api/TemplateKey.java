@@ -64,6 +64,10 @@ public enum TemplateKey {
   // crm-pwd-notify#1：门户改登录密码（找回密码和"我的 › 安全"都算）成功后发安全通知；只写时间和 IP 大致范围，不带任何链接（V68 种子）
   CUST_PASSWORD_CHANGED("CUST_PASSWORD_CHANGED", Audience.CUSTOMER, "客户：登录密码已修改", "Customer: login password changed", List.of("time", "ipArea"),
       List.of()),
+  // crm-a-batch#1#12：财务手工"付款状态不明退回钱包"（ZJ-05）给客户发邮件；标题沿用"未通过"口径、金额 USDT（V77 种子）。
+  // 自动退回（TopUP 审核拒绝）和驳回照旧用 CUST_WITHDRAW_REJECTED（上线清单 G1 手改成 USDT）
+  CUST_WITHDRAW_REFUNDED("CUST_WITHDRAW_REFUNDED", Audience.CUSTOMER, "客户：出金已退回钱包（财务退回）", "Customer: withdrawal refunded by finance",
+      List.of("amount", "reason"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -154,7 +158,7 @@ public enum TemplateKey {
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
       case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
           CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED,
-          CUST_WITHDRAW_ADDRESS_DISABLED, CUST_DEPOSIT_RECEIVED, CUST_PASSWORD_CHANGED -> TAIL_CUSTOMER;
+          CUST_WITHDRAW_ADDRESS_DISABLED, CUST_DEPOSIT_RECEIVED, CUST_PASSWORD_CHANGED, CUST_WITHDRAW_REFUNDED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);

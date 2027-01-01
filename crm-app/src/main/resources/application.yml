@@ -174,15 +174,15 @@ crm:
     cookie-secure: ${CRM_PORTAL_COOKIE_SECURE:true}
     public-url: ${CRM_PORTAL_URL:}
     # 注册按来源地址限数（crm-a-batch#1#6，PortalRegisterIpLimit）：同一地址（IPv4 一个、IPv6 一个 /64）每小时、每天注册成功的账号数上限，到了回 429。
-    # 默认每小时 10 个、每天 30 个：挡成批注册（多账号占证件上传名额要 4 个以上账号）；又给"一个公司 / 一场推介会共用一个出口地址"留了余量
-    # （同一 Wi-Fi 一小时注册 10 个以上的推介会，事先调高）。不合适的客户由审核人员过滤（Amos 12-31），这里不按国家。
+    # 默认每小时 30 个、每天 200 个（crm-a-batch#1#12 从 10 / 30 调高，Amos 12-31"按默认"，SystemParams.DEFAULT_REGISTER_PER_*）：挡成批注册；
+    # 又给"一个公司 / 一场推介会共用一个出口地址"留了余量（同一 Wi-Fi 一小时注册 30 个以上的推介会，事先在后台调高）。不合适的客户由审核人员过滤（Amos 12-31），这里不按国家。
     # crm-a-batch#1#9 起两个上限在后台"设置 › 系统参数"改（超管，二次确认 + 高危审计），保存后马上生效、不用重启；这里的变量和上面的国家一样只在
     # 第一次启动时导入后台一次、后台还没有值时退回这里。写成 0、负数、每小时大于每天或超范围（每小时 ≤ 10000、每天 ≤ 100000）crm-app 起不来。
     # 被挡下的地址每小时一条中级提醒（RegisterLimitCheck，写明地址段、挡了几次、现在的上限）。
     # 测试编排 deploy/compose.yml 默认放宽（e2e 和测试服同一出口地址要注册很多账号），生产编排按这里的默认值
     register:
-      ip-per-hour: ${CRM_REGISTER_IP_PER_HOUR:10}
-      ip-per-day: ${CRM_REGISTER_IP_PER_DAY:30}
+      ip-per-hour: ${CRM_REGISTER_IP_PER_HOUR:30}
+      ip-per-day: ${CRM_REGISTER_IP_PER_DAY:200}
   # MT5 服务器名（客户在 MT5 终端里选的那一项，不是密钥）：门户交易账号页、开户成功的站内信和邮件里显示（R-03-13、3.5）。
   # 没配显示"—"；测试编排 deploy/compose.yml 默认填模拟器的名字
   mt:
