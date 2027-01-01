@@ -582,17 +582,15 @@
     "txHash": "Transaction hash {{hash}}",
     "cancel": "Cancel",
     "status": {
-      "PENDING": "Pending review",
+      "REVIEWING": "Pending review",
       "PAYING": "Payment processing",
-      "PAYOUT_UNKNOWN": "Payment processing",
+      "UNCONFIRMED": "Payment processing",
       "DONE": "Completed",
-      "WAIT_PAYMENT": "Payment processing",
-      "REFUNDED": "Payment failed, refunded to wallet",
-      "WITHDRAWN": "Withdrawn",
+      "PAY_FAILED": "Payment failed, refunded to wallet",
+      "CANCELLED": "Withdrawn",
+      "REJECTED": "Rejected",
       "FAILED": "Failed",
-      "FAILED_VOID": "Failed",
-      "PENDING_FIN_CONFIRM": "Payment processing",
-      "REJECTED": "Rejected"
+      "PROCESSING": "Processing"
     },
     "unknown": "The withdrawal result is unknown. Do not submit it again; check back later."
   },
@@ -718,7 +716,7 @@
     "depositSum": "Deposits",
     "withdrawSum": "Withdrawals",
     "net": "Net deposits",
-    "netHint": "Deposits exclude reversed ones; withdrawals count completed and processing ones; net = deposits − withdrawals, excluding transfers and adjustments.",
+    "netHint": "Deposits exclude reversed ones; withdrawals count completed ones only (those under review or being paid are not included); net = deposits − withdrawals, excluding transfers and adjustments.",
     "truncated": "Too many records in this period; showing the latest {{n}}. Narrow the date range to see older ones.",
     "empty": "No fund records in this period",
     "time": "Time",

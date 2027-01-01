@@ -44,3 +44,28 @@ test('WITHDRAWAL_NOT_FOUND 后端几处说法不同（#284 审查 🟡4）：中
   await i18n.changeLanguage('en');
   expect(errorText(i18n.t.bind(i18n), e)).toBe('Withdrawal not found.');
 });
+
+test('crm-batch-b#1（遗留 资金 B2）：资金页传 scope=funds，STATE_CHANGED 说资金单、不说员工；不传 scope 的页面照旧说员工', async () => {
+  const e = new ApiError(409, 'STATE_CHANGED', '资金单状态已变化，请刷新');
+  await i18n.changeLanguage('en');
+  expect(errorText(i18n.t.bind(i18n), e, 'funds')).toBe('The status of this funds record just changed (someone may have handled it). Refresh and check again.');
+  expect(errorText(i18n.t.bind(i18n), e, 'funds')).not.toMatch(/staff/i);
+  expect(errorText(i18n.t.bind(i18n), e)).toBe('Someone else just changed this staff member. Refresh and try again.');
+  await i18n.changeLanguage('zh-CN');
+  expect(errorText(i18n.t.bind(i18n), e, 'funds')).toBe('这张资金单的状态刚变了（可能被别人处理过），请刷新后再看');
+  // scope 里没有的码落回全局
+  expect(errorText(i18n.t.bind(i18n), new ApiError(404, 'WITHDRAWAL_NOT_FOUND', 'x'), 'funds')).toBe('x');
+});
+
+test('crm-batch-b#1（遗留 资金 B3）：WITHDRAW_REFUND_BLOCKED 带原因码时英文界面说清具体原因（带对账差异号），不夹中文', async () => {
+  const e = new ApiError(409, 'WITHDRAW_REFUND_BLOCKED', 'TopUP 已付款（对账差异 77）', { reason: 'PAID_DIFF', diff: 77 });
+  await i18n.changeLanguage('en');
+  const text = errorText(i18n.t.bind(i18n), e, 'funds');
+  expect(text).toBe("Can't return it to the wallet: TopUP has paid it (reconciliation difference 77)");
+  expect(text).not.toMatch(/[\u4e00-\u9fff]/);
+  await i18n.changeLanguage('zh-CN');
+  expect(errorText(i18n.t.bind(i18n), e, 'funds')).toBe('不能退回：TopUP 已付款（对账差异 77）');
+  const u = new ApiError(409, 'WITHDRAW_REFUND_BLOCKED', '付款状态不明未满 24 小时', { reason: 'UNDER_24H' });
+  await i18n.changeLanguage('en');
+  expect(errorText(i18n.t.bind(i18n), u)).toBe("Can't return it to the wallet: Payment status has been unknown for less than 24 hours");
+});

@@ -315,6 +315,15 @@
     "DIFF_AMOUNT": "扣回金额不对（成交被删要正好是这个 IB 在这笔的佣金；成交量变了不能超过 {{max}}；TopUP 冲正 / 出金退回后又付要正好是 {{max}}）",
     "WITHDRAW_SENDING": "这笔出金正在发给 TopUP，稍后刷新再看",
     "WITHDRAW_REFUND_BLOCKED": "{{serverText}}",
+    "WITHDRAW_REFUND_BLOCKED_MISMATCH": "不能退回：查回金额/地址/链对不上，不能退回",
+    "WITHDRAW_REFUND_BLOCKED_REFUNDED": "不能退回：已经退回钱包",
+    "WITHDRAW_REFUND_BLOCKED_DONE": "不能退回：已完成，不能退回",
+    "WITHDRAW_REFUND_BLOCKED_PAID_DIFF": "不能退回：TopUP 已付款（对账差异 {{diff}}）",
+    "WITHDRAW_REFUND_BLOCKED_REJECTED_UNCONFIRMED": "不能退回：TopUP 回调拒绝但查询仍在处理，不能退回",
+    "WITHDRAW_REFUND_BLOCKED_WAIT_PAYMENT": "不能退回：待付款，TopUP 恢复后自动重发",
+    "WITHDRAW_REFUND_BLOCKED_BAD_STATUS": "不能退回：当前状态不能退回",
+    "WITHDRAW_REFUND_BLOCKED_UNKNOWN_AT_MISSING": "不能退回：进入状态不明的时间缺失",
+    "WITHDRAW_REFUND_BLOCKED_UNDER_24H": "不能退回：付款状态不明未满 24 小时",
     "MANUAL_CHECK_REQUIRED": "请先填写 TopUP 后台核对结果",
     "REFUND_REASON_REQUIRED": "请填写退回原因",
     "WITHDRAWAL_NOT_FOUND": "{{serverText}}",
@@ -1732,6 +1741,29 @@
     "limitsDone": "出金限额已保存。"
   },
   "funds": {
+    "wdF": {
+      "txHash": "交易哈希",
+      "approvalNo": "审批单号",
+      "reason": "说明",
+      "manualCheckResult": "TopUP 后台核对结果",
+      "sentAt": "发给 TopUP 的时间",
+      "unknownAt": "进入状态不明的时间",
+      "refundedAt": "退回钱包的时间"
+    },
+    "err": {
+      "STATE_CHANGED": "这张资金单的状态刚变了（可能被别人处理过），请刷新后再看"
+    },
+    "refundBlocked": {
+      "MISMATCH": "查回金额/地址/链对不上，不能退回",
+      "REFUNDED": "已经退回钱包",
+      "DONE": "已完成，不能退回",
+      "PAID_DIFF": "TopUP 已付款（对账差异 {{diff}}）",
+      "REJECTED_UNCONFIRMED": "TopUP 回调拒绝但查询仍在处理，不能退回",
+      "WAIT_PAYMENT": "待付款，TopUP 恢复后自动重发",
+      "BAD_STATUS": "当前状态不能退回",
+      "UNKNOWN_AT_MISSING": "进入状态不明的时间缺失",
+      "UNDER_24H": "付款状态不明未满 24 小时"
+    },
     "emptyWd": "暂无出金记录",
     "emptyAdj": "暂无调账",
     "emptyDep": "暂无待财务处理的入金回调",

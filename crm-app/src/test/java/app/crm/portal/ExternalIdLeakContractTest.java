@@ -673,7 +673,8 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         + " VALUES (?, 'MT5_BALANCE', 'DONE', ?, 7.00, '9100', 'SUBTRACT', '后台内部原因：MT5 后台改了余额', '2026-12-18', ?, ?)",
         "MTA-261218-" + recSeq, ib, recAt, recAt);
     call("GET /api/portal/fund-records", ib, getAs("/api/portal/fund-records", sessionIb)).andExpect(status().isOk())
-        .andExpect(jsonPath("$.items[?(@.type == 'ADJUSTMENT')].note").value("补回入金 （单号） 的差额"))
+        // crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：人工调整的原因不再回给门户（以前回摘要，单号换成"（单号）"）
+        .andExpect(jsonPath("$.items[?(@.type == 'ADJUSTMENT')].note").value(org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())))
         .andExpect(jsonPath("$.items[?(@.type == 'MT5_BALANCE')].amount").value("-7.00"))
         .andExpect(jsonPath("$.items[?(@.type == 'MT5_BALANCE')].note").value(org.hamcrest.Matchers.contains(org.hamcrest.Matchers.nullValue())));
     err("GET /api/portal/fund-records", null, getAs("/api/portal/fund-records")).andExpect(status().isUnauthorized());

@@ -408,9 +408,9 @@ public class AdjustmentService implements AdjustmentOps {
   private void notice(long customerId, String kind, AdjustmentRepo.Detail d, BigDecimal actual, BigDecimal debt, WalletOps.State state) {
     String delta = (ADD.equals(d.direction()) ? "+" : "-") + d.amount().setScale(2).toPlainString();
     String extra = debt.signum() > 0 ? "；实际扣到 " + actual.setScale(2).toPlainString() + "，新记欠款 " + debt.setScale(2).toPlainString() : "";
-    String why = d.reason() == null ? "" : "，原因：" + d.reason();
+    // crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：员工填的调整原因不给客户看，站内信只写"人工调整"和金额；原因只在后台
     customers.addNotice(customerId, "E-18", "人工调整", "Manual adjustment",
-        "你的" + (Wallets.COMMISSION.equals(kind) ? "佣金钱包" : "钱包") + "已人工调整 " + delta + " USDT" + extra + why + "。",
+        "你的" + (Wallets.COMMISSION.equals(kind) ? "佣金钱包" : "钱包") + "已人工调整 " + delta + " USDT" + extra + "。",
         "Your " + (Wallets.COMMISSION.equals(kind) ? "commission wallet" : "wallet") + " was manually adjusted by " + delta + " USDT" + (debt.signum() > 0 ? " (new debt " + debt.setScale(2).toPlainString() + ")" : "") + ".");
   }
 
