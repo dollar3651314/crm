@@ -45,7 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p><b>通过</b>（同一事务、同一生效时刻 e = {@link EffectiveTime#forReview()}，R-07-11）：IB 节点（上级、层级、状态正常、推广码、当前方案冗余列）、
  * IB 上级段、方案绑定段、以新 IB 为链底的链路额度 v1（人员快照）、所选上级和客户默认上级不同时：跟着客户的账号的归属段 + 客户的默认上级（R-07-08；
  * 单独挂靠到别处的账号不动，AC-07-53）。之前任一项不过（没认证、有冲突的在审单、结构变了、上限变了、超过 5 级）→ 抛 409，审批中心整个回滚，单子留在审核中。
- * 通知在提交后另发（{@link IbApplyNotices}）。
+ * 给申请人、所选上级的客户通知（E-22）在通过事务里写（{@link IbApplyNotices#approvedInTx}，资金 1 / 通知 1 第二步）；员工站内信在提交后另发。
  */
 @Component
 public class IbApplyHandler implements ApprovalTypeHandler {
@@ -63,9 +63,11 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   private final EffectiveTime effective;
   private final Audit audit;
   private final ApplicationEventPublisher events;
+  private final IbApplyNotices notices;
 
   public IbApplyHandler(JdbcTemplate jdbc, IbApplyRepo repo, Customers customers, ReviewScopeOps scopes, app.crm.ib.api.ReviewGate gate, IbTrees trees,
-      NewIbQuota quota, AccountAttrs attrs, EffectiveTime effective, Audit audit, ApplicationEventPublisher events) {
+      NewIbQuota quota, AccountAttrs attrs, EffectiveTime effective, Audit audit, ApplicationEventPublisher events, IbApplyNotices notices) {
+    this.notices = notices;
     this.jdbc = jdbc;
     this.repo = repo;
     this.customers = customers;
@@ -200,8 +202,11 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     if (!moved.isEmpty()) after.put("accountsMoved", moved);
     audit.write(new Audit.Entry(Actor.staff(by.staffId(), by.name()), IbApplyService.CATEGORY, "ib_node", String.valueOf(ibId), "IB 申请通过", Map.of(), after,
         Map.of("no", a.no()), by.ip(), null, true));
-    events.publishEvent(new IbApplyNotices.Approved(a.no(), app.customerId(), ibId, parent, app.initiatorStaffId(), s.customer().customer().salesId(),
-        app.inviterIbId(), code));
+    // 资金 1 / 通知 1 第二步：客户 E-22 和审批同提交（申请人、所选上级的客户行 lockSubject 开头已锁）；写失败整个回滚
+    IbApplyNotices.Approved done = new IbApplyNotices.Approved(a.no(), app.customerId(), ibId, parent, app.initiatorStaffId(), s.customer().customer().salesId(),
+        app.inviterIbId(), code);
+    notices.approvedInTx(s.customer().customer(), parentCustomer, done);
+    events.publishEvent(done);
   }
 
   /** 插 IB 节点（带推广码；撞了别人的码换一个重插，InnoDB 撞唯一键只回滚这一句）；撞了客户唯一键（已经是 IB）照抛 */

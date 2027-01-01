@@ -6,6 +6,7 @@
 # Amos 2026-12-24 同意第二批 3 条（TopUpMakeupTest 客户 18 → 21、新增 AccountTransferRule15DbTest 客户 1、CommissionRule15DbTest 客户 4），见 crm #145 PR 正文"第二批"一节；之后照旧只许删行、改小。
 # Amos 2026-12-24 批准 #200（规则 18 存量①）5 项调高：WithdrawalSuspendQdDbTest 员工 4→5、资金单 10→13；CommissionFreezeDbTest 客户 55→61、员工 20→22、资金单 51→57（共 +18），省不掉的原因见 crm #200 PR 正文；之后照旧只许删行、改小。
 # 主会话 2026-12-31 按 Amos 2026-12-24 授权批准 crm-a-batch#2：TopUpPayoutReconTest 资金单 30→33（死锁用例的 1 张出金 + 2 笔入金，有只增的钱包流水挂着删不掉），见该 PR 正文"名单调高说明"一节。
+# 主会话 2027-01-01 依 Amos 2026-12-24 授权批准 crm-batch-b#1 通知第二步：新类 NoticeInTxRebateDbTest 客户 5（三条路共用一套 World；World 的 chain_quota、算佣的 perf_event 只增，客户删不掉），见该 PR 正文"名单调高（Amos 批准）"一节。
 app.crm.admin.auth.AdminDepositSwitchHttpTest staff=2
 app.crm.admin.auth.AdminKycTest customer=53 staff=62
 app.crm.admin.auth.AdminLoginTest staff=20
@@ -124,6 +125,7 @@ app.crm.rebate.contract.CommissionMainPathTest customer=12
 app.crm.rebate.contract.CommissionRule15DbTest customer=4
 app.crm.rebate.contract.CommissionWithdrawalDbTest customer=156 staff=44 fund_tx=94 fund_tx_active=9
 app.crm.rebate.contract.IbApplyMainPathTest customer=68 staff=21
+app.crm.rebate.contract.NoticeInTxRebateDbTest customer=5
 app.crm.rebate.contract.NightlyChainTest customer=42 fund_tx=76
 app.crm.rebate.contract.ReconMt5Test customer=42 fund_tx=14
 app.crm.rebate.contract.RestoreGateCommissionDbTest customer=18 staff=6 fund_tx=11 fund_tx_active=1

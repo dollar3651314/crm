@@ -775,11 +775,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if ("completed".equals(settled)) {
       // B5-9 业绩"出金"（技术方案 7.7、R-12-09）：已完成那一刻、同一事务；记给那一刻的销售和团队（PerfEvents 按 MT5 时钟取"现在"再找段，crm-a-batch#2#4）
       perf.recordNow(PerfEvents.WITHDRAW, row.txNo(), row.customerId(), row.amount().negate());
-      notifyDone(row, txid);
+      // 资金 1 / 通知 1 第二步：站内信 + 发件箱和回调事务同提交，写失败整个回滚（单子、钱包都不动，TopUP 重试 / 5 分钟查询再走一遍）
+      writeDone(row, txid);
       return true;
     }
     if ("rejected".equals(settled)) {
-      notifyRefunded(row, "TopUP 审核拒绝", true);
+      writeRefunded(row, "TopUP 审核拒绝", TemplateKey.CUST_WITHDRAW_REJECTED);
       return true;
     }
 
@@ -1156,17 +1157,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         "Your withdrawal of " + money(row.amount()) + " USDT has been paid to " + mask(row.address()) + ". Transaction hash: " + (txid == null ? "—" : txid));
   }
 
-  /** 退回钱包的站内信（+ 邮件）：调用方事务里、已锁本客户行（规则 15 #11：站内信用锁住时读到的客户状态）。出错只记日志（TopUP 回调那条路） */
-  void notifyRefunded(WithdrawalRepo.Row row, String reason, boolean email) {
-    try {
-      writeRefunded(row, reason, email ? TemplateKey.CUST_WITHDRAW_REJECTED : null);
-    } catch (RuntimeException e) {
-      log.warn("出金退回通知失败 customer={}", row.customerId(), e);
-    }
-  }
-
   /**
-   * 同 {@link #notifyRefunded}，但出错往外抛、让调用方的业务事务整个回滚（资金 1 / 通知 1 第一步：财务退回、恢复核对"终态失败"）。
+   * 退回钱包的站内信（+ 邮件）：调用方事务里、已锁本客户行（规则 15 #11：站内信用锁住时读到的客户状态）。出错往外抛、让调用方的业务事务整个回滚
+   * （资金 1 / 通知 1 第一步：财务退回、恢复核对"终态失败"；第二步：TopUP 回调 / 查询"再查仍是拒绝"）。
    * 站内信 + 发件箱都在调用方事务里写，提交了就一定都在、回滚了就都没有；mail = null 只写站内信。
    */
   void writeRefunded(WithdrawalRepo.Row row, String reason, TemplateKey mail) {
@@ -1181,16 +1174,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     mailer.send(key, c.email(), MailVars.of().put("amount", money(row.amount())).put("reason", why));
   }
 
-  /** 付款完成的站内信 + 邮件：调用方事务里、已锁本客户行。出错只记日志（TopUP 回调那条路） */
-  void notifyDone(WithdrawalRepo.Row row, String txid) {
-    try {
-      writeDone(row, txid);
-    } catch (RuntimeException e) {
-      log.warn("出金完成通知失败 customer={}", row.customerId(), e);
-    }
-  }
-
-  /** 同 {@link #notifyDone}，出错往外抛、业务事务整个回滚（资金 1 / 通知 1 第一步：恢复核对"已付"） */
+  /** 付款完成的站内信 + 邮件：调用方事务里、已锁本客户行；出错往外抛、业务事务整个回滚（资金 1 / 通知 1：恢复核对"已付"、TopUP 回调 / 查询"已付款"） */
   void writeDone(WithdrawalRepo.Row row, String txid) {
     Text t = doneText(row, txid);
     customers.addNotice(row.customerId(), "E-14", t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn());
@@ -1230,19 +1214,16 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return address.substring(0, 6) + "…" + address.substring(address.length() - 4);
   }
 
+  /** 审批驳回的站内信 + 邮件：审批中心驳回事务里、已锁本客户行；出错往外抛、驳回整个回滚（资金 1 / 通知 1 第二步，同审批站内信 NoticeWriteFailsTest） */
   private void notifyRejected(long customerId, BigDecimal amount, String reason) {
-    try {
-      String why = reason == null ? "请联系客服" : reason;
-      // #265 审查 🟡5（主会话定）：驳回统一说"已驳回"，和门户出金记录、资金记录同一套
-      customers.addNotice(customerId, "E-14", "出金已驳回", "Withdrawal rejected",
-          "你的出金申请已驳回：" + why + "。冻结金额已退回钱包。",
-          "Your withdrawal was rejected: " + (reason == null ? "please contact support" : reason) + ". The frozen amount has been returned to your wallet.");
-      Customers.Customer c = customers.get(customerId);
-      mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()
-          .put("amount", money(amount)).put("reason", why, reason == null ? "please contact support" : reason));
-    } catch (RuntimeException e) {
-      log.warn("出金驳回通知失败 customer={}", customerId, e);
-    }
+    String why = reason == null ? "请联系客服" : reason;
+    // #265 审查 🟡5（主会话定）：驳回统一说"已驳回"，和门户出金记录、资金记录同一套
+    customers.addNotice(customerId, "E-14", "出金已驳回", "Withdrawal rejected",
+        "你的出金申请已驳回：" + why + "。冻结金额已退回钱包。",
+        "Your withdrawal was rejected: " + (reason == null ? "please contact support" : reason) + ". The frozen amount has been returned to your wallet.");
+    Customers.Customer c = customers.get(customerId);
+    mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()
+        .put("amount", money(amount)).put("reason", why, reason == null ? "please contact support" : reason));
   }
 
   private static String money(BigDecimal v) {

@@ -4,17 +4,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.approval.api.Reviewer;
 import app.crm.arch.TestRows;
 import app.crm.common.time.ServerTime;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.WalletOps;
+import app.crm.funds.api.WithdrawalPayoutApply;
 import app.crm.funds.api.WithdrawalPayoutOps;
 import app.crm.funds.api.Wallets;
 import app.crm.notify.api.TemplateKey;
+import app.crm.payment.api.TopUpPayout;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -50,6 +56,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>业务事务回滚 → 站内信、发件箱都没有（外面包一层事务、最后回滚）；</li>
  *   <li>站内信写失败 → 业务整个回滚（不再吞掉错误、钱动了通知没写）。</li>
  * </ol>
+ * <p>第二步（同一套三条）：TopUP 回调 / 查询那条路的"已完成"、"再查仍是拒绝 → 退回钱包"（以前事务里吞错），审批驳回（以前事务里吞错）。
+ * 回调那条另核幂等：写失败回滚后同一笔回调再来一次，站内信、发件箱各只 1 条，再重复一次也不多。回调入口（{@code TopUpCallbackService}）调的就是
+ * {@link WithdrawalPayoutApply#apply}，这里直接调它；"再查一次"的 TopUP 查询用替身回固定结果（不连真实外部系统）。
+ * "已完成"会写业绩事件（只增表），提交只在外层回滚的事务里做。
  * 钱包换成不记流水的替身（读回固定余额）：流水是只增表，记了这个类造的客户就删不掉（LeftoverRowsGuard，同 {@link WithdrawalRefundDispatchRaceDbTest}）。
  * 恢复核对"已付"会写业绩事件（只增表），只在外层回滚的事务里做。
  */
@@ -82,6 +92,9 @@ class WithdrawalNoticeInTxDbTest {
   }
 
   @MockitoSpyBean Customers customers;
+  @MockitoSpyBean TopUpPayout topUp;
+  @Autowired WithdrawalPayoutApply apply;
+  @Autowired ApprovalCenter center;
   @Autowired WithdrawalPayoutService service;
   @Autowired RestoreCheckService restoreCheck;
   @Autowired Wallets wallets;
@@ -93,7 +106,7 @@ class WithdrawalNoticeInTxDbTest {
 
   @BeforeEach
   void setUp() {
-    reset(customers);
+    reset(customers, topUp);
     email = "wdr-notice-" + System.nanoTime() + "@example.test";
     customerId = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "出金通知", null, null, "自然流量", null,
         "127.0.0.1", LocalDateTime.of(2026, 12, 31, 2, 0)));
@@ -102,7 +115,7 @@ class WithdrawalNoticeInTxDbTest {
 
   @AfterEach
   void tearDown() {
-    reset(customers);
+    reset(customers, topUp);
     jdbc.update("DELETE FROM restore_state");
     // 没走完的单收尾成已完成（同 WithdrawalRefundDispatchRaceDbTest），不留在途单
     jdbc.update("UPDATE fund_tx SET status='DONE' WHERE customer_id=? AND status IN ('PAYING','PAYOUT_UNKNOWN','PENDING_FIN_CONFIRM')", customerId);
@@ -285,5 +298,180 @@ class WithdrawalNoticeInTxDbTest {
     assertThat(checks(id)).isZero();
     assertThat(audits(id)).isZero();
     assertThat(mails(TemplateKey.CUST_WITHDRAW_COMPLETED)).isZero();
+  }
+
+  // ================================================================== 第二步：TopUP 回调 / 查询、审批驳回
+
+  /** 付款中、有付款编号的出金单（回调按付款编号找单） */
+  String payingWithPayoutNo() {
+    long id = fundTx("PAYING", "PAYING");
+    String no = "WPN" + System.nanoTime();
+    jdbc.update("UPDATE fund_tx SET payout_no=?, payout_attempt=1 WHERE id=?", no, id);
+    return no;
+  }
+
+  long idOf(String payoutNo) {
+    return jdbc.queryForObject("SELECT id FROM fund_tx WHERE payout_no=?", Long.class, payoutNo);
+  }
+
+  long notices(String titleZh) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-14' AND title_zh=?", Long.class, customerId, titleZh);
+  }
+
+  void noticeFails() {
+    doThrow(new DataAccessResourceFailureException("站内信写失败（测试注入）")).when(customers)
+        .addNotice(eq(customerId), eq("E-14"), any(), any(), any(), any());
+  }
+
+  /** "回调说拒绝"之后再查一次 TopUP：回的还是拒绝 */
+  void queryStillRejected(String payoutNo) {
+    doReturn(new TopUpPayout.PayoutResponse(200, "rejected", payoutNo, null, "risk", null, false, TRON_ADDRESS, "tron", new BigDecimal("10.00")))
+        .when(topUp).queryWithdrawal(payoutNo);
+  }
+
+  @Test
+  @DisplayName("第二步·回调已完成：回调事务里站内信、\"出金完成\"邮件已经写了；外层回滚后单子还是付款中，站内信、发件箱都没有")
+  void callbackCompletedInSameTx() {
+    String no = payingWithPayoutNo();
+    long id = idOf(no);
+    TransactionTemplate outer = new TransactionTemplate(txm);
+    outer.executeWithoutResult(s -> {
+      assertThat(apply.apply(no, "completed", "0xstep2done", null)).isTrue();
+      assertThat(status(id)).isEqualTo("DONE");
+      assertThat(notices("出金已完成")).isEqualTo(1);
+      assertThat(mails(TemplateKey.CUST_WITHDRAW_COMPLETED)).isEqualTo(1);
+      s.setRollbackOnly();
+    });
+    assertThat(status(id)).isEqualTo("PAYING");
+    assertThat(notices("出金已完成")).isZero();
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_COMPLETED)).isZero();
+  }
+
+  @Test
+  @DisplayName("第二步·回调已完成时站内信写失败：整个回滚（付款中、没有交易哈希、没有邮件）；同一笔回调再来一次 → 已完成、站内信和邮件各 1 条，再重复一次不多（业绩事件只增，外层回滚）")
+  void callbackCompletedNoticeFailsThenRetryOnce() {
+    String no = payingWithPayoutNo();
+    long id = idOf(no);
+    noticeFails();
+    assertThatThrownBy(() -> apply.apply(no, "completed", "0xstep2retry", null)).isInstanceOf(DataAccessResourceFailureException.class);
+    assertThat(status(id)).isEqualTo("PAYING");
+    assertThat(jdbc.queryForObject("SELECT paid_raw IS NULL FROM fund_tx WHERE id=?", Boolean.class, id)).isTrue();
+    assertThat(notices("出金已完成")).isZero();
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_COMPLETED)).isZero();
+
+    reset(customers);
+    TransactionTemplate outer = new TransactionTemplate(txm);
+    outer.executeWithoutResult(s -> {
+      assertThat(apply.apply(no, "completed", "0xstep2retry", null)).isTrue();
+      assertThat(status(id)).isEqualTo("DONE");
+      assertThat(notices("出金已完成")).isEqualTo(1);
+      assertThat(mails(TemplateKey.CUST_WITHDRAW_COMPLETED)).isEqualTo(1);
+      assertThat(apply.apply(no, "completed", "0xstep2retry", null)).as("已完成的单再来同一笔回调不推进").isFalse();
+      assertThat(notices("出金已完成")).isEqualTo(1);
+      assertThat(mails(TemplateKey.CUST_WITHDRAW_COMPLETED)).isEqualTo(1);
+      s.setRollbackOnly();
+    });
+  }
+
+  @Test
+  @DisplayName("第二步·回调拒绝（再查仍是拒绝）：外层回滚的那次站内信、邮件都没有、单子还是付款中；退回提交后站内信\"出金已退回钱包\"、\"出金已驳回\"邮件各 1 条")
+  void callbackRejectedCommittedAndRolledBack() {
+    String no = payingWithPayoutNo();
+    long id = idOf(no);
+    queryStillRejected(no);
+    TransactionTemplate outer = new TransactionTemplate(txm);
+    outer.executeWithoutResult(s -> {
+      assertThat(apply.apply(no, "rejected", null, "risk")).isTrue();
+      assertThat(status(id)).isEqualTo("REFUNDED");
+      assertThat(notices("出金已退回钱包")).isEqualTo(1);
+      s.setRollbackOnly();
+    });
+    assertThat(status(id)).isEqualTo("PAYING");
+    assertThat(notices("出金已退回钱包")).isZero();
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isZero();
+
+    assertThat(apply.apply(no, "rejected", null, "risk")).isTrue();
+    assertThat(status(id)).isEqualTo("REFUNDED");
+    assertThat(notices("出金已退回钱包")).isEqualTo(1);
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("第二步·回调拒绝时站内信写失败：整个回滚（付款中、付款状态不变、没有邮件）；同一笔回调再来一次 → 已退回、站内信和邮件各 1 条；再重复一次不多")
+  void callbackRejectedNoticeFailsThenRetryOnce() {
+    String no = payingWithPayoutNo();
+    long id = idOf(no);
+    queryStillRejected(no);
+    noticeFails();
+    assertThatThrownBy(() -> apply.apply(no, "rejected", null, "risk")).isInstanceOf(DataAccessResourceFailureException.class);
+    assertThat(status(id)).isEqualTo("PAYING");
+    assertThat(jdbc.queryForObject("SELECT payout_state FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("PAYING");
+    assertThat(notices("出金已退回钱包")).isZero();
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isZero();
+
+    reset(customers);
+    assertThat(apply.apply(no, "rejected", null, "risk")).isTrue();
+    assertThat(status(id)).isEqualTo("REFUNDED");
+    assertThat(notices("出金已退回钱包")).isEqualTo(1);
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isEqualTo(1);
+    assertThat(apply.apply(no, "rejected", null, "risk")).as("已退回的单再来同一笔拒绝回调不推进").isFalse();
+    assertThat(notices("出金已退回钱包")).isEqualTo(1);
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isEqualTo(1);
+  }
+
+  /** 审批人：一位在职员工，有 SP-01（看审批中心）、SP-05（审出金） */
+  Reviewer reviewer() {
+    String mail = "wdrn-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", mail, mail, "出金通知审批人", "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc = ?", Long.class, mail);
+    return new Reviewer(id, "出金通知审批人", mail, false, Set.of(Reviewer.VIEW_PERM, "SP-05"), null, "127.0.0.1");
+  }
+
+  void tx(Runnable body) {
+    new TransactionTemplate(txm).executeWithoutResult(s -> body.run());
+  }
+
+  @Test
+  @DisplayName("第二步·审批驳回：外层回滚的那次站内信、邮件都没有、单子还是待审批；驳回提交后站内信\"出金已驳回\"、\"出金已驳回\"邮件各 1 条")
+  void approvalRejectCommittedAndRolledBack() {
+    WithdrawalPayoutOps.View v = service.submit(customerId, "TRC20", TRON_ADDRESS, new BigDecimal("10.00"), UUID.randomUUID().toString());
+    long aid = service.approvalId(v.id());
+    Reviewer r = reviewer();
+    tx(() -> center.claim(r, aid));
+    TransactionTemplate outer = new TransactionTemplate(txm);
+    outer.executeWithoutResult(s -> {
+      center.reject(r, aid, "资料需要补充");
+      assertThat(notices("出金已驳回")).isEqualTo(1);
+      s.setRollbackOnly();
+    });
+    assertThat(status(v.id())).isEqualTo("PENDING");
+    assertThat(notices("出金已驳回")).isZero();
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isZero();
+
+    tx(() -> center.reject(r, aid, "资料需要补充"));
+    assertThat(status(v.id())).isEqualTo("REJECTED");
+    assertThat(notices("出金已驳回")).isEqualTo(1);
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("第二步·审批驳回时站内信写失败：驳回整个回滚（单子待审批、审批单还是已领取、没有驳回审计、没有邮件）")
+  void approvalRejectNoticeFailsRollsBack() {
+    WithdrawalPayoutOps.View v = service.submit(customerId, "TRC20", TRON_ADDRESS, new BigDecimal("10.00"), UUID.randomUUID().toString());
+    long aid = service.approvalId(v.id());
+    Reviewer r = reviewer();
+    tx(() -> center.claim(r, aid));
+    long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+    noticeFails();
+    assertThatThrownBy(() -> tx(() -> center.reject(r, aid, "资料需要补充"))).isInstanceOf(DataAccessResourceFailureException.class);
+    assertThat(status(v.id())).isEqualTo("PENDING");
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id=?", String.class, aid)).isEqualTo("CLAIMED");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).isEqualTo(audits);
+    assertThat(notices("出金已驳回")).isZero();
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isZero();
+    // 收尾：不再注入，驳回掉（不留在审单）
+    reset(customers);
+    tx(() -> center.reject(r, aid, "用例收尾"));
   }
 }
