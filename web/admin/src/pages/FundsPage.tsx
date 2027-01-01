@@ -492,7 +492,7 @@ function Adjustments({ canView }: { canView: boolean }) {
               <Input.TextArea data-testid="adj-ack-note" rows={2} maxLength={500} placeholder={t('funds.adjAck.notePh')} value={ackNote}
                 onChange={(e) => setAckNote(e.target.value)} />
               {ackErr && <Alert type="error" showIcon message={ackErr} />}
-              <Button data-testid="adj-ack-btn" onClick={() => void ackExecFailed()} loading={busy}>{t('funds.adjAck.btn')}</Button>
+              <Button data-testid="adj-ack-btn" onClick={() => void ackExecFailed()} loading={busy} disabled={busy}>{t('funds.adjAck.btn')}</Button>
             </Space>
           ))}
       </Modal>

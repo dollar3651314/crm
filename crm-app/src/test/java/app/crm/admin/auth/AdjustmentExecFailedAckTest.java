@@ -103,10 +103,10 @@ class AdjustmentExecFailedAckTest extends ApprovalTestSupport {
     Who rk = who("rk", "风控甲");
     long id = adjustment("EXEC_FAILED");
     long b0 = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权访问'");
-    long o0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND actor_id = ?", rk.id());
+    long o0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND actor_type = 'STAFF' AND actor_id = ?", rk.id());
     post(BASE + id + "/ack-exec-failed", rk, Map.of("note", "核过了")).andExpect(status().isForbidden());
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权访问'")).as("业务审计条数不变").isEqualTo(b0);
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND actor_id = ?", rk.id())).as("403 照常只记一条越权访问").isEqualTo(o0 + 1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND actor_type = 'STAFF' AND actor_id = ?", rk.id())).as("403 照常只记一条越权访问").isEqualTo(o0 + 1);
     assertThat(acks(id)).isZero();
   }
 
