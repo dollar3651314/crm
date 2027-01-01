@@ -296,6 +296,24 @@ class PortalHttpTest {
     }
   }
 
+  HttpResponse<String> loginAs(String email, String password, String userAgent) throws Exception {
+    HttpRequest req = HttpRequest.newBuilder(uri("/api/portal/auth/login")).timeout(Duration.ofSeconds(60)).header("Content-Type", "application/json")
+        .header("User-Agent", userAgent).POST(HttpRequest.BodyPublishers.ofString("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}")).build();
+    return HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+  }
+
+  /** crm-batch-b#1（遗留客户与门户 3）：门户登录按 User-Agent 记设备（成功、失败都记），只存"浏览器 / 系统"、不存原文。借用上面用例造的客户（本类造的客户不许再多，LeftoverRowsGuard） */
+  void 登录记设备(long c) throws Exception {
+    String email = emailOf(c);
+    String chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    String iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+    assertThat(loginAs(email, "wrong-pass-1", iphone).statusCode()).isEqualTo(401);
+    assertThat(loginAs(email, PASSWORD, chrome).statusCode()).isEqualTo(200);
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT ok, device FROM customer_login_log WHERE customer_id = ? ORDER BY id DESC LIMIT 2", c);
+    assertThat(rows).extracting(r -> r.get("device")).containsExactly("Chrome / Windows", "Safari / iPhone");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_login_log WHERE customer_id = ? AND device LIKE '%Mozilla%'", Long.class, c)).as("不存原文").isZero();
+  }
+
   @Test
   @DisplayName("AC-01-60 第 2 轮 🔴D：同一 IP 12 个并发错误登录全部 401、没有 500，失败次数照常累计；同时另一个客户的正常登录不被拖慢（< 3 秒）")
   void 十二个并发错误登录() throws Exception {
@@ -310,6 +328,9 @@ class PortalHttpTest {
     // 12 次失败都落了库：5 次锁一次、计数清零，后面锁住期间的照常记（LOCKED），登录日志 12 行
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_login_log WHERE customer_id = ? AND ok = 0", Long.class, victim)).isEqualTo(12);
     assertThat(jdbc.queryForObject("SELECT locked_until IS NOT NULL FROM customer WHERE id = ?", Boolean.class, victim)).as("错 5 次锁上了").isTrue();
+    // crm-batch-b#1：没带浏览器的 UA（Java 客户端）记 "Other / Other"；带了的认出浏览器和系统
+    assertThat(jdbc.queryForList("SELECT DISTINCT device FROM customer_login_log WHERE customer_id = ?", String.class, victim)).containsExactly("Other / Other");
+    登录记设备(other);
   }
 
   @Test

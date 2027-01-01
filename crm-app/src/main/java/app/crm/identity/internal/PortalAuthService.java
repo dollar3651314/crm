@@ -213,6 +213,12 @@ public class PortalAuthService implements PortalAuth {
 
   @Override
   public SignedIn login(String email, String password, String ip) {
+    return login(email, password, ip, null);
+  }
+
+  @Override
+  public SignedIn login(String email, String password, String ip, String userAgent) {
+    String device = DeviceName.of(userAgent);
     String emailLc = emailLc(email);
     LocalDateTime now = ClockConfig.utc(clock);
     loginIpLimit(ip);
@@ -220,18 +226,18 @@ public class PortalAuthService implements PortalAuth {
     // 账号不存在也走一次 BCrypt，响应时间一样（不能靠时间猜邮箱）
     if (c == null) {
       encoder.matches(password == null ? "" : password, DUMMY_HASH);
-      failures.record(null, emailLc, ip, "NO_ACCOUNT", now);
+      failures.record(null, emailLc, ip, device, "NO_ACCOUNT", now);
       throw badCredentials();
     }
     if (customers.locked(c, now)) {
       // 锁上了也不说（Amos 2026-12-12 裁决 2）：锁定照旧生效，只记一行 LOCKED 日志（不加失败次数、不顺延锁），回同一句 401。
       // 也照样算一次 BCrypt、结果丢掉（PR #23 联合审查 🟡3）：以前直接返回，比"密码错"快约 70 毫秒，靠耗时就能看出这个邮箱存在而且被锁了
       encoder.matches(password == null ? "" : password, DUMMY_HASH);
-      failures.record(c.id(), emailLc, ip, "LOCKED", now);
+      failures.record(c.id(), emailLc, ip, device, "LOCKED", now);
       throw badCredentials();
     }
     if (!encoder.matches(password == null ? "" : password, passwordHash(c.id()))) {
-      failures.record(c.id(), emailLc, ip, "WRONG_PASSWORD", now);
+      failures.record(c.id(), emailLc, ip, device, "WRONG_PASSWORD", now);
       throw badCredentials();
     }
     if (Customers.DISABLED.equals(c.status())) {
@@ -240,7 +246,7 @@ public class PortalAuthService implements PortalAuth {
     }
     return tx.execute(status -> {
       customers.loginOk(c.id(), now);
-      log(emailLc, c.id(), ip, true, null, now);
+      log(emailLc, c.id(), ip, device, true, null, now);
       return new SignedIn(sessions.issue(c.id(), ip), c.id(), c.no());
     });
   }
@@ -524,8 +530,9 @@ public class PortalAuthService implements PortalAuth {
     mailer.send(TemplateKey.CUST_CODE, email.strip(), MailVars.of().put("code", code).put("minutes", EmailCodes.EXPIRE_MINUTES));
   }
 
-  private void log(String emailLc, Long customerId, String ip, boolean ok, String reason, LocalDateTime now) {
-    jdbc.update("INSERT INTO customer_login_log (email_lc, customer_id, ip, ok, reason, at_utc) VALUES (?,?,?,?,?,?)", emailLc, customerId, ip, ok, reason, now);
+  private void log(String emailLc, Long customerId, String ip, String device, boolean ok, String reason, LocalDateTime now) {
+    jdbc.update("INSERT INTO customer_login_log (email_lc, customer_id, ip, device, ok, reason, at_utc) VALUES (?,?,?,?,?,?,?)", emailLc, customerId, ip, device, ok, reason,
+        now);
   }
 
   private String country(String code) {

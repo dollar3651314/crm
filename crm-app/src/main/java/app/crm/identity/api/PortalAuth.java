@@ -58,6 +58,13 @@ public interface PortalAuth {
   /** 登录；密码错 5 次锁 15 分钟（R-01-14），按 IP 每分钟 20 次（AC-01-66） */
   SignedIn login(String email, String password, String ip);
 
+  /**
+   * 同上，带浏览器的 User-Agent（crm-batch-b#1，遗留客户与门户 3）：登录记录（成功、失败都算）按它记"设备"（{@code DeviceName}，只存"浏览器 / 系统"，不存原文）。
+   */
+  default SignedIn login(String email, String password, String ip, String userAgent) {
+    return login(email, password, ip);
+  }
+
   /** 退出：会话撤销（幂等） */
   void logout(String token);
 
