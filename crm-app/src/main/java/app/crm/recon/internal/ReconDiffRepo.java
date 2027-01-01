@@ -61,11 +61,7 @@ class ReconDiffRepo implements ReconDiffs {
   public boolean recordWithoutCustomer(NewDiff d) {
     Objects.requireNonNull(d, "diff");
     if (d.customerId() != null) throw new IllegalArgumentException("recordWithoutCustomer 只给认不出客户的差异用");
-    if (d.serverDay() == null) throw new IllegalArgumentException("差异的服务器日不能为空");
-    if (d.party() == null || !PARTIES.contains(d.party())) throw new IllegalArgumentException("对账方只许 " + PARTIES);
-    if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
-    if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
-    if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+    checkNoCustomer(d);
     LocalDateTime now = ClockConfig.utc(clock);
     int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
             + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw, party_volume_raw, ib_id)"
@@ -83,12 +79,59 @@ class ReconDiffRepo implements ReconDiffs {
     String like = d.refNo() + "#%";
     List<Map<String, Object>> last = jdbc.queryForList("SELECT ref_no, detail FROM recon_diff WHERE server_day = ? AND party = ? AND diff_type = ?"
         + " AND (ref_no = ? OR ref_no LIKE ?) ORDER BY id DESC LIMIT 1", d.serverDay(), d.party(), d.type(), d.refNo(), like);
-    if (!last.isEmpty() && Objects.equals(last.get(0).get("detail"), clip(d.detail(), 500))) {
-      recordWithoutCustomer(withRef(d, (String) last.get(0).get("ref_no")));
-      return null;
+    // crm-batch-b#1（遗留 返佣与IB B1）：租约失效时两轮同时算出同一个 #n。以前"撞键就累加次数"，后写的那份内容不同也被当成同一条、丢了。
+    // 现在从上面读到的最后一个号起（只当起点，快照里看不到的号靠撞键往上找），一句 INSERT … ON DUPLICATE KEY UPDATE 按内容分三种：
+    // 新插入 → 记下这个号；号已被占、内容一样 → 又见到一次（次数 + 1）；号已被占、内容不同 → 不改那一行，换下一个号。
+    // 不在撞键后加锁读（#339 审查 crm-review#63 🔴1：违反规则 15 / 规则 9 / LockingReadTest）
+    String ref = last.isEmpty() ? d.refNo() : (String) last.get(0).get("ref_no");
+    for (int i = 0; i < CONFLICT_RETRIES; i++) {
+      switch (upsertConflict(withRef(d, ref))) {
+        case INSERTED: return ref;
+        case SAME: return null;
+        default: ref = d.refNo() + "#" + (copyNo(ref) + 1);
+      }
     }
-    String ref = last.isEmpty() ? d.refNo() : d.refNo() + "#" + (copyNo((String) last.get(0).get("ref_no")) + 1);
-    return recordWithoutCustomer(withRef(d, ref)) ? ref : null;
+    throw new IllegalStateException("成交 " + d.refNo() + " 的内容冲突连续 " + CONFLICT_RETRIES + " 次撞上同一个关联号，没记上（下一轮再见到会补）");
+  }
+
+  /** 没有客户的差异的字段检查（{@link #recordWithoutCustomer}、{@link #upsertConflict} 共用） */
+  private static void checkNoCustomer(NewDiff d) {
+    if (d.serverDay() == null) throw new IllegalArgumentException("差异的服务器日不能为空");
+    if (d.party() == null || !PARTIES.contains(d.party())) throw new IllegalArgumentException("对账方只许 " + PARTIES);
+    if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
+    if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
+    if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+  }
+
+  /** 同一笔成交的内容冲突，撞关联号最多换几次号 */
+  static final int CONFLICT_RETRIES = 20;
+
+  enum Upsert { INSERTED, SAME, TAKEN }
+
+  /**
+   * 内容冲突记一行：关联号没被占 → 插入；被占且内容一样（{@code <=>}，说明可以是 null）→ 次数 + 1、更新最后见到；被占且内容不同 → 那一行一个字段都不改。
+   * 怎么分：影响行数 2 = 改了已有行（内容一样）；插入会生成自增 id（驱动的 getGeneratedKeys 有值）；都不是 = 内容不同。
+   * 连接默认"找到的行数"（Connector/J useAffectedRows=false）时内容不同回 1、按"改到的行数"时回 0，两种都按"没生成 id"认，不靠 0 和 1 区分。
+   */
+  private Upsert upsertConflict(NewDiff d) {
+    if (d.customerId() != null) throw new IllegalArgumentException("内容冲突只给认不出客户的差异用");
+    checkNoCustomer(d);
+    LocalDateTime now = ClockConfig.utc(clock);
+    String detail = clip(d.detail(), 500);
+    Object[] args = {d.serverDay(), d.party(), d.type(), d.refNo(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
+        detail, OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId(), now};
+    org.springframework.jdbc.support.GeneratedKeyHolder keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
+    int n = jdbc.update(con -> {
+      java.sql.PreparedStatement ps = con.prepareStatement("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id,"
+          + " crm_amount, party_amount, party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw,"
+          + " party_volume_raw, ib_id) VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,?,1,?,?,?,?)"
+          + " ON DUPLICATE KEY UPDATE last_seen_at_utc = IF(detail <=> VALUES(detail), ?, last_seen_at_utc),"
+          + " seen_count = IF(detail <=> VALUES(detail), seen_count + 1, seen_count)", java.sql.Statement.RETURN_GENERATED_KEYS);
+      for (int k = 0; k < args.length; k++) ps.setObject(k + 1, args[k]);
+      return ps;
+    }, keys);
+    if (n == 2) return Upsert.SAME;
+    return keys.getKeyList().isEmpty() ? Upsert.TAKEN : Upsert.INSERTED;
   }
 
   /** deal号 → 1，deal号#n → n */

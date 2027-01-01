@@ -1093,7 +1093,7 @@
     "titleOwn": "My customers",
     "profile": "Profile",
     "sub": "Organic = signed up on the login page directly: no parent IB, no rebates. Click a row to open the profile.",
-    "search": "Customer no. (exact) or name prefix",
+    "search": "Customer no., email or promo code (exact), or name prefix",
     "kpiTotal": "Customers",
     "kpiVerified": "Verified",
     "empty": "No customers yet",
