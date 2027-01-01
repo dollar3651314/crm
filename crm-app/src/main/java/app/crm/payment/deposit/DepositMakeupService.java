@@ -70,8 +70,9 @@ public class DepositMakeupService {
   }
 
   public Map<String, Object> makeup(AdminContext ctx, long diffId) {
-    ReconDiffs.Diff d = diffs.find(diffId);
-    if (d == null) throw new BizException(404, "NOT_FOUND", "没有这条差异");
+    // 先核数据范围，再做跟这条差异有关的检查（crm-batch-b#1：以前这里不核范围，只靠"领取时核过"；范围外的单号能按 409 探出存在，
+    // 领取后范围变窄的领取人还能补单、去 TopUP 查）
+    ReconDiffs.Diff d = diffs.findVisible(ctx, diffId, "POST /api/admin/recon/diffs/{id}/makeup");
     // B7-5：恢复后孤儿入金（备份后到账、恢复后库里没有）同样按实付补单入账（R-43-08；补单入账 24 小时内不能出金照旧）
     boolean orphan = ReconDiffs.RESTORE_ORPHAN_DEPOSIT.equals(d.type());
     if (!ReconDiffs.PARTY_TOPUP.equals(d.party()) || !(ReconDiffs.TOPUP_MISSING.equals(d.type()) || orphan) || d.customerId() == null) {

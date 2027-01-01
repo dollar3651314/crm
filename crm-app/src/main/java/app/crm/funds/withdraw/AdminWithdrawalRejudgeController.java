@@ -31,6 +31,7 @@ public class AdminWithdrawalRejudgeController {
   @RequiresPermission("ZJ-06")
   public Map<String, Object> rejudge(@PathVariable long id, @RequestBody ReasonBody body, HttpServletRequest req) {
     String reason = body == null ? null : body.reason();
+    // 按差异类型分派用普通读即可：两个服务第一步都核数据范围（ReconDiffs.findVisible），范围外的不管分到哪边都是同一个 404 + 越权访问（crm-batch-b#1）
     if (TransferRejudgeService.handles(diffs.find(id))) return transfers.rejudge(AdminContext.of(req), id, reason);
     return service.rejudge(AdminContext.of(req), id, reason);
   }
