@@ -14,10 +14,9 @@ import org.springframework.stereotype.Component;
 /**
  * 监控项"定时任务太久没跑成"（crm-batch-b#1，遗留 B 档 MT5同步与网关第 2 条）：{@link JobRuns} 里登记的任务，超过 {@link #CYCLES} 个各自的间隔没跑成一轮 → 高级提醒
  * 发运营 + Amos（同"夜间任务链没做完"，{@link MonitorRules#OPS_AMOS}）；跑成一轮就自动关。起算点取"最近一次跑成"和"这个进程第一轮该跑的时刻（启动 + 首轮延迟）"里晚的那个。
- * <p>由 {@link MonitorJob} 每分钟调一次。<b>拦不住的</b>：Spring 的调度器默认只有一条线程，某个定时任务<b>卡住</b>时调度器上的别的任务（包括运行监控自己）一起停，
- * 这一项也跟着停、报不出来；那种情况现在只靠外部心跳（夜间任务链第 ④ 步报到，N14，一天一次）兜底。要当场报出"卡住"得给这一项单独一条线程，
- * 但机器检查 {@code ScheduledQuietInTestsTest} 不许自己建定时线程池（要登记例外），或者把调度器改成多线程——两种都待主会话定，这次没做。
- * 这一项能报的：任务每一轮整轮都出错（主调用抛异常、被任务自己接住只记日志的那种）、任务被挪走 / 没接上调度器；
+ * <p>由 {@link MonitorJob} 每分钟调一次。调度器有 4 个线程（crm-batch-b#1，crm-sync-stale-1 第 6 条）：某个任务<b>卡住</b>时运行监控照跑，这一项报得出来。
+ * 正文按任务最近一次"开始"（{@link JobRuns#begin}）分三种说法：这一轮开始超过 {@link #STUCK_CYCLES} 个间隔还没跑完 → "卡住或很慢"；
+ * 最近一轮开始得不久 → "多半每一轮都出错"；这次启动后一轮都没开始 → "没接上调度器或调度器停了"。4 个线程全被卡住时这一项也报不出，靠外部心跳兜底。
  * 一轮里只有个别单子失败的不报（见 {@link JobRuns} 的"跑成"）。
  */
 @Component
@@ -26,6 +25,8 @@ class JobStaleCheck {
   static final String T_JOB_STALE = "MON_JOB_STALE";
   /** 连着这么多个间隔没跑成 → 提醒 */
   static final int CYCLES = 3;
+  /** 最近一轮开始超过这么多个间隔还没跑成 → 按"卡住"说（fixedDelay：每一轮都出错的任务，最近一轮开始离现在不超过一个间隔 + 一轮的时长） */
+  static final int STUCK_CYCLES = 2;
 
   private final JobRuns runs;
   private final MonitorRules rules;
@@ -75,12 +76,26 @@ class JobStaleCheck {
     long limitMin = Math.max(1, limit.toMinutes());
     String lastZh = ok.map(t -> "最近一次跑成：" + LocalDateTime.ofInstant(t, ZoneOffset.UTC).withNano(0) + " UTC").orElse("这次启动后还没跑成过一轮");
     String lastEn = ok.map(t -> "last successful run: " + LocalDateTime.ofInstant(t, ZoneOffset.UTC).withNano(0) + " UTC").orElse("no successful run since this start");
+    // 最近一次开始（这次起算点之后的才算）：分卡住 / 每轮出错 / 没开始
+    java.util.Optional<Instant> begin = runs.lastBegin(j.name()).filter(t -> !t.isBefore(from));
+    String whyZh;
+    String whyEn;
+    if (begin.isEmpty()) {
+      whyZh = "这段时间一轮都没开始：多半没接上调度器或调度器停了。请查 crm-app 日志和调度线程（crm-job-）";
+      whyEn = "No run has started in this period: the job is probably not scheduled or the scheduler has stopped. Check the crm-app log and the crm-job- threads";
+    } else if (Duration.between(begin.get(), now).compareTo(j.interval().multipliedBy(STUCK_CYCLES)) > 0) {
+      String at = LocalDateTime.ofInstant(begin.get(), ZoneOffset.UTC).withNano(0) + " UTC";
+      whyZh = "这一轮从 " + at + " 开始，到现在还没跑完：卡住或很慢（多半在等 MT5、TopUP 等外部回话或数据库锁）。请查 crm-app 日志和线程（crm-job-）";
+      whyEn = "The current run started at " + at + " and has not finished: stuck or very slow (most likely waiting on MT5, TopUP or a database lock). Check the crm-app log and the crm-job- threads";
+    } else {
+      whyZh = "多半是每一轮都出错。请查 crm-app 日志里这个任务的报错";
+      whyEn = "It is most likely failing every run. Check the crm-app log for this job";
+    }
     rules.on(T_JOB_STALE, j.name(), MonitorRules.OPS_AMOS, new MonitorRules.Text(
         "定时任务超过 " + limitMin + " 分钟没跑成：" + j.zh(), "Scheduled job has not completed for over " + limitMin + " minutes: " + j.en(),
         "定时任务“" + j.zh() + "”（" + j.name() + "，每 " + everyZh + "一轮）已经超过 " + CYCLES + " 轮（" + limitMin + " 分钟）没有跑成，" + lastZh
-            + "。多半是每一轮都出错。请查 crm-app 日志里这个任务的报错；"
-            + "跑成一轮后这条提醒自动关闭。",
+            + "。" + whyZh + "；跑成一轮后这条提醒自动关闭。",
         "Scheduled job \"" + j.en() + "\" (" + j.name() + ", every " + everyEn + ") has not completed for over " + CYCLES + " runs (" + limitMin + " minutes); " + lastEn
-            + ". It is most likely failing every run. Check the crm-app log for this job. This alert closes itself after a successful run."));
+            + ". " + whyEn + ". This alert closes itself after a successful run."));
   }
 }

@@ -54,6 +54,7 @@ class JobRunsDepositTest {
     when(topup.deposits(any())).thenThrow(new IllegalStateException("down"));
     s.run();
     assertThat(runs.lastOk("TOPUP_RECON_SCAN")).as("所有客户都查失败").isEmpty();
+    assertThat(runs.lastBegin("TOPUP_RECON_SCAN")).as("crm-batch-b#1：出错的轮也记开始").contains(clock.instant());
     org.mockito.Mockito.reset(topup);
     when(topup.deposits("C1")).thenThrow(new IllegalStateException("down"));
     when(topup.deposits("C2")).thenReturn(JsonMapper.builder().build().createObjectNode());

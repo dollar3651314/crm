@@ -29,6 +29,7 @@ class CommissionCalcJob {
 
   @Scheduled(fixedDelayString = "${crm.rebate.calc-ms:300000}", initialDelayString = "${crm.rebate.calc-initial-delay-ms:60000}")
   void run() {
+    runs.begin(JOB);
     try {
       CommissionCalcOps.Round r = calc.runRound();
       switch (r.outcome()) {
