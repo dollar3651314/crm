@@ -178,11 +178,31 @@ class CustomerProfileDbTest {
   }
 
   @Test
-  @DisplayName("🟢4：客户号精确匹配，姓名只做前缀")
+  @DisplayName("🟢4：客户号精确匹配，姓名只做前缀；crm-batch-b#1（验收 N2.6，Amos 01-01 定）：邮箱完整匹配、推广码完整匹配，都不模糊")
   void searchIsExactOrPrefix() {
     assertThat(service.list(buildCtx(allStaff, "ALL"), "KH-T-0001", null, null, null, 20, null).items()).hasSize(1);
-    assertThat(service.list(buildCtx(allStaff, "ALL"), "alice@example.test", null, null, null, 20, null).items()).isEmpty();
     assertThat(service.list(buildCtx(allStaff, "ALL"), "ali", null, null, null, 20, null).items()).isEmpty();
+    // 邮箱：完整匹配、不区分大小写；半截邮箱、只有域名都不算
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "alice@example.test", null, null, null, 20, null).items()).extracting(m -> m.get("id")).containsExactly(c1);
+    assertThat(service.list(buildCtx(allStaff, "ALL"), " ALICE@Example.TEST ", null, null, null, 20, null).items()).extracting(m -> m.get("id")).containsExactly(c1);
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "ali@example.test", null, null, null, 20, null).items()).isEmpty();
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "@example.test", null, null, null, 20, null).items()).isEmpty();
+    // 推广码（注册时用掉的）：完整匹配，去空格、横杠，不区分大小写；半截不算
+    jdbc.update("UPDATE customer SET promo_code = 'TSTPROMO8' WHERE id = ?", c2);
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "tst-promo 8", null, null, null, 20, null).items()).extracting(m -> m.get("id")).containsExactly(c2);
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "TSTPROMO", null, null, null, 20, null).items()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1（验收 N2.6）：按邮箱 / 推广码搜照数据范围——只看名下的人搜别人名下客户的邮箱、推广码按不存在；搜到的列表里邮箱照旧打码")
+  void emailAndPromoSearchRespectScope() {
+    jdbc.update("UPDATE customer SET promo_code = 'TSTPROMO9' WHERE id = ?", c2);
+    assertThat(service.list(ctx(ownStaff, "KH-01"), "bob@example.test", null, null, null, 20, null).total()).as("别人名下：按不存在").isZero();
+    assertThat(service.list(ctx(ownStaff, "KH-01"), "TSTPROMO9", null, null, null, 20, null).total()).as("别人名下：按不存在").isZero();
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> mine = service.list(ctx(ownStaff, "KH-01", "KH-02"), "alice@example.test", null, null, null, 20, null).items();
+    assertThat(mine).extracting(m -> m.get("id")).containsExactly(c1);
+    assertThat(mine.get(0).get("email")).as("列表里照旧打码（有 KH-02 也一样，完整邮箱只在档案里给）").isEqualTo("al***@example.test");
   }
 
   @Test

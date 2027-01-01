@@ -25,8 +25,6 @@ import org.springframework.stereotype.Service;
 public class FundRecordsService {
   /** 回给页面的行数上限（统计卡按筛完的全部行，SQL 汇总，不受这个上限影响） */
   static final int MAX_ITEMS = 500;
-  /** 人工调整原因摘要的长度（原因全文只在后台，R-13-10） */
-  static final int REASON_SUMMARY = 60;
 
   public static final Set<String> KINDS = Set.of("DEPOSIT", "WITHDRAW", "TRANSFER", "ADJUSTMENT");
   public static final Set<String> STATES = Set.of("DONE", "IN_PROGRESS", "PARTIAL", "FAILED", "REJECTED", "PAY_FAILED", "CANCELLED", "REVERSED");
@@ -280,19 +278,6 @@ public class FundRecordsService {
       case "PARTIAL", "PARTIAL_DEBT_REPAID" -> "PARTIAL";
       default -> "IN_PROGRESS";
     };
-  }
-
-  /** 原因里像"类型-日期-序号"的单号（DEP-261218-000123、W2M261217100001……）：门户不露单号（C162），换成"（单号）" */
-  static final java.util.regex.Pattern DOC_NO = java.util.regex.Pattern.compile("[A-Za-z]{2,4}[-\\s]?\\d{6}[-\\s]?\\d{3,}");
-
-  /**
-   * 原因摘要：钱包地址只留前 6 后 4（LB-11，和后台同一个 {@code WalletMask}；先打码再并空白，夹空格的地址也认得出）、去掉换行、
-   * 单号换成"（单号）"，超过 60 个字截断加"…"；没有原因为 null
-   */
-  static String summary(String reason) {
-    if (reason == null || reason.isBlank()) return null;
-    String s = DOC_NO.matcher(app.crm.common.text.WalletMask.mask(reason).strip().replaceAll("\\s+", " ")).replaceAll("（单号）");
-    return s.codePointCount(0, s.length()) <= REASON_SUMMARY ? s : s.substring(0, s.offsetByCodePoints(0, REASON_SUMMARY)) + "…";
   }
 
   private static String money(BigDecimal v) {
