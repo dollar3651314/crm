@@ -607,9 +607,11 @@ test('recipientsOf / audienceText：有 recipients 用 recipients（老后端没
   expect(audienceText(t, 'SECURITY_AND_ALERT')).toBe('安全提醒邮箱 + 这一类原来的收件人');
   expect(audienceText(t, 'ALERT_LIST')).toBe('提醒邮箱里「MT5 异常」那一类的收件人');
   expect(audienceText(t, 'SECURITY_AND_SA')).toBe('安全提醒邮箱 + 全部在职超管');
+  expect(audienceText(t, 'MONITOR_ROUTE')).toBe('按提醒项：提醒邮箱里对应那一类（MT5 异常、出金付款异常、验签失败等），部分提醒项再加安全提醒邮箱');
   const e = i18n.getFixedT('en');
   expect(audienceText(e, 'ALERT_NEW')).toBe('The newly added alert address');
   expect(audienceText(e, 'SECURITY_AND_ALERT')).toBe("Security alert addresses + the category's previous recipients");
   expect(audienceText(e, 'ALERT_LIST')).toBe('Alert addresses in the MT5 alerts category');
   expect(audienceText(e, 'SECURITY_AND_SA')).toBe('Security alert addresses + all active super admins');
+  expect(audienceText(e, 'MONITOR_ROUTE')).toBe('Depends on the alert: the matching alert-address category (MT5, payout failures, signature failures, etc.); some alerts also go to security alert addresses');
 });

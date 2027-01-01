@@ -893,6 +893,7 @@
     "toSecurityAndAlert": "Security alert addresses + the category's previous recipients",
     "toSecurityAndSa": "Security alert addresses + all active super admins",
     "toAlertList": "Alert addresses in the MT5 alerts category",
+    "toMonitorRoute": "Depends on the alert: the matching alert-address category (MT5, payout failures, signature failures, etc.); some alerts also go to security alert addresses",
     "toCustomerNotice": "The customer (site notice only, no email)",
     "version": "Version {{n}}",
     "changed": "Edited",
