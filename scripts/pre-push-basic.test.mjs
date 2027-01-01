@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, chmodSync,
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { basicSteps, shouldRun, planSyncVitest, syncVitest, isVitestFile } from './pre-push-basic.mjs';
+import { basicSteps, shouldRun, planSyncVitest, syncVitest } from './pre-push-basic.mjs';
 
 const SAMPLE = `
 jobs:
@@ -62,7 +62,7 @@ test('crm-revert-check#1：basic 里有回退验证检查（会跑、正文经 P
 
 // ---- crm-tools#1：--sync-vitest（同步 staging 后按两边都碰过的前端文件跑 vitest） ----
 
-test('planSyncVitest：两边都碰过的前端文件跑 related；没碰前端 / 只有一边碰 → 跳过', () => {
+test('planSyncVitest：另一边碰过这个前端时，本分支改过的前端文件跑 related；没碰前端 / 只有一边碰 → 跳过', () => {
   // #332 的样子：staging 改了出金详情组件和它的逐格断言，本分支也改了这个组件
   const p = planSyncVitest(
     ['web/admin/src/pages/Withdraw.tsx', 'backend/src/A.java'],
@@ -72,18 +72,19 @@ test('planSyncVitest：两边都碰过的前端文件跑 related；没碰前端 
   assert.deepEqual(planSyncVitest(['backend/A.java'], ['web/admin/src/a.tsx']), {}, '本分支没碰前端');
   assert.deepEqual(planSyncVitest(['web/admin/src/a.tsx'], ['backend/A.java']), {}, 'staging 没碰前端');
   assert.deepEqual(planSyncVitest(['web/admin/src/a.tsx'], ['web/portal/src/a.tsx']), {}, '两边碰的不是同一个前端');
-  assert.deepEqual(planSyncVitest(['web/admin/src/a.tsx'], ['web/admin/src/b.tsx']), {}, '同一个前端、不同文件、本分支也没改用例');
+  // #352 审查 🟢1：本分支改页面、staging 改它用的 api/client.ts（不同文件、有依赖）也要跑
+  assert.deepEqual(planSyncVitest(['web/admin/src/pages/FundsPage.tsx'], ['web/admin/src/api/client.ts']),
+    { admin: { full: false, files: ['src/pages/FundsPage.tsx'], both: [] } });
 });
 
 test('planSyncVitest：staging 碰过这个前端时，本分支改过的用例也跑（#264 文案改了、新断言还是旧字）；src 外的文件或 setupTests 两边都碰 → 整套；删掉的文件不传', () => {
   assert.deepEqual(
     planSyncVitest(['web/admin/src/Stats.test.tsx', 'web/admin/src/Stats.tsx'], ['web/admin/src/i18n/zh.json']),
-    { admin: { full: false, files: ['src/Stats.test.tsx'], both: [] } },
+    { admin: { full: false, files: ['src/Stats.test.tsx', 'src/Stats.tsx'], both: [] } },
   );
   assert.deepEqual(planSyncVitest(['web/portal/package.json'], ['web/portal/package.json']), { portal: { full: true, why: ['web/portal/package.json'] } });
   assert.deepEqual(planSyncVitest(['web/admin/src/setupTests.ts'], ['web/admin/src/setupTests.ts']).admin.full, true);
   assert.deepEqual(planSyncVitest(['web/admin/src/a/setupTests.tsx'], ['web/admin/src/a/setupTests.tsx']).admin.full, true);
-  assert.deepEqual(['a.test.tsx', 'x/b.spec.ts', 'c.test.mjs', 'test.tsx', 'a.tsx', 'a.test.json', 'spec/a.ts'].map(isVitestFile), [true, true, true, false, false, false, false]);
   assert.deepEqual(planSyncVitest(['web/admin/src/a.tsx', 'web/admin/src/gone.tsx'], ['web/admin/src/a.tsx', 'web/admin/src/gone.tsx'], (f) => !f.includes('gone')).admin.files, ['src/a.tsx']);
   assert.deepEqual(planSyncVitest(['web/admin/node_modules/x/a.js'], ['web/admin/node_modules/x/a.js']), {}, 'node_modules 不算');
 });
@@ -131,7 +132,7 @@ test('--sync-vitest 主流程（真 git 仓库）：同步 staging 后一条命�
   try {
     const out = [];
     assert.equal(syncVitest({ cwd: f.dir, base: 'staging', log: (l) => out.push(l) }), 0, out.join('\n'));
-    assert.deepEqual(f.calls(), ['admin related --run --passWithNoTests src/a.tsx'], 'portal 只有 staging 碰过、b.tsx 只有 staging 改过、own.tsx 只有本分支改过，都不跑');
+    assert.deepEqual(f.calls(), ['admin related --run --passWithNoTests src/a.tsx src/own.tsx'], 'admin 本分支改过的都跑；portal 只有 staging 碰过、不跑');
   } finally {
     f.done();
   }
@@ -170,5 +171,30 @@ test('--sync-vitest：没碰前端、还没同步过 → 打印跳过、退出�
     assert.deepEqual(h.calls(), []);
   } finally {
     h.done();
+  }
+});
+
+test('planSyncVitest（#352 审查 crm-review#85 🟡1）：web/ 根目录两个前端共用的文件（sysText.json、names.json）算两个前端都碰了', () => {
+  assert.deepEqual(planSyncVitest(['web/sysText.json'], ['web/sysText.json']), {
+    admin: { full: true, why: ['web/sysText.json'] },
+    portal: { full: true, why: ['web/sysText.json'] },
+  }, '两边都改了同一个共用文件：两个前端都整套跑');
+  assert.deepEqual(planSyncVitest(['web/names.json'], ['web/admin/src/a.tsx']), { admin: { full: true, why: ['web/names.json'] } }, '本分支改了共用文件、staging 碰过 admin：admin 整套；portal 另一边没碰、跳过');
+  assert.deepEqual(planSyncVitest(['web/portal/src/p.tsx'], ['web/sysText.json']), { portal: { full: false, files: ['src/p.tsx'], both: [] } }, 'staging 改了共用文件：本分支改过的前端文件跑 related');
+  assert.deepEqual(planSyncVitest(['web/node_modules/x.js'], ['web/node_modules/x.js']), {}, 'web/node_modules 不算');
+});
+
+test('--sync-vitest（#352 审查 🟢2、🟢3）：--merge 不是提交、--base 找不到 → 参数错退出码 2，一条 vitest 都不跑', () => {
+  const f = fixture({ mine: ['web/admin/src/a.tsx'], theirs: ['web/admin/src/a.tsx'] });
+  try {
+    const out = [];
+    assert.equal(syncVitest({ cwd: f.dir, base: 'staging', merge: 'deadbeef', log: (l) => out.push(l) }), 2);
+    assert.match(out.join('\n'), /参数错：--merge deadbeef/);
+    out.length = 0;
+    assert.equal(syncVitest({ cwd: f.dir, base: 'nosuchbase', log: (l) => out.push(l) }), 2);
+    assert.match(out.join('\n'), /参数错：找不到 origin\/nosuchbase 也找不到 nosuchbase/);
+    assert.deepEqual(f.calls(), []);
+  } finally {
+    f.done();
   }
 });
