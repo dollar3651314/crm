@@ -134,6 +134,7 @@
     "POST /api/admin/customers/{id}/tags",
     "POST /api/admin/customers/{id}/withdraw-addresses/block",
     "POST /api/admin/funds/adjustments",
+    "POST /api/admin/funds/adjustments/{id}/ack-exec-failed",
     "POST /api/admin/recon/diffs/{id}/acknowledge",
     "POST /api/admin/recon/diffs/{id}/claim",
     "POST /api/admin/recon/diffs/{id}/close",

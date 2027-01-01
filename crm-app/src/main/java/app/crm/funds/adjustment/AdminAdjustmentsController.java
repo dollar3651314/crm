@@ -20,9 +20,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/admin/funds/adjustments")
 public class AdminAdjustmentsController {
   private final AdjustmentService service;
+  private final AdjustmentExecFailedAck acks;
 
-  public AdminAdjustmentsController(AdjustmentService service) {
+  public AdminAdjustmentsController(AdjustmentService service, AdjustmentExecFailedAck acks) {
     this.service = service;
+    this.acks = acks;
   }
 
   @GetMapping
@@ -44,8 +46,21 @@ public class AdminAdjustmentsController {
   @GetMapping("/{id}")
   @RequiresPermission("ZJ-07")
   public Map<String, Object> detail(@PathVariable long id, HttpServletRequest req) {
-    return service.detail(id, AdminContext.of(req));
+    Map<String, Object> out = service.detail(id, AdminContext.of(req));
+    out.put("execFailedAck", acks.info(id).orElse(null)); // #346 复审 crm-review#83 🟡1：执行失败已核（谁、什么时候、说明）
+    return out;
   }
+
+  /** 执行失败·可用不足的调账标"已核"（说明必填，记审计；#346 复审 crm-review#83 🟡1） */
+  @PostMapping("/{id}/ack-exec-failed")
+  @RequiresPermission("ZJ-07")
+  public Map<String, Object> ackExecFailed(@PathVariable long id, @RequestBody AckBody body, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    acks.ack(id, body == null ? null : body.note(), ctx);
+    return detail(id, req);
+  }
+
+  public record AckBody(String note) {}
 
   /** walletKind：空 = 主钱包；COMMISSION = 佣金钱包（B5-8，同一地址加钱包种类参数） */
   /** amount 按严格写法解析（crm-accept-fix#1，{@link app.crm.common.money.Amounts.Strict}） */
