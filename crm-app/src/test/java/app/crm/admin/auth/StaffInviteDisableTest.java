@@ -96,12 +96,19 @@ class StaffInviteDisableTest extends ConcurrencySupport {
     assertThat(count("SELECT COUNT(*) FROM staff WHERE id = ? AND totp_secret_enc IS NULL", id)).as("2FA 没绑上").isOne();
     postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", email, "password", PASSWORD)).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
+    assertThat(count("SELECT COUNT(*) FROM admin_session WHERE staff_id = ?", id)).as("登录被拒：没有会话").isZero();
+    assertThat(stOf(id)).isEqualTo("DISABLED");
     getAs("/api/admin/staff/" + id, OFFICE_IP, saC).andExpect(jsonPath("$.canDisable").value(false)).andExpect(jsonPath("$.canRestore").value(false))
         .andExpect(jsonPath("$.canResendInvite").value(false));
+    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'staff' AND object_id = ?", String.valueOf(id));
     postJson("/api/admin/staff/" + id + "/restore", OFFICE_IP, Map.of("reason", "回来", "confirm", true), saC).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("NEVER_ACTIVATED"));
+    assertThat(stOf(id)).as("恢复被拒：仍是已禁用").isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'staff' AND object_id = ?", String.valueOf(id))).as("恢复被拒：不记审计").isEqualTo(a0);
     postJson("/api/admin/staff/" + id + "/disable", OFFICE_IP, Map.of("reason", "再禁", "confirm", true), saC).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
+    assertThat(stOf(id)).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'staff' AND object_id = ?", String.valueOf(id))).as("再禁用被拒：不记审计").isEqualTo(a0);
   }
 
   @Test
