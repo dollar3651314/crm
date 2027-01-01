@@ -22,7 +22,7 @@ import org.springframework.context.annotation.Bean;
  * <p>怎么做：测试里给 Spring 容器加一个 BeanPostProcessor（{@code META-INF/spring/…AutoConfiguration.imports} 注册，所有起 Spring 的测试生效），
  * 记下每个容器里的 {@link AfterCommitDispatcher}（弱引用，容器关掉、对象回收后自动去掉）；{@code META-INF/services} 自动注册的 {@link AfterAllCallback}
  * 在每个测试类结束时对记下的每一个 {@link AfterCommitDispatcher#awaitIdle}。空闲的立即返回，不拖慢。
- * 只等 Spring 容器里的那个 bean：用例自己 new 的（{@code AfterCommitDispatcherTest}、{@code AsyncDispatchPoolDbTest} 测队列满）不在这里管。
+ * 只等 Spring 容器里的那个 bean：用例自己 new 的（{@code AfterCommitDispatcherTest}）不在这里管（{@code AsyncDispatchPoolDbTest} 用的是容器里的 bean，照样管）。
  *
  * <p>管不到（靠用例自己 {@code DispatchIdle.await}）：同一个类里、一个用例交的任务落进后面用例的窗口；类里用例之间的先后。
  */
