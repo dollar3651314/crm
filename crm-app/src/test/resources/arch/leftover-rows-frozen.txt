@@ -8,6 +8,7 @@
 # 主会话 2026-12-31 按 Amos 2026-12-24 授权批准 crm-a-batch#2：TopUpPayoutReconTest 资金单 30→33（死锁用例的 1 张出金 + 2 笔入金，有只增的钱包流水挂着删不掉），见该 PR 正文"名单调高说明"一节。
 # 主会话 2027-01-01 按 Amos 2026-12-24 授权批准资金第 4 条（crm-batch-b#1）：新增 TransferDupPickTest 客户 1（复核通过结算写只增表 wallet_ledger 删不掉，全类共用 1 个客户，员工和资金单已清理），见该 PR 正文"名单调高"一节。
 # 主会话 2027-01-01 依 Amos 2026-12-24 授权批准 crm-batch-b#1 通知第二步：新类 NoticeInTxRebateDbTest 客户 5（三条路共用一套 World；World 的 chain_quota、算佣的 perf_event 只增，客户删不掉），见该 PR 正文"名单调高（Amos 批准）"一节。
+# 主会话 2027-01-01 依 Amos 2026-12-24 授权批准 crm-batch-b#6（遗留 B7-4 ①）：新类 TransferChildRestoreDbTest 客户 1（钱包动账写只增表 wallet_ledger 删不掉，全类共用 1 个客户，资金单已清理），见该 PR 正文"名单调高"
 app.crm.admin.auth.AdminDepositSwitchHttpTest staff=2
 app.crm.admin.auth.AdminKycTest customer=53 staff=62
 app.crm.admin.auth.AdminLoginTest staff=20
@@ -93,6 +94,7 @@ app.crm.funds.contract.WithdrawalSuspendContractTest customer=23 staff=24 fund_t
 app.crm.funds.contract.WithdrawalSuspendQdDbTest customer=7 staff=5 fund_tx=13
 app.crm.funds.contract.WithdrawalSuspendTg1AcDbTest customer=1 staff=1 fund_tx=1 fund_tx_active=1
 app.crm.funds.internal.FundsHealthSnapshotDbTest customer=1 fund_tx=2 fund_tx_active=1
+app.crm.funds.transfer.TransferChildRestoreDbTest customer=1
 app.crm.funds.transfer.TransferDbTest customer=19 fund_tx=24 fund_tx_active=11
 app.crm.ib.contract.ReviewScopeContractTest customer=414
 app.crm.kyc.internal.KycFileWriteFailsTest customer=1
