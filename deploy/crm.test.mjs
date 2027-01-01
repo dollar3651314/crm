@@ -6994,6 +6994,14 @@ test('crm-batch-b#1 crm restore 没配备份公钥（测试环境）：删表前
   assert.ok(d.calls().indexOf('mysqldump') < d.calls().indexOf('DROP') || !d.calls().includes('DROP'), '删表之前导');
   assert.match(r.stdout, new RegExp(`恢复前导出的审计（[^）]*）：${p}\\n`));
   assert.doesNotMatch(r.stdout, /没有导出现在的审计表/);
+  // #333 复审 crm-review#62 🟢1：备份目录原来不存在（restore 自己不建目录）：导出前建好、700，导出照常
+  const dn = fakeDocker('', resolved(), { tables, dump: '-- 假的审计导出\nINSERT INTO audit_log VALUES (8);\n' });
+  const hn = tmp('crm-home-');
+  assert.equal(existsSync(join(hn, 'backups')), false);
+  const rn = restoreRun(['restore', f, '--operator', 'Amos'], sys(), dn, '旧实例已停止\n', { env: { CRM_HOME: hn } });
+  assert.equal(rn.status, 0, rn.stdout + rn.stderr);
+  assert.equal(statSync(join(hn, 'backups')).mode & 0o777, 0o700, '新建的目录 700');
+  assert.equal(readdirSync(join(hn, 'backups')).filter((x) => /^audit-before-restore-/.test(x)).length, 1);
   // 没有 audit_log 表（太老的库）：不导、照常恢复
   const d0 = fakeDocker();
   const h0 = tmp('crm-home-');
