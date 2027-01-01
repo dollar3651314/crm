@@ -118,13 +118,18 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final app.crm.approval.api.LargeAmountAlerts largeAlerts;
   /** 第 7 批 B7-2：恢复数据待确认时，提交、重发、审批通过后的发送都停（R-43-01、02） */
   private final RestoreGate restore;
+  /** 查询一轮里处理出错的单子记一条高级提醒（#347 审查 crm-review#78 🟡2） */
+  private final app.crm.mtsync.api.MtAlerts alerts;
+  /** 上面那条提醒的种类（mt_alert.category，最多 16 个字符） */
+  static final String QUERY_FAILED_ALERT = "WDR_QUERY_FAIL";
 
   public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
       Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, app.crm.approval.api.LargeAmountAlerts largeAlerts,
-      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher) {
+      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher, app.crm.mtsync.api.MtAlerts alerts) {
     this.dispatcher = dispatcher;
+    this.alerts = alerts;
     this.largeAlerts = largeAlerts;
     this.restore = restore;
     this.perf = perf;
@@ -315,26 +320,52 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // B7-2：恢复数据待确认，这一轮不查（查到的结果会退回钱包 / 结算，等财务核对后由 B7-3 / B7-4 处理）
     if (restore.pending()) return 0;
     int changed = 0;
+    // #347 审查 crm-review#78 🟡2：逐单 try/catch。一张单出错（例如客户通知写失败、整张单回滚）记日志和一条高级提醒，接着查下一张；
+    // 出错的单下一轮照样再查（提醒按单号去重：同一张单还有一条待处理的就不再写、不再发信）
     for (Long id : repo.queryCandidates(200)) {
-      WithdrawalRepo.Row row = repo.byId(id);
-      if (row == null || DONE.equals(row.status()) || REFUNDED.equals(row.status())) continue;
-      TopUpPayout.PayoutResponse r;
-      if (row.payoutNo() != null) {
-        r = topUp.queryWithdrawal(row.payoutNo());
-      } else if (topUp.tg1Online()) {
-        r = topUp.queryByMerchantRef(row.txNo());
-      } else {
-        continue;
+      try {
+        if (queryOne(id)) changed++;
+      } catch (RuntimeException e) {
+        log.error("出金 {} 这一轮查询 / 处理出错，跳过，下一轮再查", id, e);
+        alertQueryFailed(id, e);
       }
-      if (!r.ok()) continue;
-      if (row.payoutNo() == null && r.withdrawalNo() != null) {
-        savePayoutNo(id, r.withdrawalNo(), attempts(row) + 1, r.status());
-        row = repo.byId(id);
-        if (row == null) continue;
-      }
-      if (applyPayout(id, r.status(), r.txid(), r.reason())) changed++;
     }
     return changed;
+  }
+
+  /** 查一张并处理；true = 状态变了 */
+  private boolean queryOne(long id) {
+    WithdrawalRepo.Row row = repo.byId(id);
+    if (row == null || DONE.equals(row.status()) || REFUNDED.equals(row.status())) return false;
+    TopUpPayout.PayoutResponse r;
+    if (row.payoutNo() != null) {
+      r = topUp.queryWithdrawal(row.payoutNo());
+    } else if (topUp.tg1Online()) {
+      r = topUp.queryByMerchantRef(row.txNo());
+    } else {
+      return false;
+    }
+    if (!r.ok()) return false;
+    if (row.payoutNo() == null && r.withdrawalNo() != null) {
+      savePayoutNo(id, r.withdrawalNo(), attempts(row) + 1, r.status());
+      row = repo.byId(id);
+      if (row == null) return false;
+    }
+    return applyPayout(id, r.status(), r.txid(), r.reason());
+  }
+
+  private void alertQueryFailed(long id, RuntimeException cause) {
+    try {
+      String why = cause.getClass().getSimpleName();
+      alerts.raiseMonitor(new app.crm.mtsync.api.MtAlerts.Alert(app.crm.mtsync.api.MtAlerts.Level.HIGH, QUERY_FAILED_ALERT, QUERY_FAILED_ALERT + ":" + id,
+          "出金查询处理出错（出金单 id " + id + "）", "Withdrawal status query failed (withdrawal id " + id + ")",
+          "定时查询 TopUP 出金状态时，出金单 id " + id + " 处理出错（" + why + "），这张单整张回滚、状态没变；其余单照常处理，这张下一轮会再查。一直出错请看应用日志。",
+          "While querying TopUP for withdrawal status, withdrawal id " + id + " failed (" + why + "). It was rolled back and its status is unchanged; the others"
+              + " went on as usual and this one will be queried again next round. If it keeps failing, check the application log."),
+          java.util.Set.of(app.crm.alert.api.AlertCategory.UNK), false, null);
+    } catch (RuntimeException alertError) {
+      log.error("出金 {} 查询出错的提醒也没写进去", id, alertError);
+    }
   }
 
   /** 定时重发：转成 B4-6 的自动再发（同一单号、锁里重查、发前查限制和欠款）。 */

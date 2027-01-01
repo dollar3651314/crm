@@ -330,6 +330,39 @@ class WithdrawalNoticeInTxDbTest {
   }
 
   @Test
+  @DisplayName("#347 审查 crm-review#78 🟡2：查询一轮两张单都查到拒绝，第一张写站内信失败 → 只有这张回滚（还是付款中），第二张照样退回、站内信 1 条；第一张记一条高级提醒；下一轮第一张也退回、不再多记提醒")
+  void queryRoundOneFailsOthersGoOn() {
+    String no1 = payingWithPayoutNo();
+    String no2 = payingWithPayoutNo();
+    long id1 = idOf(no1);
+    long id2 = idOf(no2);
+    queryStillRejected(no1);
+    queryStillRejected(no2);
+    String key1 = WithdrawalPayoutService.QUERY_FAILED_ALERT + ":" + id1;
+    try {
+      // 只让第一次写失败（候选按 id 升序，第一张先处理）
+      doThrow(new DataAccessResourceFailureException("站内信写失败（测试注入）")).doCallRealMethod().when(customers)
+          .addNotice(eq(customerId), eq("E-14"), any(), any(), any(), any());
+      service.queryRound();
+      assertThat(status(id1)).as("第一张回滚：还是付款中").isEqualTo("PAYING");
+      assertThat(status(id2)).as("第二张不受影响").isEqualTo("REFUNDED");
+      assertThat(notices("出金已退回钱包")).isEqualTo(1);
+      assertThat(mails(TemplateKey.CUST_WITHDRAW_REJECTED)).isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH'", Long.class, key1)).as("第一张记一条高级提醒").isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, WithdrawalPayoutService.QUERY_FAILED_ALERT + ":" + id2))
+          .isZero();
+
+      reset(customers);
+      service.queryRound();
+      assertThat(status(id1)).as("下一轮再查就退回了").isEqualTo("REFUNDED");
+      assertThat(notices("出金已退回钱包")).isEqualTo(2);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, key1)).as("这一轮没出错，不再多记").isEqualTo(1);
+    } finally {
+      jdbc.update("DELETE FROM mt_alert WHERE open_key IN (?, ?)", key1, WithdrawalPayoutService.QUERY_FAILED_ALERT + ":" + id2);
+    }
+  }
+
+  @Test
   @DisplayName("第二步·回调已完成：回调事务里站内信、\"出金完成\"邮件已经写了；外层回滚后单子还是付款中，站内信、发件箱都没有")
   void callbackCompletedInSameTx() {
     String no = payingWithPayoutNo();
