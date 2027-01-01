@@ -83,11 +83,14 @@ public class TransferService {
   private final app.crm.alert.api.AlertRecipients alertRecipients;
   private final app.crm.notify.api.TemplateMailer mailer;
 
+  private final app.crm.mtsync.api.MtAlerts alerts;
+
   public TransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt, MtGatewayClient gateway,
       Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm,
       app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer, RestoreGate restore, SysParams params,
-      @org.springframework.context.annotation.Lazy app.crm.risk.api.Restrictions restrictions) {
+      @org.springframework.context.annotation.Lazy app.crm.risk.api.Restrictions restrictions, app.crm.mtsync.api.MtAlerts alerts) {
     this.restrictions = restrictions;
+    this.alerts = alerts;
     this.alertRecipients = alertRecipients;
     this.mailer = mailer;
     this.restore = restore;
@@ -827,8 +830,9 @@ public class TransferService {
       else if (f.type() == FundTxType.MT5_TO_WALLET) state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
       FundTx after = funds.transition(id, FundTxStatus.DONE, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
-          String.valueOf(id), "资金单标完成", before(f), after(after), Map.of("reason", why), ctx.ip(), why, true));
+          String.valueOf(id), "资金单标完成", before(f), adminAlone(ctx, after(after)), Map.of("reason", why), ctx.ip(), why, true));
       notifySuccess(after, state);
+      adminAloneAlert(ctx, after, true, why); // 规则 15：高级提醒普通读提醒邮箱，放在所有加锁读之后
       return after;
     });
     return Map.of("id", id, "status", done.status().name());
@@ -848,12 +852,37 @@ public class TransferService {
       if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标失败");
       FundTx after = funds.transition(id, FundTxStatus.FAILED, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
-          String.valueOf(id), "资金单标失败", before(f), after(after), Map.of("reason", why, "stillFrozen", f.type() == FundTxType.WALLET_TO_MT5),
+          String.valueOf(id), "资金单标失败", before(f), adminAlone(ctx, after(after)), Map.of("reason", why, "stillFrozen", f.type() == FundTxType.WALLET_TO_MT5),
           ctx.ip(), why, true));
       notifyFailed(after, null);
+      adminAloneAlert(ctx, after, false, why); // 规则 15：放在所有加锁读之后
       return after;
     });
     return Map.of("id", id, "status", failed.status().name());
+  }
+
+  /** 审计"管理员单人完成"标记（资金第 13 条，crm-batch-b#2，和互转子单 {@code AccountTransferService.ADMIN_ALONE} 同一做法） */
+  static final String ADMIN_ALONE = "管理员单人完成（超管自己人工处理划转单）";
+
+  private static Map<String, Object> adminAlone(AdminContext ctx, Map<String, Object> after) {
+    if (ctx.superAdmin()) after.put("adminAlone", ADMIN_ALONE);
+    return after;
+  }
+
+  /** 超管自己标完成 / 标失败钱包 ↔ MT5 划转单 → 一条高级提醒供事后核对（资金第 13 条，项目地图第 92 条，同互转子单） */
+  private void adminAloneAlert(AdminContext ctx, FundTx f, boolean done, String why) {
+    if (!ctx.superAdmin()) return;
+    String what = done ? "标完成" : "标失败";
+    String whatEn = done ? "marked done" : "marked failed";
+    String kind = f.type() == FundTxType.WALLET_TO_MT5 ? "钱包 → MT5" : "MT5 → 钱包";
+    String kindEn = f.type() == FundTxType.WALLET_TO_MT5 ? "wallet to MT5" : "MT5 to wallet";
+    alerts.raiseMonitor(new app.crm.mtsync.api.MtAlerts.Alert(app.crm.mtsync.api.MtAlerts.Level.HIGH, "ADMIN_ALONE", "ADMIN_ALONE:" + f.txNo(),
+        "管理员单人完成：划转单" + what + " " + f.txNo(), "Done by an admin alone: transfer " + whatEn + " " + f.txNo(),
+        "划转单 " + f.txNo() + "（" + kind + "，金额 " + money(f.amount()) + "）由管理员（员工号 " + ctx.staffId() + "）自己" + what + "，原因：" + why
+            + "。按负责人的决定，管理员可以一人完成；这条提醒供事后核对，审计日志里这一条标了\"管理员单人完成\"。",
+        "Transfer " + f.txNo() + " (" + kindEn + ", amount " + money(f.amount()) + ") was " + whatEn + " by an admin alone (staff ID " + ctx.staffId()
+            + "). Reason: " + why + ". Admins may do this alone; this alert is for later review. The audit log marks it \"done by an admin alone\"."),
+        java.util.Set.of(), true, null);
   }
 
   /**

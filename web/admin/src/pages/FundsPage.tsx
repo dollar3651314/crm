@@ -133,12 +133,16 @@ export function withdrawFields(t: T, d: Record<string, unknown>): [string, strin
     [t('funds.payoutNo'), str(d, 'payoutNo')],
     [t('funds.wdF.txHash'), str(d, 'txHash')],
     [t('funds.wdF.approvalNo'), str(a, 'approval_no')],
+    // 资金第 12 条（crm-batch-b#2，和 #327 合并时并进来）：审批单的状态、摘要
+    [t('funds.wdF.approvalStatus'), str(a, 'status') && t(`apr.st.${String(a.status)}`, { defaultValue: String(a.status) })],
+    [t('funds.wdF.approvalSummary'), str(a, 'summary')],
     [t('funds.wdF.reason'), str(d, 'reason')],
     [t('funds.wdF.manualCheckResult'), str(d, 'manualCheckResult')],
     [t('funds.createdAt'), time('createdAt')],
     [t('funds.wdF.sentAt'), time('sentAt')],
     [t('funds.wdF.unknownAt'), time('unknownAt')],
     [t('funds.wdF.refundedAt'), time('refundedAt')],
+    [t('funds.wdF.refundedBy'), str(d, 'refundedByName')],
   ];
 }
 
