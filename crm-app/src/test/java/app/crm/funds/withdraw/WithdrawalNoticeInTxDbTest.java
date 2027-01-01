@@ -248,4 +248,42 @@ class WithdrawalNoticeInTxDbTest {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id=? AND type='WITHDRAW'", Long.class, customerId)).isZero();
     assertThat(mails(TemplateKey.CUST_WITHDRAW_SUBMITTED)).isZero();
   }
+
+  long checks(long id) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM restore_payout_check WHERE fund_tx_id=?", Long.class, id);
+  }
+
+  long audits(long id) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=? AND action='核对结论'", Long.class, String.valueOf(id));
+  }
+
+  @Test
+  @DisplayName("#341 审查 crm-review#68 🟡1：恢复核对\"终态失败\"时站内信写失败 → 结论整个回滚：单子还是待财务确认、没有核对记录、没有\"核对结论\"审计")
+  void restoreFailedNoticeFailsRollsBack() {
+    long id = pendingFinConfirm();
+    doThrow(new DataAccessResourceFailureException("站内信写失败（测试注入）")).when(customers)
+        .addNotice(anyLong(), any(), any(), any(), any(), any());
+    assertThatThrownBy(() -> restoreCheck.verdict(id, "FAILED", "截图 failed.png", checkedAt(), null, null, finance()))
+        .isInstanceOf(DataAccessResourceFailureException.class);
+    assertThat(status(id)).isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(jdbc.queryForObject("SELECT refunded_at_utc IS NULL FROM fund_tx WHERE id=?", Boolean.class, id)).isTrue();
+    assertThat(checks(id)).isZero();
+    assertThat(audits(id)).isZero();
+    assertThat(notices()).isZero();
+  }
+
+  @Test
+  @DisplayName("#341 审查 crm-review#68 🟡1：恢复核对\"已付\"时站内信写失败 → 结论整个回滚：单子还是待财务确认、没有交易哈希、没有核对记录、没有邮件")
+  void restorePaidNoticeFailsRollsBack() {
+    long id = pendingFinConfirm();
+    doThrow(new DataAccessResourceFailureException("站内信写失败（测试注入）")).when(customers)
+        .addNotice(anyLong(), any(), any(), any(), any(), any());
+    assertThatThrownBy(() -> restoreCheck.verdict(id, "PAID", "TopUP W-002", checkedAt(), "0xnoticefails", null, finance()))
+        .isInstanceOf(DataAccessResourceFailureException.class);
+    assertThat(status(id)).isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(jdbc.queryForObject("SELECT paid_raw IS NULL FROM fund_tx WHERE id=?", Boolean.class, id)).isTrue();
+    assertThat(checks(id)).isZero();
+    assertThat(audits(id)).isZero();
+    assertThat(mails(TemplateKey.CUST_WITHDRAW_COMPLETED)).isZero();
+  }
 }
