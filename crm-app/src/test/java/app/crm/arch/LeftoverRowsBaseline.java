@@ -30,7 +30,7 @@ final class LeftoverRowsBaseline {
   /** 129 → 130：资金第 4 条新类 TransferDupPickTest（主会话 2027-01-01 批准，依据 Amos 2026-12-24 授权：复核通过结算写只增表 wallet_ledger，全类共用 1 个客户） */
   static final int FROZEN_ENTRIES = 130;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
-  static final int FROZEN_TOTAL = 4874; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（→ 4873）；资金第 4 条 TransferDupPickTest 主会话批准 +1（→ 4874）
+  static final int FROZEN_TOTAL = 4874; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（#340，→ 4873）；资金第 4 条 TransferDupPickTest customer +1 主会话批准（#342，→ 4874）
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),

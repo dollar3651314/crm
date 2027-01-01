@@ -43,6 +43,7 @@ class TransferDupPickTest extends ApprovalTestSupport {
   /** 假 MT5：按备注给余额类成交，没登记的按查询失败 */
   static final class Deals extends MtGatewayClient {
     final Map<String, List<Map<String, Object>>> byRemark = new ConcurrentHashMap<>();
+    volatile java.util.function.Consumer<String> onQuery;
 
     Deals() {
       super("", "", Duration.ofSeconds(1), Duration.ofSeconds(1));
@@ -50,6 +51,8 @@ class TransferDupPickTest extends ApprovalTestSupport {
 
     @Override
     public List<Map<String, Object>> findBalanceDeals(long login, String remark, Instant fromUtc, Instant toUtc) {
+      java.util.function.Consumer<String> h = onQuery;
+      if (h != null) h.accept(remark);
       List<Map<String, Object>> l = byRemark.get(remark);
       if (l == null) throw new BizException(502, "GATEWAY_DEAL_QUERY", "用例：没登记的单按查询失败");
       return l;
@@ -149,6 +152,11 @@ class TransferDupPickTest extends ApprovalTestSupport {
   /** 某个对象（资金单 / 审批单 / 差异）的审计条数：被拒前后比，核对被拒没写审计 */
   long audits(String objectType, long objectId) {
     return count("SELECT COUNT(*) FROM audit_log WHERE object_type = ? AND object_id = ?", objectType, String.valueOf(objectId));
+  }
+
+  /** 这张资金单在钱包流水里记了几行（按资金单找，不受同一客户名下别的单影响；审查 crm-review#74 🟢3） */
+  long ledgerRows(long fundId) {
+    return count("SELECT COUNT(*) FROM wallet_ledger WHERE fund_tx_id = ?", fundId);
   }
 
   long diffs(long fundId) {
@@ -287,18 +295,48 @@ class TransferDupPickTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("审查 review#74：普通读没看到待复核、查 MT5 期间有人提交了选择 → done 锁住资金单后再判一次挡住")
+  void reviewRaceAfterPlainRead() throws Exception {
+    Order o = dupOrder();
+    long oid = o.id();
+    String remark = DocNo.mt5Comment(o.no());
+    mt5.byRemark.put(remark, List.of(Map.of("ticket", "S1-" + oid, "action", 2, "profit", "30.00")));
+    mt5.onQuery = rm -> {
+      if (!rm.equals(remark)) return;
+      mt5.onQuery = null;
+      jdbc.update("INSERT INTO transfer_dup_pick (fund_tx_id, ticket, others_json, reason, approval_no, status, pending_key, picked_by, picked_by_name, created_at)"
+          + " VALUES (?, ?, '[]', 'race', ?, 'PENDING', ?, 1, 'race', UTC_TIMESTAMP(3))", oid, "D1-" + oid, "RACE" + oid, oid);
+    };
+    try {
+      transfers.resolveUnknown();
+      assertThat(count("SELECT COUNT(*) FROM transfer_dup_pick WHERE pending_key = ?", oid)).as("钩子确实插进了待复核").isEqualTo(1);
+      assertThat(fundStatus(oid)).isEqualTo("MANUAL");
+      assertThat(ledgerRows(oid)).as("钱包没有按这张单结算").isZero();
+    } finally {
+      mt5.onQuery = null;
+      jdbc.update("DELETE FROM transfer_dup_pick WHERE approval_no = ?", "RACE" + oid);
+      mt5.byRemark.remove(remark);
+    }
+  }
+
+  @Test
   @DisplayName("#342 审查 crm-review#69 🟡1：待复核期间定时\"不明再查\"跳过这张单——MT5 后来只剩一笔对得上的，也不自动记完成；没有待复核的同类单照常记完成")
   void resolveSkipsPendingPick() throws Exception {
     Order o = dupOrder();
     body(post(BASE + o.id() + "/pick-deal", f1, pick("D1-" + o.id())).andExpect(status().isOk()));
     Order ctl = dupOrder(); // 对照：id 比 o 大，它被这一轮查到说明 o 也在这一批里（按 id 取前 200 张）
     for (Order x : List.of(o, ctl)) mt5.byRemark.put(DocNo.mt5Comment(x.no()), List.of(Map.of("ticket", "S1-" + x.id(), "action", 2, "profit", "30.00")));
-    BigDecimal[] before = wallet(o.customer());
-    transfers.resolveUnknown();
-    assertThat(fundStatus(ctl.id())).as("对照单照常记完成").isEqualTo("DONE");
-    assertThat(fundStatus(o.id())).as("有待复核的选择：不自动记完成").isEqualTo("MANUAL");
-    assertThat(one("SELECT status FROM transfer_dup_pick WHERE fund_tx_id = ?", o.id())).isEqualTo("PENDING");
-    assertThat(moved(before, o.customer())).as("只有对照单结算了 30").isEqualTo("-30.00/-30.00");
+    try {
+      transfers.resolveUnknown();
+      assertThat(fundStatus(ctl.id())).as("对照单照常记完成").isEqualTo("DONE");
+      assertThat(ledgerRows(ctl.id())).as("对照单结算了").isPositive();
+      assertThat(fundStatus(o.id())).as("有待复核的选择：不自动记完成").isEqualTo("MANUAL");
+      assertThat(one("SELECT status FROM transfer_dup_pick WHERE fund_tx_id = ?", o.id())).isEqualTo("PENDING");
+      assertThat(ledgerRows(o.id())).as("钱包没有按这张单结算").isZero();
+    } finally {
+      mt5.byRemark.remove(DocNo.mt5Comment(o.no()));
+      mt5.byRemark.remove(DocNo.mt5Comment(ctl.no()));
+    }
   }
 
   @Test
