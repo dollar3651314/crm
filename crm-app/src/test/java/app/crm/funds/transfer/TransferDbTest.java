@@ -357,16 +357,31 @@ class TransferDbTest {
   }
 
   @Test
-  @DisplayName("AC-06-09 状态不明后按 CRM#单号找到金额一致的成交：改完成、结算冻结、记 deal 号")
+  @DisplayName("AC-06-09 状态不明后按 CRM#单号找到金额一致的成交：改完成、结算冻结、记 deal 号；"
+      + "crm-batch-b#1（遗留 资金 B5）：前面积压 200 张以上没人处理的待人工单，也不挤掉这张新的状态不明单")
   void resolveUnknownFindsDeal() {
     long c = customer();
     long login = account(c, 9001009L);
-    gateway.result = new GatewayResult("UNKNOWN", "TIMEOUT", null, false, false);
-    FundTx tx = transfers.walletToMt5(c, login, new BigDecimal("30.00"), "find-" + UUID.randomUUID());
-    assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("30.00");
-    gateway.deals = List.of(Map.of("ticket", "D-9001", "action", 2, "profit", "30.00"));
-    transfers.resolveUnknown();
-    FundTx after = funds.byId(tx.id());
+    // 遗留 资金 B5：先造 RESOLVE_BATCH + 1 张更早（id 更小）的待人工单（金额对不上，不会被改），以前合在一个 ORDER BY id LIMIT 200 里会把下面这张挤掉
+    String prefix = "TSTMAN" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+    List<Object[]> manual = new java.util.ArrayList<>();
+    for (int i = 0; i <= TransferService.RESOLVE_BATCH; i++) manual.add(new Object[] {prefix + i, c, login});
+    jdbc.batchUpdate("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, login, sent_at_utc, created_at, updated_at)"
+        + " VALUES (?, 'WALLET_TO_MT5', 'MANUAL', ?, 1.00, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", manual);
+    FundTx after;
+    FundTx tx;
+    try {
+      gateway.result = new GatewayResult("UNKNOWN", "TIMEOUT", null, false, false);
+      tx = transfers.walletToMt5(c, login, new BigDecimal("30.00"), "find-" + UUID.randomUUID());
+      assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("30.00");
+      gateway.deals = List.of(Map.of("ticket", "D-9001", "action", 2, "profit", "30.00"));
+      transfers.resolveUnknown();
+      after = funds.byId(tx.id());
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE tx_no LIKE ? AND status = 'MANUAL'", Integer.class, prefix + "%"))
+          .as("金额对不上的待人工单不动").isEqualTo(TransferService.RESOLVE_BATCH + 1);
+    } finally {
+      jdbc.update("DELETE FROM fund_tx WHERE tx_no LIKE ?", prefix + "%");
+    }
     assertThat(after.status()).isEqualTo(FundTxStatus.DONE);
     assertThat(after.mt5Deal()).isEqualTo("D-9001");
     assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("70.00");
