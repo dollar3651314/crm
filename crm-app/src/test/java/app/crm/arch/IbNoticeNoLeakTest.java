@@ -104,7 +104,7 @@ class IbNoticeNoLeakTest {
       "TopUpCallbackService.java|first ? \"E-11_FTD\" : \"E-11\"|customer.id()", "SELF",
       "TopUpCallbackService.java|\"E-11_FTD\"|customer.parentIbId()", "IB_OTHER",
       "IbApplyNotices.java|\"E-22\"|c.id()", "IB_OWN",
-      "IbApplyNotices.java|\"E-22\"|p.customerId()", "IB_OTHER",
+      "IbApplyNotices.java|\"E-22\"|parentCustomerId", "IB_OTHER",
       // 一处调用同时发给被搬的 IB 自己和新旧上级：按严的一类（IB_OTHER）管
       "IbMoveNotices.java|\"E-27\"|n.customerId()", "IB_OTHER",
       "RebateNotices.java|\"E-25\"|n.customerId()", "IB_OWN",
