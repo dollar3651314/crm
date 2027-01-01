@@ -21,14 +21,16 @@ class SystemParamsRegisterEnvTest {
   }
 
   @Test
-  @DisplayName("后台没有行：读 .env 的值，来源 ENV；单元用例的老构造默认 10 / 30")
+  @DisplayName("后台没有行：读 .env 的值，来源 ENV；单元用例的老构造默认 30 / 200（crm-a-batch#1#12 生产默认）")
   void 没有行读env() {
     SystemParams p = new SystemParams(null, null, null, "", 30, 25, 80, false, true);
     assertThat(p.registerIpPerHour()).isEqualTo(25);
     assertThat(p.registerIpPerDay()).isEqualTo(80);
     assertThat(p.list().stream().filter(i -> i.key().equals(SystemParams.REGISTER_IP_PER_HOUR)).findFirst().orElseThrow().source()).isEqualTo(SystemParams.Source.ENV);
     SystemParams d = SystemParams.fixed("", 30);
-    assertThat(d.registerIpPerHour()).isEqualTo(10);
-    assertThat(d.registerIpPerDay()).isEqualTo(30);
+    assertThat(d.registerIpPerHour()).isEqualTo(30);
+    assertThat(d.registerIpPerDay()).isEqualTo(200);
+    assertThat(SystemParams.DEFAULT_REGISTER_PER_HOUR).isEqualTo(30);
+    assertThat(SystemParams.DEFAULT_REGISTER_PER_DAY).isEqualTo(200);
   }
 }

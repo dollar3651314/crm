@@ -1995,6 +1995,51 @@ test('B8-1 install --production：复制生产编排（没有 mt5-sim）、写�
   assert.equal(readFileSync(join(home, '.env'), 'utf8'), before);
 });
 
+test('crm-a-batch#1#12 安装目录 700：install（测试 / 生产、新建 / 重装）都把 $CRM_HOME 改成 700；harden-check 发现不是 700 → 1 条提醒写出改法、不替人改；没装过 → 不查', () => {
+  const good = `sshd_dump() { printf 'port 22\\npermitrootlogin no\\npasswordauthentication no\\nkbdinteractiveauthentication no\\n'; }; ufw_status() { printf 'Status: active\\n\\nTo Action From\\n22/tcp ALLOW Anywhere\\n80/tcp ALLOW Anywhere\\n443/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }; passwd_entries() { :; };`;
+  const mode = (p) => statSync(p).mode & 0o777;
+  for (const prod of [false, true]) {
+    // 新建：目录原来不存在（mkdir -p 按 umask 建成 755），装完是 700
+    const home = join(tmp('crm-opt-'), 'crm');
+    const sd = tmp('crm-sd-');
+    const d = fakeDocker();
+    const args = prod ? ['install', '--production'] : ['install'];
+    const r = asRoot(args, { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(mode(home), 0o700, `${args.join(' ')} 新建`);
+    if (prod) assert.ok(r.stdout.includes(`✓ 安装目录 ${home} 权限 700`), r.stdout); // 生产机装完打加固检查
+    // 重装：别人放宽成 755 的目录也改回 700
+    chmodSync(home, 0o755);
+    const r2 = asRoot(args, { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+    assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+    assert.equal(mode(home), 0o700, `${args.join(' ')} 重装`);
+  }
+  // 演练只打印、不改
+  const dh = tmp('crm-home-');
+  chmodSync(dh, 0o755);
+  const dd = fakeDocker();
+  const dr = run(['install', '--dry-run'], { CRM_HOME: dh, CRM_SYSTEMD_DIR: dh, PATH: `${dd.bin}:${process.env.PATH}` });
+  assert.equal(dr.status, 0, dr.stderr);
+  assert.ok(dr.stdout.includes(`[演练] chmod 700 ${dh}`), dr.stdout);
+  assert.equal(mode(dh), 0o755, '演练不改权限');
+  // harden-check：只读
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
+  assert.match(b8(['harden-check'], { d: fakeDocker(), home, extra: good }).stdout, /加固检查：全部通过/);
+  for (const m of [0o755, 0o750, 0o711, 0o701, 0o777]) {
+    chmodSync(home, m);
+    const hc = b8(['harden-check'], { d: fakeDocker(), home, extra: good });
+    assert.equal(hc.status, 0, hc.stdout);
+    assert.ok(hc.stdout.includes(`提醒：安装目录 ${home} 权限是 ${m.toString(8)}，要是 700（里面有 .env 内部密码）：sudo chmod 700 ${home}`), hc.stdout);
+    assert.match(hc.stdout, /加固检查：1 条提醒/);
+    assert.equal(mode(home), m, 'harden-check 不替人改权限');
+  }
+  chmodSync(home, 0o700);
+  const missing = join(tmp('crm-opt-'), 'crm');
+  const hm = b8(['harden-check'], { d: fakeDocker(), home: missing, extra: good });
+  assert.ok(hm.stdout.includes(`（没有 ${missing}：不查安装目录权限）`), hm.stdout);
+  assert.ok(!existsSync(missing), 'harden-check 不建目录');
+});
 test('#195 install --production --after-clear：数据卷、测试备份都清干净了 → 照常装完，最后写上线标记 LAUNCHED（UTC 时刻）；只问过 docker 数据卷在不在', () => {
   const home = tmp('crm-home-');
   const sd = tmp('crm-sd-');

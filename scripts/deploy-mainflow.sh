@@ -85,6 +85,9 @@ echo "这次 web 对外端口：$WEB_HTTP、$WEB_HTTPS"
 step "① sudo crm install --production（默认开 loginuid 加固）"
 sudo deploy/crm install --production
 sudo test -f "$HOME_DIR/compose.yml" || fail "没有 $HOME_DIR/compose.yml"
+# crm-a-batch#1#12：安装目录只有 root 能进（700）；跑 CI 的普通用户进不去
+[ "$(sudo stat -c %a "$HOME_DIR")" = 700 ] || fail "$HOME_DIR 权限不是 700（$(sudo stat -c %a "$HOME_DIR")）"
+if test -r "$HOME_DIR/crm"; then fail "普通用户还读得到 $HOME_DIR/crm"; fi
 sudo grep -q '^CRM_DEPLOY=production$' "$HOME_DIR/.env" || fail ".env 不是生产模板"
 if sudo grep -qE '^  mt5-sim:' "$HOME_DIR/compose.yml"; then fail "生产编排里有 mt5-sim 服务"; fi
 systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
@@ -124,7 +127,9 @@ for n in 1 2; do
   sudo ip netns exec "crm-cl-ns$n" ip link set lo up
   sudo ip netns exec "crm-cl-ns$n" ip route add default via "$CL_HOST"
 done
-mapfile -t CL_RULE < <(bash -c 'source "$1"; connlimit_rule "$2" "$3" 8' _ "$HOME_DIR/crm" "$CL_BR" "$CL_PORT" | sed 's/^crm-connlimit$/crm-connlimit-test/')
+# crm-a-batch#1#12：/opt/crm 改成 700（只有 root 进得去），读装好的 crm 也要 sudo（只 source 拿函数、打印规则参数，不改东西）
+mapfile -t CL_RULE < <(sudo bash -c 'source "$1"; connlimit_rule "$2" "$3" 8' _ "$HOME_DIR/crm" "$CL_BR" "$CL_PORT" | sed 's/^crm-connlimit$/crm-connlimit-test/')
+[ "${#CL_RULE[@]}" -gt 0 ] || fail "读不到装好的 crm 里的连接上限规则（connlimit_rule 没输出）"
 cl_count() { # $1 第几个命名空间，$2 数完以后连接再占着几秒：开 20 个连接都不关，数连上了几个（被挡的是 RST，当场失败、不等；整体最多 60 秒）
   sudo ip netns exec "crm-cl-ns$1" timeout 60 bash -c 'n=0; for i in $(seq 1 20); do if exec {fd}<>"/dev/tcp/$1/$2"; then n=$((n + 1)); fi 2>/dev/null; done; echo "$n"; sleep "$3"' _ "$CL_HOST" "$CL_PORT" "$2"
 }
@@ -446,7 +451,8 @@ echo "$out" | tail -3
 echo "✓ 首位超管建成后，压测一律拒"
 
 step "加固检查（只读）"
-$CRM harden-check || true
+hc=$($CRM harden-check || true); echo "$hc"
+grep -qF "✓ 安装目录 $HOME_DIR 权限 700" <<<"$hc" || fail "harden-check 没核安装目录 700"
 
 echo
 echo "主流程通过：install --production（含连接上限）→ setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume → admin-ip → 上线前压测 → 首位超管"

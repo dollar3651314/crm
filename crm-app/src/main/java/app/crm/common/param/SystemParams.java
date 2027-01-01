@@ -115,22 +115,29 @@ public class SystemParams {
   private final boolean allowEmptyCountries;
   private volatile Cached cached;
 
+  /**
+   * 注册按地址上限的生产默认值（crm-a-batch#1#12，Amos 2026-12-31"按默认"：每小时 30、每天 200；以前 10 / 30）。
+   * .env 没写 CRM_REGISTER_IP_PER_HOUR / _PER_DAY 时用它，第一次启动导入后台"设置 › 系统参数"；application.yml、deploy/compose.prod.yml 写同样的数。
+   */
+  public static final int DEFAULT_REGISTER_PER_HOUR = 30;
+  public static final int DEFAULT_REGISTER_PER_DAY = 200;
+
   private record Cached(long at, Map<String, SysParams.Row> rows) {}
 
   @Autowired
   public SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm,
       @Value("${crm.registration.excluded-countries:}") String envCountries,
       @Value("${crm.approval.claim-minutes:30}") int envClaimMinutes,
-      @Value("${crm.portal.register.ip-per-hour:10}") int envRegisterPerHour,
-      @Value("${crm.portal.register.ip-per-day:30}") int envRegisterPerDay,
+      @Value("${crm.portal.register.ip-per-hour:" + DEFAULT_REGISTER_PER_HOUR + "}") int envRegisterPerHour,
+      @Value("${crm.portal.register.ip-per-day:" + DEFAULT_REGISTER_PER_DAY + "}") int envRegisterPerDay,
       @Value("${crm.params.import-env:true}") boolean importEnv, Environment env) {
     this(params, audit, txm, envCountries, envClaimMinutes, envRegisterPerHour, envRegisterPerDay, importEnv,
         env != null && (!ProductionGuard.isProduction(env) || countriesNone(envCountries)));
   }
 
-  /** 同上，注册按地址上限用默认 10 / 30（单元用例用，不经 Spring） */
+  /** 同上，注册按地址上限用默认 {@link #DEFAULT_REGISTER_PER_HOUR} / {@link #DEFAULT_REGISTER_PER_DAY}（单元用例用，不经 Spring） */
   public SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, boolean importEnv, Environment env) {
-    this(params, audit, txm, envCountries, envClaimMinutes, 10, 30, importEnv, env);
+    this(params, audit, txm, envCountries, envClaimMinutes, DEFAULT_REGISTER_PER_HOUR, DEFAULT_REGISTER_PER_DAY, importEnv, env);
   }
 
   /** .env 是不是明确写了 NONE（不排除任何国家；大小写、前后空白不计） */
@@ -140,7 +147,7 @@ public class SystemParams {
 
   SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, boolean importEnv,
       boolean allowEmptyCountries) {
-    this(params, audit, txm, envCountries, envClaimMinutes, 10, 30, importEnv, allowEmptyCountries);
+    this(params, audit, txm, envCountries, envClaimMinutes, DEFAULT_REGISTER_PER_HOUR, DEFAULT_REGISTER_PER_DAY, importEnv, allowEmptyCountries);
   }
 
   SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, int envRegisterPerHour,
