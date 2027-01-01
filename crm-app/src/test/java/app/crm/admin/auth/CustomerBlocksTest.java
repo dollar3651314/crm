@@ -64,8 +64,8 @@ class CustomerBlocksTest extends ApprovalTestSupport {
   }
 
   void login(long cid, LocalDateTime at, boolean ok, String reason, String ip) {
-    jdbc.update("INSERT INTO customer_login_log (email_lc, customer_id, ip, ok, reason, at_utc) VALUES (?, ?, ?, ?, ?, ?)", "cb@example.test", cid, ip, ok, reason,
-        Timestamp.valueOf(at));
+    jdbc.update("INSERT INTO customer_login_log (email_lc, customer_id, ip, device, ok, reason, at_utc) VALUES (?, ?, ?, ?, ?, ?, ?)", "cb@example.test", cid, ip,
+        ok ? "Chrome / Windows" : null, ok, reason, Timestamp.valueOf(at));
     loginLogs.add(jdbc.queryForObject("SELECT MAX(id) FROM customer_login_log WHERE customer_id = ?", Long.class, cid));
   }
 
@@ -142,7 +142,10 @@ class CustomerBlocksTest extends ApprovalTestSupport {
     assertThat(first.get("ip").asString()).as("新的在前").isEqualTo("203.0.113.20");
     assertThat(first.get("ok").asBoolean()).isFalse();
     assertThat(first.get("reason").asString()).isEqualTo("WRONG_PASSWORD");
-    assertThat(first.has("country") && first.get("country").isNull()).as("国家 / 地区没存，回 null").isTrue();
+    assertThat(first.has("country") && first.get("country").isNull()).as("国家 / 地区没存，回 null（Amos 01-01 定：接了 CDN 再用）").isTrue();
+    // crm-batch-b#1：设备照库里记的回；没记的（旧记录）回 null
+    assertThat(first.get("device").isNull()).isTrue();
+    assertThat(p1.get("items").get(1).get("device").asString()).isEqualTo("Chrome / Windows");
     JsonNode p2 = getOk("/api/admin/customers/" + c + "/login-logs?size=20&after=" + p1.get("next").asString(), cs);
     assertThat(p2.get("items")).hasSize(1);
     assertThat(p2.get("items").get(0).get("ip").asString()).isEqualTo("203.0.113.0");

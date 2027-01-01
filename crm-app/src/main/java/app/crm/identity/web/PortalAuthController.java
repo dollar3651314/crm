@@ -80,7 +80,7 @@ public class PortalAuthController {
 
   @PostMapping("/login")
   public ResponseEntity<Map<String, Object>> login(@RequestBody LoginRequest r, HttpServletRequest req, HttpServletResponse res) {
-    PortalAuth.SignedIn in = auth.login(r.email(), r.password(), ip(req));
+    PortalAuth.SignedIn in = auth.login(r.email(), r.password(), ip(req), req.getHeader(HttpHeaders.USER_AGENT));
     res.addHeader(HttpHeaders.SET_COOKIE, sessionCookie(in.token()).toString());
     return ResponseEntity.ok(body(in));
   }
