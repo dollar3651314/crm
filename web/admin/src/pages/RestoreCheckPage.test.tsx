@@ -191,3 +191,16 @@ test('#327 审查 crm-review#57 🟡5：恢复后孤儿差异卡片读取出错�
   renderAt('/funds/restore-check');
   expect(await screen.findByText('这张资金单的状态刚变了（可能被别人处理过），请刷新后再看', {}, LONG)).toBeInTheDocument();
 });
+
+test('B7-5 ② 比对 MT5 成交：发 scan-deals → 显示新差异条数；没拉完的天列出来，提示今天的成交要等明天夜间链跑完后再比', async () => {
+  const f = loggedIn({ [URL]: () => json(page()), [ORPHANS]: () => json(NO_ORPHANS),
+    [`${ORPHANS}/scan-deals`]: () => json({ orphansNew: 2, orphansSeen: 1, nonCrmClosed: 0, incompleteDays: ['2026-12-22', '2026-12-23'], complete: false, page: NO_ORPHANS }) }, FIN);
+  renderAt('/funds/restore-check');
+  await screen.findByTestId('orphan-summary', {}, LONG);
+  await setupUser().click(screen.getByTestId('orphan-scan-deals'));
+  expect(await screen.findByTestId('orphan-note', {}, LONG)).toHaveTextContent('MT5 成交比对完成：新差异 2 条，已有 1 条');
+  expect(screen.getByText(/整天补拉还没做完，没比：2026-12-22、2026-12-23。今天的成交要等明天夜间链跑完后再比/)).toBeInTheDocument();
+  expect(bodyOf(f, `${ORPHANS}/scan-deals`)).toEqual([{}]);
+  expect(bodyOf(f, `${ORPHANS}/scan-arrivals`)).toEqual([]);
+});
+
