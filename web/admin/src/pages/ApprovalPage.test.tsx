@@ -350,6 +350,21 @@ test('通过时原流程检查不过（测试单）：提示不能通过、留�
   expect(await screen.findByTestId('error')).toHaveTextContent('不能通过：测试单模拟原流程的检查没过，单子留在审核中（可以驳回）');
 });
 
+test('#347 审查 crm-review#79 🔴1：旧 IB 申请单通过时后端回 HANDLER_REJECTED、why = OLD_APPLY_RESAVE → 按 why 显示"先在 IB 申请页第 1 步保存"', async () => {
+  loggedIn(
+    routes({
+      '/api/admin/approvals/1': () => json(detail({ status: 'CLAIMED', claimedByName: '客服K1', claimedByMe: true })),
+      '/api/admin/approvals/1/approve': () => apiError(409, 'HANDLER_REJECTED', '不能通过：x', { why: 'OLD_APPLY_RESAVE' }),
+    }),
+    CS,
+  );
+  const user = setupUser();
+  renderAt('/approvals/1');
+  await user.click(await screen.findByRole('button', { name: '通过' }, LONG));
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '通过' }));
+  expect(await screen.findByTestId('error')).toHaveTextContent('不能通过：这是 2026-12-23 之前提交的旧申请，缺上级信息：请在 IB 申请页审核第 1 步点“保存”补上，再点通过');
+});
+
 test('R-16-10：会产生生效时刻的类型在夏令时结束那一小时（dstLocked）"通过"灰、看到提示，驳回照常；后端拒时（DST_END_HOUR）提示同一句', async () => {
   loggedIn(
     routes({

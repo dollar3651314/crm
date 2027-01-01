@@ -45,7 +45,7 @@ class CustomerNameUseTest {
         "审批摘要「客户 KH-… 姓名 升级为 IB」：已判空，姓名空时只写客户号");
     m.put("app.crm.ib.internal.IbMoveNotices.on(app.crm.ib.internal.IbMoveNotices$Effective) -> app.crm.customer.api.Customers$Customer.name()",
         "交给 MaskedName.of（姓名空时用邮箱打码）");
-    m.put("app.crm.ib.internal.IbApplyNotices.on(app.crm.ib.internal.IbApplyNotices$Approved) -> app.crm.customer.api.Customers$Customer.name()",
+    m.put("app.crm.ib.internal.IbApplyNotices.approvedInTx(app.crm.customer.api.Customers$Customer, java.lang.Long, app.crm.ib.internal.IbApplyNotices$Approved) -> app.crm.customer.api.Customers$Customer.name()",
         "交给 MaskedName.of");
     m.put("app.crm.kyc.internal.KycService.markApproved(app.crm.kyc.internal.KycService$ReviewLock, long, java.lang.String, boolean) -> app.crm.customer.api.Customers$Customer.name()",
         "交给 MaskedName.of");

@@ -533,9 +533,14 @@ public class IbApplyService {
     Map<String, Object> after = draftAudit(parent, plan, chain, rows);
     // #183 审查 🟡5：审批单 payload 记着所选上级和它的客户号（通过时先按升序锁），改了上级要同一事务里一起改；节点 → 客户号建好后不变，事务外读
     Long parentCustomer = parent == null ? null : repo.customerOfNode(parent);
+    // #347 审查 crm-review#78 🟡1：上级节点查不到就不写，说清楚（resolveParent 只认现有节点，正常走不到）
+    if (parent != null && parentCustomer == null) throw new BizException(409, "PARENT_NODE_MISSING", "所选上级 IB 的节点查不到，没有保存：请换一个上级，或联系技术处理");
+    // 2026-12-23（#177）之前建的旧单 payload 里没有上级的客户号，审批时会回 OLD_APPLY_RESAVE；这里保存一次就补上（上级没变也写）
+    boolean oldPayload = parent != null && Boolean.FALSE.equals(jdbc.queryForObject(
+        "SELECT JSON_CONTAINS_PATH(payload_json, 'one', '$.parentCustomer') FROM approval WHERE approval_no = ?", Boolean.class, no));
     tx.executeWithoutResult(st -> {
       if (!repo.saveDraft(no, req.rev(), parent, plan, new Draft(chain, rows), now)) throw new BizException(409, "STALE", "单子刚被改过，请刷新");
-      if (!java.util.Objects.equals(parent, a.parentIbId())) approvals.updatePayload(TYPE, no, payload(a.customerId(), parent, parentCustomer));
+      if (oldPayload || !java.util.Objects.equals(parent, a.parentIbId())) approvals.updatePayload(TYPE, no, payload(a.customerId(), parent, parentCustomer));
       audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), CATEGORY, OBJECT, no, "改 IB 申请", before, after, Map.of(), ctx.ip(), null, false));
     });
     return detail(ctx, no);

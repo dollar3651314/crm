@@ -213,7 +213,6 @@ class SettlementService implements SettlementOps {
       }
       if (s.isEmpty()) continue;
       settled++;
-      if (CREDITED.equals(s.get().status()) && s.get().amount().signum() > 0) notifySettled(s.get());
     }
     // 关之前核对：D 日不能还有待结算明细（漏入账）。有就不关（停在 CLOSING，下一分钟重试）、发高级提醒
     List<Long> left = jdbc.queryForList("SELECT DISTINCT ib_id FROM commission_item WHERE settle_day = ? AND status = ? ORDER BY ib_id", Long.class,
@@ -308,25 +307,23 @@ class SettlementService implements SettlementOps {
     jdbc.update("UPDATE settlement SET status = ?, item_count = ?, deal_count = ?, volume_raw = ?, amount = ?, late_deal_count = ?, fund_tx_id = ?, repaid = ?,"
         + " credited_at_utc = ? WHERE id = ?", status, ((Number) a.get("items")).intValue(), ((Number) a.get("deals")).intValue(), ((Number) a.get("vol")).longValue(), amount,
         ((Number) a.get("late_deals")).intValue(), fundTx, repaid, credited, id);
+    Settlement out = new Settlement(id, ib, customer, day, status, ((Number) a.get("items")).intValue(), ((Number) a.get("deals")).intValue(),
+        ((Number) a.get("vol")).longValue(), amount, ((Number) a.get("late_deals")).intValue(), fundTx);
+    // 资金 1 / 通知 1 第二步：E-28 和这个 IB 的日结同一事务（客户行本事务第一句已锁）；写失败整个回滚，明细留在待结算、下一分钟重试
+    if (CREDITED.equals(status) && amount.signum() > 0) notifySettled(out);
     AfterIbHook hook = hooks.getIfAvailable();
     if (hook != null) hook.afterIb(ib);
-    return new Settlement(id, ib, customer, day, status, ((Number) a.get("items")).intValue(), ((Number) a.get("deals")).intValue(), ((Number) a.get("vol")).longValue(),
-        amount, ((Number) a.get("late_deals")).intValue(), fundTx);
+    return out;
   }
 
-  // ------------------------------------------------------------------ 通知（提交之后发，发不出只记日志）
+  // ------------------------------------------------------------------ 通知
 
-  /** E-28：IB 站内信 + 邮件"日结完成"（0.00、已冻结不发，S-Q36） */
+  /** E-28：IB 站内信 + 邮件"日结完成"（0.00、已冻结不发，S-Q36）。日结事务里调、客户行已锁；出错往外抛 */
   private void notifySettled(Settlement s) {
-    try {
-      String amount = s.amount().toPlainString();
-      // 每个 IB 的结算事务提交之后在事务外发：站内信自己开事务、先锁客户行（规则 15 #11，Customers#inOwnTxLocked）
-      customers.inOwnTxLocked(s.customerId(), () -> customers.addNotice(s.customerId(), "E-28", "日结完成", "Daily settlement completed", "你 " + s.serverDay() + "（服务器日）的佣金 " + amount + " USDT 已结算进佣金钱包。",
-          "Your commission of " + amount + " USDT for " + s.serverDay() + " (server day) has been credited to your commission wallet."));
-      mailer.send(TemplateKey.CUST_COMMISSION_SETTLED, customers.get(s.customerId()).email(), MailVars.of().put("amount", amount).put("day", s.serverDay().toString()));
-    } catch (RuntimeException e) {
-      log.warn("日结完成通知没发出去：IB {} {}", s.ibId(), s.serverDay(), e);
-    }
+    String amount = s.amount().toPlainString();
+    customers.addNotice(s.customerId(), "E-28", "日结完成", "Daily settlement completed", "你 " + s.serverDay() + "（服务器日）的佣金 " + amount + " USDT 已结算进佣金钱包。",
+        "Your commission of " + amount + " USDT for " + s.serverDay() + " (server day) has been credited to your commission wallet.");
+    mailer.send(TemplateKey.CUST_COMMISSION_SETTLED, customers.get(s.customerId()).email(), MailVars.of().put("amount", amount).put("day", s.serverDay().toString()));
   }
 
   /** E-45：运营"迟到成交 N 笔，已记进 x 日"（P19 ①）；同一天同一人只一条（sourceKey） */
