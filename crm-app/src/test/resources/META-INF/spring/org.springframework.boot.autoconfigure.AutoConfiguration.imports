@@ -1,1 +1,2 @@
 app.crm.arch.AfterCommitTxGuard
+app.crm.arch.DispatchIdleGuard

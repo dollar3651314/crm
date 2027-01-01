@@ -32,14 +32,15 @@ class SharedRowsGuardTest {
   }
 
   @Test
-  @DisplayName("全局注册打开了：junit-platform.properties 开了自动注册，META-INF/services 正好列了 SharedRowsGuard、LeftoverRowsGuard、AfterCommitTxGuard 三个")
+  @DisplayName("全局注册打开了：junit-platform.properties 开了自动注册，META-INF/services 正好列了 SharedRowsGuard、LeftoverRowsGuard、AfterCommitTxGuard、DispatchIdleGuard 四个")
   void registered() throws IOException {
     assertThat(Files.readString(Path.of("src/test/resources/junit-platform.properties"))).contains("junit.jupiter.extensions.autodetection.enabled=true");
     assertThat(Files.readString(Path.of("src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension")).trim())
-        .isEqualTo("app.crm.arch.SharedRowsGuard\napp.crm.arch.LeftoverRowsGuard\napp.crm.arch.AfterCommitTxGuard");
-    // crm-regression-fix-a#2：AfterCommitTxGuard 还要给每个起 Spring 的测试套上事务管理器的那一层（自动配置登记）
+        .isEqualTo("app.crm.arch.SharedRowsGuard\napp.crm.arch.LeftoverRowsGuard\napp.crm.arch.AfterCommitTxGuard\napp.crm.arch.DispatchIdleGuard");
+    // crm-regression-fix-a#2：AfterCommitTxGuard 还要给每个起 Spring 的测试套上事务管理器的那一层（自动配置登记）；
+    // crm-flaky-audit#2：DispatchIdleGuard 要在每个容器里记下发送线程池（自动配置登记）
     assertThat(Files.readString(Path.of("src/test/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports")).trim())
-        .isEqualTo("app.crm.arch.AfterCommitTxGuard");
+        .isEqualTo("app.crm.arch.AfterCommitTxGuard\napp.crm.arch.DispatchIdleGuard");
   }
 
   @Test

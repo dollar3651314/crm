@@ -171,8 +171,8 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
   }
 
   /**
-   * crm-flaky-audit#1：撤回改杠杆单可能写的审计——操作人是这个客户的任何一条，或对象是这两个账号、它们的改杠杆单、对应审批单的任何一条
-   * （撤回由客户发起写"撤回"、领取过期先放回写系统名下的审批单审计、处理器改单）。不数整张表：别的用例留下的、发送线程迟到的、无关对象的审计不算。
+   * crm-flaky-audit#1 / #2：撤回改杠杆单相关的审计——操作人是这个客户的任何一条，或对象是这两个账号、它们的改杠杆单、对应审批单的任何一条。
+   * 只用在"撤回成功后计数看得见"的反向核对；"被拒不记审计"数整张表（这个窄计数看不见系统名下、对象不在名单里的，#321 审查 🔴1）。
    */
   long leverageWithdrawAudits(long customerId, long... logins) {
     String in = String.join(",", java.util.Collections.nCopies(logins.length, "?"));
@@ -388,20 +388,24 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("GET /api/portal/leverage", ib, getAs("/api/portal/leverage", sessionIb)).andExpect(status().isOk());
     err("GET /api/portal/leverage", null, getAs("/api/portal/leverage")).andExpect(status().isUnauthorized());
     // AC-15-53 撤回：没有待审单的账号 404；档外那张待审、没人领取 → 撤回成功（回应里没有单号、审批单号）
-    // crm-flaky-audit#1：档位内那张（mtLogin → 200）提交后交给发送线程发 MT5，测试里没网关 → 发送线程随后写"改杠杆结果"审计。
-    // 以前数整张 audit_log，这条迟到的审计落在"撤回前后"之间就红（CI aaa17fbf：105213 → 105214）。先等发送线程做完，再只数撤回可能写的审计
+    // crm-flaky-audit#1 / #2：档位内那张（mtLogin → 200）提交后交给发送线程发 MT5，测试里没网关 → 发送线程随后写"改杠杆结果"审计。
+    // 以前不等就数整张 audit_log，这条迟到的审计落在"撤回前后"之间就红（CI aaa17fbf：105213 → 105214）。
+    // 两次计数前都先等发送线程做完（全局唯一的发送线程池，前面用例 / 类交的也一起等完；定时任务测试里推迟 1 小时），"被拒不记审计"照旧数整张表：
+    // 被拒的撤回写了任何一条审计（不管记在谁名下、对象是什么）都会红（#321 审查 🔴1：只数相关对象会漏掉系统名下、对象不在名单里的）
     app.crm.testsupport.DispatchIdle.await(dispatcher);
-    long auditsBeforeWithdraw = leverageWithdrawAudits(ib, mtLogin, mtLogin2);
+    long auditsBeforeWithdraw = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+    long leverageAuditsBefore = leverageWithdrawAudits(ib, mtLogin, mtLogin2);
     err("POST /api/portal/leverage/{login}/withdraw", ib, postJson("/api/portal/leverage/" + mtLogin + "/withdraw", Map.of(), sessionIb))
         .andExpect(status().isNotFound());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE status = 'WITHDRAWN' AND login IN (?, ?)", Long.class, mtLogin, mtLogin2))
         .as("被拒的撤回没有撤掉任何单").isZero();
-    assertThat(leverageWithdrawAudits(ib, mtLogin, mtLogin2)).as("被拒的撤回不记审计").isEqualTo(auditsBeforeWithdraw);
+    app.crm.testsupport.DispatchIdle.await(dispatcher);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).as("被拒的撤回不记审计").isEqualTo(auditsBeforeWithdraw);
     call("POST /api/portal/leverage/{login}/withdraw", ib, postJson("/api/portal/leverage/" + mtLogin2 + "/withdraw", Map.of(), sessionIb))
         .andExpect(status().isOk());
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE login = ?", String.class, mtLogin2)).isEqualTo("WITHDRAWN");
     // 反过来核这个计数看得见撤回写的审计（不然"不变"永远成立）：撤回成功 → 多了这个客户名下的"撤回"
-    assertThat(leverageWithdrawAudits(ib, mtLogin, mtLogin2)).as("撤回成功记了审计，计数看得见").isGreaterThan(auditsBeforeWithdraw);
+    assertThat(leverageWithdrawAudits(ib, mtLogin, mtLogin2)).as("撤回成功记了审计，计数看得见").isGreaterThan(leverageAuditsBefore);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'CUSTOMER' AND actor_id = ? AND object_type = 'approval' AND action = '撤回'",
         Long.class, ib)).as("撤回审计记在客户名下").isEqualTo(1L);
     // 有账号快照后再查一次账号列表（账号行要出现，且只带类型代码 / 名称，不带 MT5 组名）

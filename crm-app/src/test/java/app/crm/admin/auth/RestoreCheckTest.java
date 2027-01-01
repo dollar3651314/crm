@@ -159,7 +159,9 @@ class RestoreCheckTest extends ApprovalTestSupport {
     return wallet.read(c, Wallets.MAIN);
   }
 
+  /** 数整张 audit_log 前先等发送线程做完（crm-flaky-audit#2，#321 审查 🟡2：approved() 审批通过后发 TopUP；post() 已经等过，这里再等一次，计数不依赖基类写法） */
   long audits() {
+    app.crm.testsupport.DispatchIdle.await(dispatcher);
     return count("SELECT COUNT(*) FROM audit_log");
   }
 
