@@ -1955,7 +1955,13 @@
       "emptyDeposit": "这段时间没有入金",
       "detailTitle": "资金单详情"
     },
-    "byNo": "单号 {{no}}（按单号找，不限时间）"
+    "byNo": "单号 {{no}}（按单号找，不限时间）",
+    "wdSentAt": "发出付款时间",
+    "wdTxHash": "交易哈希",
+    "wdReason": "原因",
+    "wdManualCheckResult": "TopUP 核对结果",
+    "wdRefundedAt": "退回时间",
+    "wdApproval": "审批单"
   },
   "risk": {
     "title": "客户限制",

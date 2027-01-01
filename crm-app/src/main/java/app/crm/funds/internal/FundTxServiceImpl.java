@@ -198,6 +198,16 @@ public class FundTxServiceImpl implements FundTxService {
   @Override
   @Transactional
   public void transitionLocked(FundTx before, FundTxStatus to, Audit.Actor actor, String reason) {
+    transitionLocked(before, to, actor, reason, true);
+  }
+
+  @Override
+  @Transactional
+  public void transitionLockedKeepReason(FundTx before, FundTxStatus to, Audit.Actor actor, String reason) {
+    transitionLocked(before, to, actor, reason, false);
+  }
+
+  private void transitionLocked(FundTx before, FundTxStatus to, Audit.Actor actor, String reason, boolean writeReason) {
     if (before == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
     Set<FundTxStatus> allowed = ALLOWED.getOrDefault(before.type(), Map.of()).get(before.status());
     if (to == null || allowed == null || !allowed.contains(to)) {
@@ -210,7 +220,7 @@ public class FundTxServiceImpl implements FundTxService {
     // 付款中 → 付款中（查询仍在处理）不重记
     LocalDateTime payingSince = to == FundTxStatus.PAYING && before.status() != FundTxStatus.PAYING ? now : null;
     int n = jdbc.update("UPDATE fund_tx SET status=?, reason=COALESCE(?, reason), paying_since_utc=COALESCE(?, paying_since_utc), updated_at=? WHERE id=? AND status=?",
-        to.name(), reason, payingSince, now, before.id(), before.status().name());
+        to.name(), writeReason ? reason : null, payingSince, now, before.id(), before.status().name());
     if (n == 0) throw new BizException(409, STATE_CHANGED, "资金单状态已变化，请刷新");
     auditTransition(before.id(), actor, reason, before.status(), to, before.txNo(), before.type(), before.amount());
   }

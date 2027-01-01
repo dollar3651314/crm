@@ -59,6 +59,7 @@ class TransferDbTest {
   @Autowired MtSync mt;
   @Autowired Customers customers;
   @Autowired app.crm.alert.api.AlertRecipients alertRecipients;
+  @Autowired app.crm.mtsync.api.MtAlerts mtAlerts;
   @Autowired app.crm.notify.api.TemplateMailer mailer;
   @Autowired DocNoAllocator docNo;
   @Autowired Audit audit;
@@ -119,7 +120,7 @@ class TransferDbTest {
   void setUp() {
     clock = new MutableClock();
     gateway = new FakeGateway();
-    transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, mailer, restoreGate, sysParams, restrictions);
+    transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, mailer, restoreGate, sysParams, restrictions, mtAlerts);
   }
 
   private long customer() {
@@ -385,6 +386,18 @@ class TransferDbTest {
     assertThat(after.status()).isEqualTo(FundTxStatus.MANUAL);
     assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("30.00");
     assertThat(after.reason()).contains("金额不一致");
+
+    // 资金第 13 条（crm-batch-b#2）：超管自己标完成 → 照常结算，审计标"管理员单人完成"，发一条高级提醒
+    try {
+      assertThat(transfers.markDone(SA, tx.id(), "超管核过 MT5").get("status")).isEqualTo("DONE");
+      assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("0.00");
+      assertThat(adminAloneMark(tx.id(), "资金单标完成")).startsWith("管理员单人完成");
+      assertThat(adminAloneAlerts(tx.txNo())).as("高级提醒一条").isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE open_key=?", String.class, "ADMIN_ALONE:" + tx.txNo()))
+          .contains("钱包 → MT5").contains("30.00").contains("超管核过 MT5");
+    } finally {
+      jdbc.update("DELETE FROM mt_alert WHERE open_key = ?", "ADMIN_ALONE:" + tx.txNo());
+    }
   }
 
   @Test
@@ -394,6 +407,7 @@ class TransferDbTest {
     String other = "b610-mt5-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
     jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('UNK', ?, UTC_TIMESTAMP(3))", to);
     jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('MT5', ?, UTC_TIMESTAMP(3))", other);
+    String[] manualNo = {""};
     try {
       long c = customer();
       long login = account(c, 9001011L);
@@ -418,8 +432,16 @@ class TransferDbTest {
       transfers.resolveUnknown();
       assertThat(funds.byId(ok.id()).status()).isEqualTo(FundTxStatus.DONE);
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, "%" + ok.txNo() + "%")).as("金额一致不发").isZero();
+
+      // 资金第 13 条（crm-batch-b#2）：待人工那张由超管自己标失败 → 钱仍冻结，审计标"管理员单人完成"，发一条高级提醒
+      manualNo[0] = tx.txNo();
+      assertThat(transfers.markFailed(SA, tx.id(), "超管核过：MT5 没有").get("status")).isEqualTo("FAILED");
+      assertThat(adminAloneMark(tx.id(), "资金单标失败")).startsWith("管理员单人完成");
+      assertThat(adminAloneAlerts(tx.txNo())).as("高级提醒一条").isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE open_key=?", String.class, "ADMIN_ALONE:" + tx.txNo())).contains("标失败");
     } finally {
       jdbc.update("DELETE FROM alert_recipient WHERE email IN (?, ?)", to, other);
+      jdbc.update("DELETE FROM mt_alert WHERE open_key = ?", "ADMIN_ALONE:" + manualNo[0]);
     }
   }
 
@@ -449,6 +471,8 @@ class TransferDbTest {
         .isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-16'", Integer.class, c))
         .isEqualTo(1);
+    assertThat(adminAloneMark(tx.id(), "资金单标失败")).as("财务本人做的不标管理员单人完成（资金第 13 条）").isNull();
+    assertThat(adminAloneAlerts(tx.txNo())).as("财务本人做的不发高级提醒").isZero();
   }
 
   @Test
@@ -466,6 +490,17 @@ class TransferDbTest {
     assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("100.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger WHERE fund_tx_id=?", Integer.class, tx.id())).isZero();
   }
+
+  private long adminAloneAlerts(String txNo) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH'", Long.class, "ADMIN_ALONE:" + txNo);
+  }
+
+  private String adminAloneMark(long id, String action) {
+    return jdbc.queryForObject("SELECT JSON_UNQUOTE(JSON_EXTRACT(after_json, '$.adminAlone')) FROM audit_log WHERE object_type='fund_tx' AND object_id=?"
+        + " AND action=? AND high_risk=1", String.class, String.valueOf(id), action);
+  }
+
+  private static final AdminContext SA = new AdminContext(1L, "超管", "sa@example.test", "sa", Set.of(), "127.0.0.1", "x", false, "ALL");
 
   @Test
   @DisplayName("AC-06-58 财务标完成 / 标失败：只允许待人工；标完成结算，标失败钱包→MT5 仍冻结（N12 ⑤），审计高危")
@@ -485,5 +520,7 @@ class TransferDbTest {
     assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("0.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=? AND action='资金单标完成' AND high_risk=1", Integer.class, String.valueOf(tx.id())))
         .isEqualTo(1);
+    assertThat(adminAloneMark(tx.id(), "资金单标完成")).as("财务本人做的不标管理员单人完成（资金第 13 条）").isNull();
+    assertThat(adminAloneAlerts(tx.txNo())).as("财务本人做的不发高级提醒").isZero();
   }
 }

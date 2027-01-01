@@ -190,6 +190,15 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     return transfers.history(customer).get(0);
   }
 
+  @Autowired app.crm.funds.records.FundRecordsService records;
+
+  /** 门户资金记录页（不是划转页）里这位客户的互转父单那一行（资金第 14 条，crm-batch-b#2） */
+  @SuppressWarnings("unchecked")
+  Map<String, Object> recordsRow(long customer) {
+    List<Map<String, Object>> items = (List<Map<String, Object>>) records.list(customer, "all", null, null, "TRANSFER", null).get("items");
+    return items.stream().filter(m -> "TRANSFER_PARENT".equals(m.get("type"))).findFirst().orElseThrow();
+  }
+
   // ------------------------------------------------------------------ 用例
 
   @Test
@@ -279,6 +288,7 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     assertWallet(x.customer(), "1100.00", "100.00", "1000.00", "0.00");
     assertThat(health.checkCustomer(x.customer()).mismatches()).as("标失败、还没解冻：算冻着（FundsHealth 新加的一档），钱包核对对得上").isEmpty();
     assertThat(portalRow(x.customer())).containsEntry("status", "PROCESSING").containsEntry("checking", true);
+    assertThat(recordsRow(x.customer())).as("资金记录页同一句（资金第 14 条）").containsEntry("status", "PROCESSING").containsEntry("checking", true);
     assertThat(notices(x.customer(), "E-16")).singleElement().asString().contains("还在核对").contains("金额仍冻结");
     assertThat(auditJson(x.child(), "资金单标失败", "extra_json", "$.stillFrozen")).isEqualTo("true");
     assertThat(auditJson(x.child(), "资金单标失败", "after_json", "$.parentStatus")).isEqualTo("PROCESSING");
@@ -293,6 +303,7 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     assertThat(jdbc.queryForObject("SELECT unfrozen_at_utc FROM fund_tx WHERE id = ?", LocalDateTime.class, x.child())).isNotNull();
     assertThat(health.checkCustomer(x.customer()).mismatches()).isEmpty();
     assertThat(portalRow(x.customer())).containsEntry("status", "PARTIAL").doesNotContainKey("checking");
+    assertThat(recordsRow(x.customer())).containsEntry("status", "PARTIAL").doesNotContainKey("checking");
     assertThat(notices(x.customer(), "E-16")).hasSize(2).last().asString().contains("已到钱包，但没有转入账号 " + x.b());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '划转标失败日对账后解冻'",
         Long.class, String.valueOf(x.child()))).isEqualTo(1);
@@ -330,6 +341,7 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger WHERE fund_tx_id = ? AND kind = 'UNFREEZE'", Long.class, x.child())).isZero();
     assertThat(health.checkCustomer(x.customer()).mismatches()).isEmpty();
     assertThat(portalRow(x.customer())).containsEntry("status", "DONE").doesNotContainKey("checking");
+    assertThat(recordsRow(x.customer())).containsEntry("status", "DONE").doesNotContainKey("checking");
     assertThat(notices(x.customer(), "E-16")).last().asString().contains("已转入账号 " + x.b());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", Long.class, x.customer())).as("不出调账单").isZero();
 

@@ -1955,7 +1955,13 @@
       "emptyDeposit": "No deposits in this period",
       "detailTitle": "Transaction details"
     },
-    "byNo": "Order {{no}} (any date)"
+    "byNo": "Order {{no}} (any date)",
+    "wdSentAt": "Payout sent at",
+    "wdTxHash": "Transaction hash",
+    "wdReason": "Reason",
+    "wdManualCheckResult": "TopUP check result",
+    "wdRefundedAt": "Refunded at",
+    "wdApproval": "Approval"
   },
   "risk": {
     "title": "Customer restrictions",

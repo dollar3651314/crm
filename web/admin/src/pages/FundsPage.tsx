@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Descriptions, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
@@ -205,7 +205,8 @@ function Withdrawals({ canView }: { canView: boolean }) {
                 <Tag key={String(f)} color="gold" data-testid="withdraw-risk">{t(`funds.risk.${String(f)}`, { defaultValue: String(f) })}</Tag>
               ))}
             </Space>
-            <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
+            {/* 资金第 12 条（crm-batch-b#2）：按字段显示，不再把接口回应整段 JSON 摆出来（风险标记在上面按中文标签显示） */}
+            <WithdrawFields d={detail} />
             {detail.refundable
               ? <Button danger onClick={() => setRefundOpen(true)} disabled={!can(me, 'ZJ-05')}>{t('funds.wdRefund')}</Button>
               : (
@@ -233,6 +234,35 @@ function Withdrawals({ canView }: { canView: boolean }) {
   );
 }
 
+
+/** 后台出金详情的字段（资金第 12 条）：只显示给人看的字段，原始 payload、内部 id 不显示；没有值的写"—" */
+function WithdrawFields({ d }: { d: Record<string, unknown> }) {
+  const { t } = useTranslation();
+  const v = (x: unknown) => (x == null || x === '' ? '—' : String(x));
+  const c = (d.customer ?? {}) as Record<string, unknown>;
+  const a = (d.approval ?? null) as Record<string, unknown> | null;
+  return (
+    <Descriptions size="small" column={{ xs: 1, md: 2 }} bordered data-testid="withdraw-detail">
+      <Descriptions.Item label={t('funds.txNo')}>{v(d.txNo)}</Descriptions.Item>
+      <Descriptions.Item label={t('funds.customer')}>{[c.no, c.name].filter(Boolean).map(String).join(' · ') || '—'}</Descriptions.Item>
+      <Descriptions.Item label={t('funds.amount')}>{v(d.amount)}</Descriptions.Item>
+      <Descriptions.Item label={t('funds.chain')}>{v(d.chain)}</Descriptions.Item>
+      <Descriptions.Item label={t('funds.address')} span={2}><span className="wrap-any">{v(d.address)}</span></Descriptions.Item>
+      <Descriptions.Item label={t('funds.createdAt')}>{d.createdAt ? at(String(d.createdAt)) : '—'}</Descriptions.Item>
+      <Descriptions.Item label={t('funds.wdSentAt')}>{d.sentAt ? at(String(d.sentAt)) : '—'}</Descriptions.Item>
+      <Descriptions.Item label={t('funds.payoutNo')}>{v(d.payoutNo)}</Descriptions.Item>
+      <Descriptions.Item label={t('funds.wdTxHash')}><span className="wrap-any">{v(d.txHash)}</span></Descriptions.Item>
+      {d.reason ? <Descriptions.Item label={t('funds.wdReason')} span={2}>{String(d.reason)}</Descriptions.Item> : null}
+      {d.manualCheckResult ? <Descriptions.Item label={t('funds.wdManualCheckResult')} span={2}>{String(d.manualCheckResult)}</Descriptions.Item> : null}
+      {d.refundedAt ? <Descriptions.Item label={t('funds.wdRefundedAt')}>{at(String(d.refundedAt))}</Descriptions.Item> : null}
+      {a ? (
+        <Descriptions.Item label={t('funds.wdApproval')} span={2}>
+          {[a.approval_no, a.status ? t(`apr.st.${String(a.status)}`, { defaultValue: String(a.status) }) : null, a.summary].filter(Boolean).map(String).join(' · ')}
+        </Descriptions.Item>
+      ) : null}
+    </Descriptions>
+  );
+}
 
 interface AdjRow {
   id: number; txNo: string; customerNo: string; customerName: string | null; status: string; amount: string;

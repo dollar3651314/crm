@@ -84,7 +84,8 @@ export function RecordsPage() {
   };
   const label = (r: FundRecord) => t(`rec.type.${r.type}`, { defaultValue: r.type });
   const detail = (r: FundRecord) => {
-    if (r.type === 'TRANSFER_PARENT') return t('rec.loginTo', { from: r.login ?? '—', to: r.toLogin ?? '—' });
+    // 资金第 14 条（crm-batch-b#2）：互转第二段财务标失败、钱还冻着时带一句"正在核对"，和划转页最近记录同一句
+    if (r.type === 'TRANSFER_PARENT') return [t('rec.loginTo', { from: r.login ?? '—', to: r.toLogin ?? '—' }), r.checking ? t('tr.checking') : null].filter(Boolean).join(' · ');
     if (r.type === 'WALLET_TO_MT5') return t('rec.toMt5', { login: r.login ?? '—' });
     if (r.type === 'MT5_TO_WALLET') return t('rec.fromMt5', { login: r.login ?? '—' });
     // crm-usdt-wording#1：入金实付和入账不一样（入账按两位小数）时附上实付，能和入金邮件、站内信对上

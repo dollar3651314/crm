@@ -31,6 +31,12 @@ public interface FundTxService {
   void transitionLocked(FundTx before, FundTxStatus to, Audit.Actor actor, String reason);
 
   /**
+   * 同 {@link #transitionLocked}，但<b>不改</b>单子上的原因列：{@code reason} 只写进状态变更审计。调账审批通过（含恢复确认后执行）用它，
+   * 员工写的调账原因留在 {@code fund_tx.reason}，"已审批通过"由状态和审批记录表示（crm-batch-b#1，后台 B3，Amos 01-01 定，同资金第 11 条）
+   */
+  void transitionLockedKeepReason(FundTx before, FundTxStatus to, Audit.Actor actor, String reason);
+
+  /**
    * 出金单改判已完成（第 6 批 B6-5，R-05-16）：<b>只有这一个入口</b>能把出金单从已退回（REFUNDED）改成已完成（DONE），
    * {@link #transition} / {@link #transitionLocked} 的允许表里没有这一步（别的入口仍 409）。调用方先锁住这张出金单；
    * 条件更新 {@code status = REFUNDED → DONE}，改到 0 行 409 STATE_CHANGED；写审计（原因必填）。不动钱包（钱走扣回调账）。

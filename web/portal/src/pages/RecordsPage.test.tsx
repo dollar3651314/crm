@@ -125,6 +125,19 @@ test('crm-usdt-wording#1 入金实付和入账不一样：说明栏附"实付 10
   expect(await screen.findByText('TRC20 · Paid 100.004 USDT (credited to 2 decimals)')).toBeInTheDocument();
 });
 
+test('资金第 14 条（crm-batch-b#2）：互转行 checking=true 时说明栏带"正在核对"（和划转页同一句），没有 checking 的互转行不带；英文界面也带', async () => {
+  backend({ 'GET /api/portal/fund-records': { body: { ...PAGE, items: [
+    rec({ kind: 'TRANSFER', type: 'TRANSFER_PARENT', status: 'PROCESSING', state: 'IN_PROGRESS', amount: '25.00', chain: null, login: 5100001, toLogin: 5100002, checking: true }),
+    rec({ kind: 'TRANSFER', type: 'TRANSFER_PARENT', status: 'PROCESSING', state: 'IN_PROGRESS', amount: '10.00', chain: null, login: 5100001, toLogin: 5100002, createdAt: '2026-12-15T07:00:00' }),
+  ], total: 2 } } });
+  renderAt('/records');
+  const rows = within(await screen.findByTestId('rec-table')).getAllByRole('row').slice(1);
+  expect(rows[0]).toHaveTextContent('正在核对：金额仍冻结，财务会尽快处理。');
+  expect(rows[1]).not.toHaveTextContent('正在核对');
+  await i18n.changeLanguage('en');
+  expect(await screen.findByText(/Being checked: the amount is still frozen/)).toBeInTheDocument();
+});
+
 test('crm-regression-fix-b#1 第 3 项：英文界面调账的系统说明（"调账审批通过"）翻成英文；员工手写的原因原样', async () => {
   backend({ 'GET /api/portal/fund-records': { body: { ...PAGE, items: [
     rec({ kind: 'ADJUSTMENT', type: 'ADJUSTMENT', status: 'DONE', amount: '5.00', chain: null, note: '调账审批通过' }),

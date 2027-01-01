@@ -45,17 +45,22 @@ public class FundRecordsService {
 
   /** 一行资金记录（给门户看的形状） */
   record Rec(String kind, String type, String status, String state, BigDecimal amount, Long login, Long toLogin, String chain,
-      String note, LocalDateTime createdAt, String paid, String txHash) {
+      String note, LocalDateTime createdAt, String paid, String txHash, boolean checking) {
     Rec(String kind, String type, String status, String state, BigDecimal amount, Long login, Long toLogin, String chain, String note, LocalDateTime createdAt) {
-      this(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, null, null);
+      this(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, null, null, false);
     }
 
     Rec withPaid(String p) {
-      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, p, txHash);
+      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, p, txHash, checking);
     }
 
     Rec withTxHash(String h) {
-      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, paid, h);
+      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, paid, h, checking);
+    }
+
+    /** 资金第 14 条（crm-batch-b#2）：互转父单"处理中"且第二段财务标失败、钱还冻着等日对账，和划转页最近记录同一个 checking */
+    Rec withChecking(boolean c) {
+      return new Rec(kind, type, status, state, amount, login, toLogin, chain, note, createdAt, paid, txHash, c);
     }
 
     /**
@@ -97,13 +102,16 @@ public class FundRecordsService {
             + " f.adj_direction, f.actual_amount, f.source, f.reason, f.created_at, f.paid_raw,"
             // 入金的交易哈希在 TopUP 回调里（按 fund_tx_id 外键的索引取，一张入金单取最早那条回调的）；出金的在 paid_raw（付款完成时写）
             + " CASE WHEN f.type = 'DEPOSIT' THEN (SELECT pc.txid FROM provider_callback pc WHERE pc.fund_tx_id = f.id ORDER BY pc.id LIMIT 1)"
-            + " WHEN f.type = 'WITHDRAW' THEN f.paid_raw END AS tx_hash"
+            + " WHEN f.type = 'WITHDRAW' THEN f.paid_raw END AS tx_hash,"
+            // 资金第 14 条：互转第二段财务标失败、钱还冻着（同 TransferService#history 的 checking）
+            + " (f.type = 'TRANSFER_PARENT' AND f.status = 'PROCESSING' AND EXISTS (SELECT 1 FROM fund_tx c WHERE c.parent_tx_id = f.id"
+            + " AND c.type = 'TRANSFER_CHILD' AND c.leg = 2 AND c.status = 'FAILED' AND c.unfrozen_at_utc IS NULL)) AS checking"
             + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN " + TYPES + range.sql("f.created_at")
             + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?",
-        (rs, i) -> toRec(rs.getString("type"), rs.getString("status"), rs.getBigDecimal("amount"), rs.getObject("login", Long.class),
+        (rs, i) -> checked(rs.getBoolean("checking"), toRec(rs.getString("type"), rs.getString("status"), rs.getBigDecimal("amount"), rs.getObject("login", Long.class),
             rs.getObject("to_login", Long.class), rs.getString("to_chain"), rs.getBoolean("reversed"), rs.getString("wallet_kind"),
             rs.getString("adj_direction"), rs.getBigDecimal("actual_amount"), rs.getString("source"), rs.getString("reason"),
-            rs.getObject("created_at", LocalDateTime.class), rs.getString("paid_raw"), rs.getString("tx_hash")),
+            rs.getObject("created_at", LocalDateTime.class), rs.getString("paid_raw"), rs.getString("tx_hash"))),
         args.toArray());
     boolean tooMany = all.size() > MAX_ROWS;
     if (tooMany) all = all.subList(0, MAX_ROWS);
@@ -162,7 +170,12 @@ public class FundRecordsService {
     if (r.paid() != null) m.put("paidAmount", r.paid());
     // crm-proto-gap-2 H1：入金、出金的链上交易哈希（公开在链上，不是我方编号）；没有时不给
     if (r.txHash() != null) m.put("txHash", r.txHash());
+    if (r.checking()) m.put("checking", true); // 资金第 14 条：只在为真时给
     return m;
+  }
+
+  private static Rec checked(boolean checking, Rec r) {
+    return r == null || !checking ? r : r.withChecking(true);
   }
 
   /** 同下，另带交易哈希（入金、出金；别的类型传 null） */

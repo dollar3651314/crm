@@ -75,7 +75,8 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskFlags: ['FIRST_WITHDRAWAL', 'NEW_ADDRESS'] }),
+    '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskFlags: ['FIRST_WITHDRAWAL', 'NEW_ADDRESS'], customer: { id: 7, no: 'C8M3QZ7KD2X6', name: '张三', email: 'zs@example.test' },
+      approval: { id: 31, approval_no: 'APR-261218-000031', status: 'CLAIMED', summary: '出金 100.00 USDT', payload_json: '{"riskFlags":["NEW_ADDRESS"]}' } }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
@@ -84,7 +85,12 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   expect(screen.getByText('付款中')).toBeInTheDocument();
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
-  expect(await screen.findByTestId('withdraw-detail')).toHaveTextContent('NEW_ADDRESS');
+  // 资金第 12 条（crm-batch-b#2）：按字段显示（单号、客户、金额、链、地址、付款编号、审批单），不再整段 JSON；原始风险码、payload、邮箱不出现
+  const box = await screen.findByTestId('withdraw-detail');
+  for (const x of ['WDR-261218-000009', 'C8M3QZ7KD2X6 · 张三', '100.00', 'TRC20', 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', 'WD-1', 'APR-261218-000031 · 审核中 · 出金 100.00 USDT']) {
+    expect(box).toHaveTextContent(x);
+  }
+  for (const x of ['NEW_ADDRESS', 'payload_json', 'riskFlags', '{', 'zs@example.test']) expect(box).not.toHaveTextContent(x);
   // #263 审查 🟡3：风险标记另外按中文显示
   expect(screen.getAllByTestId('withdraw-risk').map((x) => x.textContent)).toEqual(['首次出金', '新地址']);
 });

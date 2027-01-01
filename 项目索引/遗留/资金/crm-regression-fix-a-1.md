@@ -9,6 +9,6 @@
 | crm-regression-fix-a#1 PR1 | 【C 未修】发码被\"每小时\"限次拦时 `retryAfter` 可能是几千秒，按钮显示\"3412 秒后可重发\"，不好读 | 待定：超过 60 秒改成按分钟显示 |
 | crm-regression-fix-a#1 PR1 | 【C 未修】出金被业务规则拒不再用掉验证码，但照样算\"每分钟最多提交 3 次\"：连填错 3 次第 4 次会 429（以前填错一次就得重新发码） | 记录；要不要把被业务规则拒的从计数里拿掉，待产品定 |
 | crm-regression-fix-a#1 PR1 | 【D 未修】建单事务回滚时码也回滚（码在事务里用掉），没有用例造出\"检查都过了、事务里冻结失败\"的场景来证明（代码走查） | 记录 |
-| crm-regression-fix-a#1 PR1 | 【B 未修】后台出金详情显示整段原始数据，风险标记没有正式展示。后台出金详情页（`FundsPage` 的 `withdraw-detail`）还是把接口回应整段 JSON 显示，风险标记 riskFlags 没有正式展示 | 待排期 |
+| crm-regression-fix-a#1 PR1 | 【B 已修】后台出金详情显示整段原始数据，风险标记没有正式展示。后台出金详情页（`FundsPage` 的 `withdraw-detail`）还是把接口回应整段 JSON 显示，风险标记 riskFlags 没有正式展示 | 已修：crm-batch-b#2（#PR号）出金详情按字段显示（单号、客户、金额、链、地址、时间、付款编号、交易哈希、原因、核对结果、审批单），不再摆整段 JSON；风险标记照旧按中文标签显示 |
 | crm-regression-fix-a#1 PR1 | 【C 未修】后台英文界面：`AMOUNT_INVALID`（不带 TOO_LARGE）仍显示后端中文原文（这次只给 TOO_LARGE 加了中英文案） | 记录 |
 | crm-regression-fix-a#1 PR1 | 【C 未修】已认证客户 KYC 再提交被拦；以后做\"改姓名重新认证\"（AC-02-58）要放开这一条 | 记录 |
