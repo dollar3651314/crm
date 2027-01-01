@@ -34,8 +34,9 @@ const PORTAL_DATA: Record<string, unknown> = {
   '/api/portal/leverage': { orders: [] },
   // 形状照 RecordsPage.test.tsx 的 rec()（#272 审查 🟡1：原来写的 at 字段不对，行没画出来）
   '/api/portal/fund-records': { items: [
-    { kind: 'WITHDRAW', type: 'WITHDRAW', status: 'PAYING', state: 'IN_PROGRESS', amount: '-1234567.89', login: null, toLogin: null, chain: 'TRC20', note: null, createdAt: '2026-12-08T09:00:00' },
-    { kind: 'ADJUSTMENT', type: 'ADJUSTMENT', status: 'DONE', state: 'DONE', amount: '-1234567.89', login: null, toLogin: null, chain: null, note: LONG, createdAt: '2026-12-08T08:00:00' },
+    // crm-batch-b#1（遗留 资金 B11）：人工调整不再回原因、页面只写"人工调整"，长数据改放在出金的交易哈希里
+    { kind: 'WITHDRAW', type: 'WITHDRAW', status: 'PAYING', state: 'IN_PROGRESS', amount: '-1234567.89', login: null, toLogin: null, chain: 'TRC20', note: null, txHash: LONG, createdAt: '2026-12-08T09:00:00' },
+    { kind: 'ADJUSTMENT', type: 'ADJUSTMENT', status: 'DONE', state: 'DONE', amount: '-1234567.89', login: null, toLogin: null, chain: null, note: null, createdAt: '2026-12-08T08:00:00' },
     { kind: 'TRANSFER', type: 'TRANSFER_PARENT', status: 'PARTIAL', state: 'PARTIAL', amount: '1234567.89', login: 5100231, toLogin: 5100232, chain: null, note: null, createdAt: '2026-12-08T07:00:00' }],
     total: 3, truncated: false, size: 20, next: null,
     stats: { count: 3, depositSum: '0.00', depositCount: 0, withdrawSum: '1234567.89', withdrawCount: 1, net: '-1234567.89', from: '2026-11-11', to: '2026-12-10' } },
