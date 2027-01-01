@@ -104,6 +104,12 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     if (!payloadParent.isMissingNode() && !java.util.Objects.equals(payloadParent.isNull() ? null : payloadParent.asLong(), app.parentIbId())) {
       throw new BizException(409, "STATE_CHANGED", "申请单的上级刚被改过，请刷新后重试");
     }
+    // #347 审查 crm-review#78 🟡1（主会话 01-01 选 B'）：payload 里的 parentCustomer 是 #177（2026-12-23）才加的。更早建的单选了上级却没有这一项，
+    // 开头锁不到上级客户行，通过时给上级写"新下级"会抛错、整个回滚。这里不能先普通读去补（规则 15），也不能在申请单之后再锁客户行（锁顺序），
+    // 所以回 409、什么都没做：审核人在第 1 步点一次"保存"（IbApplyService#saveDraft 会把上级和它的客户号写回 payload）再通过
+    if (app.parentIbId() != null && parentCustomerOf(a) == null) {
+      throw new BizException(409, OLD_APPLY_RESAVE, "这是 2026-12-23 之前提交的旧申请，缺上级信息：请先在审核第 1 步点“保存”补上，再点通过");
+    }
     Optional<Conflict> conflict = Optional.empty();
     if (app.parentIbId() != null) {
       // 冲突表"IB 申请'通过'"一行只看链（所选上级那条链 = 链底是上级的链）和子树（所选上级在别人的子树里），所以 ibIds 给上级一个就够判；
@@ -121,6 +127,9 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     List<IbApplyRepo.Owned> accounts = repo.lockAccounts(app.customerId());
     return new Subject(app, c, conflict, parents, q, accounts);
   }
+
+  /** 旧申请单（payload 没有上级的客户号）要先在第 1 步保存一次 */
+  static final String OLD_APPLY_RESAVE = "OLD_APPLY_RESAVE";
 
   static long customerOf(Approval a) {
     return JSON.readTree(a.payloadJson()).path("customerId").asLong();

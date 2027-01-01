@@ -355,17 +355,6 @@ class NoticeInTxRebateDbTest extends CommissionCalcContractSupport {
     jdbc.update("UPDATE chain_quota_version SET content_json = ? WHERE id = ?", "{\"members\":[" + ids + "],\"rates\":[" + rates + "]}", version);
   }
 
-  /** 原样执行迁移 V82 的补数语句（迁移文件就是一条 UPDATE；测试库早已迁移过，这里再跑一遍验证补数和可重复跑） */
-  void migrationV82() {
-    try (var in = getClass().getResourceAsStream("/db/migration/V82__ib_apply_payload_parent_customer.sql")) {
-      String sql = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).lines().filter(l -> !l.startsWith("--"))
-          .collect(java.util.stream.Collectors.joining("\n")).trim();
-      jdbc.update(sql.endsWith(";") ? sql.substring(0, sql.length() - 1) : sql);
-    } catch (java.io.IOException e) {
-      throw new java.io.UncheckedIOException(e);
-    }
-  }
-
   int e22(long customer, String titleZh) {
     return count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-22' AND title_zh = ?", customer, titleZh);
   }
@@ -398,21 +387,6 @@ class NoticeInTxRebateDbTest extends CommissionCalcContractSupport {
     clock.set(now);
     tx(() -> center.claim(o1, aid));
 
-    // #347 审查 crm-review#78 🟡1：#177（12-23）之前建的单 payload 里没有 parentCustomer / parentIb。
-    // 反例：不补，审批时锁不到上级客户行，写"新下级"抛错、整个回滚（还是已领取、没有 IB 节点、两人都没有 E-22）
-    jdbc.update("UPDATE approval SET payload_json = JSON_REMOVE(payload_json, '$.parentCustomer', '$.parentIb') WHERE id = ?", aid);
-    org.assertj.core.api.Assertions.assertThatThrownBy(() -> tx(() -> center.approve(o1, aid))).isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("没先锁客户 " + w.cCust);
-    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("CLAIMED");
-    assertThat(count("SELECT COUNT(*) FROM ib_node WHERE customer_id = ?", rina)).isZero();
-    assertThat(e22(rina, "你已成为 IB")).isZero();
-    assertThat(e22(w.cCust, "新下级")).isZero();
-    // 正例：跑迁移 V82 的补数语句 → payload 补回上级节点和它的客户（再跑一遍不变）；下面照常能通过、上级收到站内信
-    migrationV82();
-    migrationV82();
-    assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(payload_json, '$.parentCustomer') FROM approval WHERE id = ?", Long.class, aid)).isEqualTo(w.cCust);
-    assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(payload_json, '$.parentIb') FROM approval WHERE id = ?", Long.class, aid)).isEqualTo(w.c);
-
     rolledBack(() -> {
       center.approve(o1, aid);
       assertThat(e22(rina, "你已成为 IB")).isEqualTo(1);
@@ -422,6 +396,25 @@ class NoticeInTxRebateDbTest extends CommissionCalcContractSupport {
     assertThat(e22(rina, "你已成为 IB")).isZero();
     assertThat(e22(w.cCust, "新下级")).isZero();
     assertThat(mails(rina, TemplateKey.CUST_IB_APPROVED)).isZero();
+    // 上面那次是新单（payload 带 parentCustomer）：照常走到写通知，不受下面旧单处理的影响
+
+    // #347 审查 crm-review#78 🟡1（主会话 01-01 选 B'）：#177（12-23）之前建的单 payload 里没有 parentCustomer / parentIb。
+    // 直接点通过 → 409 OLD_APPLY_RESAVE，什么都没做（审批状态、审计、站内信、IB 节点前后都不变）
+    jdbc.update("UPDATE approval SET payload_json = JSON_REMOVE(payload_json, '$.parentCustomer', '$.parentIb') WHERE id = ?", aid);
+    int auditsBefore = count("SELECT COUNT(*) FROM audit_log");
+    int noticesBefore = count("SELECT COUNT(*) FROM customer_notice WHERE customer_id IN (?, ?)", rina, w.cCust);
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> tx(() -> center.approve(o1, aid))).isInstanceOfSatisfying(app.crm.common.error.BizException.class,
+        e -> assertThat(e.code()).isEqualTo("OLD_APPLY_RESAVE"));
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("CLAIMED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(auditsBefore);
+    assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id IN (?, ?)", rina, w.cCust)).isEqualTo(noticesBefore);
+    assertThat(count("SELECT COUNT(*) FROM ib_node WHERE customer_id = ?", rina)).isZero();
+    // 审核人在第 1 步点一次"保存"（上级没变）→ payload 补回上级节点和它的客户，之后照常能通过
+    var oCtx = new app.crm.admin.api.AdminContext(o1.staffId(), o1.name(), o1.emailLc(), "ops", o1.perms(), "127.0.0.1", "x", false, "ALL");
+    int rev = count("SELECT rev FROM ib_application WHERE order_no = ?", no);
+    ibApply.saveDraft(oCtx, no, new app.crm.ib.internal.IbApplyService.DraftReq(cNo, null, rows, rev));
+    assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(payload_json, '$.parentCustomer') FROM approval WHERE id = ?", Long.class, aid)).isEqualTo(w.cCust);
+    assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(payload_json, '$.parentIb') FROM approval WHERE id = ?", Long.class, aid)).isEqualTo(w.c);
 
     for (long to : List.of(rina, w.cCust)) {
       doThrow(new DataAccessResourceFailureException("站内信写失败（测试注入）")).when(spied).addNotice(eq(to), eq("E-22"), any(), any(), any(), any());
