@@ -507,7 +507,11 @@ class RestoreCheckTest extends ApprovalTestSupport {
     WithdrawalPayoutOps.View w = approved(c, "100.00", f);
     restore(c);
     jdbc.update("UPDATE fund_tx SET payout_mismatch = 1 WHERE id = ?", w.id());
-    assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("对不上");
+    var blockedRow = row(getOk(BASE, f), "withdrawals", w.id());
+    assertThat(blockedRow.get("failedBlockedReason").asString()).contains("对不上");
+    // #327 审查 crm-review#57 🟡3/🟡4：另回原因码（前端按码翻译），查回对不上没有对账差异号
+    assertThat(blockedRow.get("failedBlockedCode").asString()).isEqualTo("MISMATCH");
+    assertThat(blockedRow.get("failedBlockedDiff").isNull()).isTrue();
     long a0 = audits();
     post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"))
@@ -527,14 +531,22 @@ class RestoreCheckTest extends ApprovalTestSupport {
     long c = customer("1000.00");
     WithdrawalPayoutOps.View w = approved(c, "100.00", f);
     restore(c);
-    assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").isNull()).isTrue();
+    var openRow = row(getOk(BASE, f), "withdrawals", w.id());
+    assertThat(openRow.get("failedBlockedReason").isNull()).isTrue();
+    assertThat(openRow.get("failedBlockedCode").isNull()).isTrue();
     assertThat(reconDiffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(clock.instant()), ReconDiffs.PARTY_TOPUP, ReconDiffs.PAYOUT_STATUS_MISMATCH,
         w.txNo(), c, w.id(), new BigDecimal("100.00"), new BigDecimal("100.00"), "100.00", "TopUP 对账：已付款"))).isTrue();
-    assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("TopUP 已付款");
+    long diffId = jdbc.queryForObject("SELECT id FROM recon_diff WHERE ref_no = ? AND diff_type = ?", Long.class, w.txNo(), ReconDiffs.PAYOUT_STATUS_MISMATCH);
+    var blockedRow = row(getOk(BASE, f), "withdrawals", w.id());
+    assertThat(blockedRow.get("failedBlockedReason").asString()).isEqualTo("TopUP 已付款（对账差异 " + diffId + "）");
+    // #327 审查 crm-review#57 🟡3/🟡4：原因码和对账差异号都回，差异号是这一条
+    assertThat(blockedRow.get("failedBlockedCode").asString()).isEqualTo("PAID_DIFF");
+    assertThat(blockedRow.get("failedBlockedDiff").asLong()).isEqualTo(diffId);
     long a0 = audits();
     post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"))
-        .andExpect(jsonPath("$.reason").value("PAID_DIFF"));
+        .andExpect(jsonPath("$.reason").value("PAID_DIFF"))
+        .andExpect(jsonPath("$.diff").value(diffId));
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
     assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
     assertThat(checks(w.id())).isZero();
