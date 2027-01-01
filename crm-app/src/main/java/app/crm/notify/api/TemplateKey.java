@@ -70,7 +70,7 @@ public enum TemplateKey {
       List.of("amount", "reason"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
-  // crm-batch-b#1（遗留 资金 B7，AC-01-64 告警那一半）：验证码路径（门户发码 / 核码、员工邮箱验证码）限流服务不可用。LIMITER_DOWN 的种子正文写死"出金"，V6 之后只能插新键（V79）
+  // crm-batch-b#1（遗留 资金 B7，AC-01-64 告警那一半）：验证码路径（门户发码 / 核码、员工邮箱验证码）限流服务不可用。LIMITER_DOWN 的种子正文写死"出金"，V6 之后只能插新键（V78）
   CODE_LIMITER_DOWN("CODE_LIMITER_DOWN", Audience.SECURITY, "告警：验证码限流服务不可用", "Alert: verification-code rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
