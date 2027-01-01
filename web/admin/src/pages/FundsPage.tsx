@@ -142,6 +142,7 @@ export function withdrawFields(t: T, d: Record<string, unknown>): [string, strin
     [t('funds.wdF.sentAt'), time('sentAt')],
     [t('funds.wdF.unknownAt'), time('unknownAt')],
     [t('funds.wdF.refundedAt'), time('refundedAt')],
+    [t('funds.wdF.refundedBy'), str(d, 'refundedByName')],
   ];
 }
 

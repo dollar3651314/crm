@@ -76,7 +76,7 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskFlags: ['FIRST_WITHDRAWAL', 'NEW_ADDRESS'], customer: { id: 7, no: 'C8M3QZ7KD2X6', name: '张三', email: 'zs@example.test' },
+    '/api/admin/funds/withdrawals/9': () => json({ ...WD, refundedAt: '2026-12-18T09:00:00', refundedBy: 55, refundedByName: '财务小王', riskFlags: ['FIRST_WITHDRAWAL', 'NEW_ADDRESS'], customer: { id: 7, no: 'C8M3QZ7KD2X6', name: '张三', email: 'zs@example.test' },
       approval: { id: 31, approval_no: 'APR-261218-000031', status: 'CLAIMED', summary: '出金 100.00 USDT', payload_json: '{"riskFlags":["NEW_ADDRESS"]}' } }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
@@ -96,6 +96,9 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
     expect(wdDetail).toHaveTextContent(x);
   }
   for (const x of ['payload_json', 'riskFlags', 'zs@example.test']) expect(wdDetail).not.toHaveTextContent(x);
+  // #332 审查 🟡1：谁退回的（名字，不显示员工号）
+  expect(wdDetail).toHaveTextContent('退回操作人');
+  expect(wdDetail).toHaveTextContent('财务小王');
   // #263 审查 🟡3：风险标记另外按中文显示
   expect(screen.getAllByTestId('withdraw-risk').map((x) => x.textContent)).toEqual(['首次出金', '新地址']);
 });

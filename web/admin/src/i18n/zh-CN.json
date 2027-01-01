@@ -1750,7 +1750,8 @@
       "manualCheckResult": "TopUP 后台核对结果",
       "sentAt": "发给 TopUP 的时间",
       "unknownAt": "进入状态不明的时间",
-      "refundedAt": "退回钱包的时间"
+      "refundedAt": "退回钱包的时间",
+      "refundedBy": "退回操作人"
     },
     "err": {
       "STATE_CHANGED": "这张资金单的状态刚变了（可能被别人处理过），请刷新后再看"

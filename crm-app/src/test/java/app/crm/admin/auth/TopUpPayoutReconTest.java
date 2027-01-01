@@ -147,6 +147,10 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
   void refund(WithdrawalPayoutOps.View w, Who f) throws Exception {
     post("/api/admin/funds/withdrawals/" + w.id() + "/refund", f, Map.of("reason", "TopUP 后台显示失败")).andExpect(status().isOk());
     assertThat(withdrawals.get(w.id()).status()).isEqualTo("REFUNDED");
+    // crm-batch-b#2（#332 审查 🟡1）：出金详情写出谁退回的（名字）
+    tools.jackson.databind.JsonNode d = getOk("/api/admin/funds/withdrawals/" + w.id(), f);
+    assertThat(d.get("refundedByName").asString()).isEqualTo(f.s().name());
+    assertThat(d.get("refundedBy").asLong()).isEqualTo(f.id());
   }
 
   WalletOps.State state(long c) {
