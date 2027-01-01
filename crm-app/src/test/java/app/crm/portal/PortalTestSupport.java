@@ -167,13 +167,21 @@ public abstract class PortalTestSupport {
     return SMTP.messages.stream().filter(m -> m.to().stream().anyMatch(t -> t.toLowerCase().contains(lc))).toList();
   }
 
-  /** 邮件正文里的 6 位验证码（取最近一封） */
+  /** 门户验证码邮件（CUST_CODE）正文里的码："{code} 是你的 crm 门户验证码" */
+  private static final java.util.regex.Pattern CUST_CODE = java.util.regex.Pattern.compile("(\\d{6}) 是你的 crm 门户验证码");
+
+  /**
+   * 最近一封验证码邮件里的 6 位码。按验证码邮件的正文认，不按"最后一封"：发件箱每轮先发验证码（#338，{@code MailOutboxSender.CODE_KINDS}），
+   * 同一轮里先排队的别的信（认证结果等）会排在验证码后面发出去，"最后一封"不一定是验证码
+   */
   protected String codeSentTo(String email) {
     var mails = mailsTo(email);
     if (mails.isEmpty()) throw new AssertionError("没收到发往 " + email + " 的邮件");
-    var mt = java.util.regex.Pattern.compile("(\\d{6})").matcher(decoded(mails.getLast()));
-    if (!mt.find()) throw new AssertionError("邮件里没有 6 位验证码：" + decoded(mails.getLast()));
-    return mt.group(1);
+    for (int i = mails.size() - 1; i >= 0; i--) {
+      var mt = CUST_CODE.matcher(decoded(mails.get(i)));
+      if (mt.find()) return mt.group(1);
+    }
+    throw new AssertionError("没有验证码邮件，最近一封：" + decoded(mails.getLast()));
   }
 
   /** 邮件原文解码（JavaMail 对中文正文用 quoted-printable / base64） */

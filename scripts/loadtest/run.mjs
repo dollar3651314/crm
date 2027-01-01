@@ -309,10 +309,29 @@ async function main() {
   }
 }
 
+/** 对每个模式（ARGV）SCAN 一遍、逐个 DEL，返回删了几个（和 e2e/support/backend.ts 的 resetRateLimits 同一段） */
+export const CLEAR_RL_LUA = "local n = 0 for _, p in ipairs(ARGV) do local c = '0' repeat local r = redis.call('SCAN', c, 'MATCH', p, 'COUNT', 1000) c = r[1] "
+  + "for _, k in ipairs(r[2]) do redis.call('DEL', k) n = n + 1 end until c == '0' end return n";
+
+/**
+ * 压测前清后台登录限次 `rl:*`（crm-e2e-redis137#2，crm-batch-b#1）：**不 exec 进 redis 容器**，在它所在的网络上起一个一次性容器跑 redis-cli。
+ * redis 容器有 10 MB 内存上限（CRM_MEM_REDIS），exec 进去的 sh + redis-cli + xargs 算在里面，压测时 redis 更满，#327 的 prod-mainflow 就被 OOM 杀了一次
+ * （`crm-redis-1 OOMKilled=true`、"Command failed"、k6 没起来）。一次性容器用 redis 容器自己的镜像 ID、不拉取（同 e2e 的 redisCli）。
+ * redis-cli 遇到错误回复退出码也是 0，所以核对回的是删了几个键的整数，不是就抛错（带回复原文）。返回删了几个。
+ */
+export function clearRateLimits(redis, run = docker) {
+  const [image, ...nets] = run(['inspect', '--format', '{{.Image}}{{range $k, $v := .NetworkSettings.Networks}}\n{{$k}} {{$v.IPAddress}}{{end}}', redis]).trim().split('\n');
+  const net = nets.map((l) => l.split(' ')).find(([, ip]) => ip);
+  if (!net) throw new Error(`redis 容器不在任何有地址的网络上：${nets.join('；')}`);
+  const out = run(['run', '--rm', '--pull', 'never', '--network', net[0], image, 'redis-cli', '-h', net[1], 'EVAL', CLEAR_RL_LUA, '0', 'rl:*']).trim();
+  if (!/^\d+$/.test(out)) throw new Error(`清 rl:* 失败（redis 要回删了几个键的整数）：${out}`);
+  return Number(out);
+}
+
 async function loadtest(o, tg, entry, pin, email, secret) {
   const fx = pin ? pinnedFetch(pin) : fetch;
   const redis = containerOf(process.env.CRM_LOADTEST_PROJECT, 'redis');
-  if (redis) docker(['exec', redis, 'sh', '-c', "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"]);
+  if (redis) clearRateLimits(redis);
   const cookie = await login(entry, email, secret, fx);
 
   const [customerId, withdrawId, ibNo] = sql(tg.mysql, `SELECT

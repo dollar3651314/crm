@@ -37,7 +37,7 @@
   {"id": "AC-01-61", "batch": 5, "priority": "P1", "realEnv": true, "tests": []},
   {"id": "AC-01-62", "batch": 2, "priority": "P2", "realEnv": true, "tests": []},
   {"id": "AC-01-63", "batch": 2, "priority": "P1", "realEnv": true, "tests": []},
-  {"id": "AC-01-64", "batch": 3, "priority": "P1", "realEnv": true, "tests": ["crm-app/src/test/java/app/crm/portal/PortalLimiterDownRecordsTest.java"], "partial": "crm-funds-list#1：限流服务故障时访客发验证码 503\"系统繁忙，请稍后再试\"、没有验证码记录，已有客户登录、看资金记录照常（PortalLimiterDownRecordsTest）；发\"限流服务故障\"告警那一半验证码路径还没有（LIMITER_DOWN 只有出金发），进《项目索引》第 9 节 crm-funds-list#1 第 2 条"},
+  {"id": "AC-01-64", "batch": 3, "priority": "P1", "realEnv": true, "tests": ["crm-app/src/test/java/app/crm/portal/PortalLimiterDownRecordsTest.java"]},
   {"id": "AC-01-65", "batch": 2, "priority": "P1", "realEnv": true, "tests": []},
   {"id": "AC-01-66", "batch": 2, "priority": "P1", "realEnv": true, "tests": ["crm-app/src/test/java/app/crm/portal/PortalRegisterTest.java"]},
   {"id": "AC-02-01", "batch": 2, "priority": "P0", "realEnv": false, "tests": ["crm-app/src/test/java/app/crm/kyc/internal/PortalKycTest.java", "crm-app/src/test/java/app/crm/kyc/internal/PortalKycB2Test.java", "e2e/tests/portal-kyc.spec.ts", "e2e/tests/portal-kyc-main.spec.ts", "web/portal/src/pages/KycPage.test.tsx", "e2e/tests/portal-kyc-ui.spec.ts"]},

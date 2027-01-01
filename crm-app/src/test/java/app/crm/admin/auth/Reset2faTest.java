@@ -28,7 +28,7 @@ class Reset2faTest extends AdminTestSupport {
   /** 走完重新绑定：发码 → 验码 → 绑新 Authenticator，返回新密钥 */
   private byte[] rebind(Staff s, String ticket) throws Exception {
     postJson("/api/admin/auth/rebind/send-code", OFFICE_IP, Map.of("ticket", ticket)).andExpect(status().isOk());
-    List<FakeSmtp.Message> codes = mailsTo(s.email()).stream().filter(m -> decoded(m).contains("验证码")).toList();
+    List<FakeSmtp.Message> codes = mailsTo(s.email()).stream().filter(m -> decoded(m).contains("验证码：")).toList();
     String code = codeIn(codes.getLast());
     JsonNode ns = body(postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", code)).andExpect(status().isOk()));
     assertThat(ns.get("otpauthUri").asString()).startsWith("otpauth://totp/").contains("secret=" + ns.get("manualKey").asString());
@@ -150,7 +150,7 @@ class Reset2faTest extends AdminTestSupport {
     JsonNode st = passwordStep(f9, OFFICE_IP);
     String ticket = st.get("ticket").asString();
     postJson("/api/admin/auth/rebind/send-code", OFFICE_IP, Map.of("ticket", ticket)).andExpect(status().isOk());
-    String right = codeIn(mailsTo(f9.email()).stream().filter(m -> decoded(m).contains("验证码")).toList().getLast());
+    String right = codeIn(mailsTo(f9.email()).stream().filter(m -> decoded(m).contains("验证码：")).toList().getLast());
     String wrong = right.equals("000000") ? "111111" : "000000";
     postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", wrong)).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.message").value("邮箱验证码不对，请重新输入"));
