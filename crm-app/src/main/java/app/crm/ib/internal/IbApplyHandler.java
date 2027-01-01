@@ -45,7 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p><b>通过</b>（同一事务、同一生效时刻 e = {@link EffectiveTime#forReview()}，R-07-11）：IB 节点（上级、层级、状态正常、推广码、当前方案冗余列）、
  * IB 上级段、方案绑定段、以新 IB 为链底的链路额度 v1（人员快照）、所选上级和客户默认上级不同时：跟着客户的账号的归属段 + 客户的默认上级（R-07-08；
  * 单独挂靠到别处的账号不动，AC-07-53）。之前任一项不过（没认证、有冲突的在审单、结构变了、上限变了、超过 5 级）→ 抛 409，审批中心整个回滚，单子留在审核中。
- * 通知在提交后另发（{@link IbApplyNotices}）。
+ * 给申请人、所选上级的客户通知（E-22）在通过事务里写（{@link IbApplyNotices#approvedInTx}，资金 1 / 通知 1 第二步）；员工站内信在提交后另发。
  */
 @Component
 public class IbApplyHandler implements ApprovalTypeHandler {
@@ -63,9 +63,11 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   private final EffectiveTime effective;
   private final Audit audit;
   private final ApplicationEventPublisher events;
+  private final IbApplyNotices notices;
 
   public IbApplyHandler(JdbcTemplate jdbc, IbApplyRepo repo, Customers customers, ReviewScopeOps scopes, app.crm.ib.api.ReviewGate gate, IbTrees trees,
-      NewIbQuota quota, AccountAttrs attrs, EffectiveTime effective, Audit audit, ApplicationEventPublisher events) {
+      NewIbQuota quota, AccountAttrs attrs, EffectiveTime effective, Audit audit, ApplicationEventPublisher events, IbApplyNotices notices) {
+    this.notices = notices;
     this.jdbc = jdbc;
     this.repo = repo;
     this.customers = customers;
@@ -120,6 +122,9 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     return new Subject(app, c, conflict, parents, q, accounts);
   }
 
+  /** 旧申请单（payload 没有上级的客户号）要先在第 1 步保存一次 */
+  static final String OLD_APPLY_RESAVE = "OLD_APPLY_RESAVE";
+
   static long customerOf(Approval a) {
     return JSON.readTree(a.payloadJson()).path("customerId").asLong();
   }
@@ -149,6 +154,14 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   public void onApproved(Approval a, Reviewer by, Object subject) {
     Subject s = (Subject) subject;
     App app = s.app();
+    // #347 审查 crm-review#78 🟡1 / crm-review#79 🔴1（主会话 01-01 选 B'）：payload 里的 parentCustomer 是 #177（2026-12-23）才加的。更早建的单选了上级却没有这一项，
+    // lockSubject 锁不到上级客户行，往下给上级写"新下级"会抛错。lockSubject 里不能先普通读去补（规则 15），也不能在申请单之后再锁客户行（锁顺序）；
+    // 也不能在 lockSubject 里拦（领取、释放、驳回、撤回、挂起都先走它，会一起挡住）。只在"通过"这里拦：第一句、什么都还没写，
+    // 审批中心包成 409 HANDLER_REJECTED（why = OLD_APPLY_RESAVE）、整个回滚。审核人在第 1 步点一次"保存"（IbApplyService#saveDraft 会补 payload）再通过。
+    // a 是审批中心锁住的审批单、app 是 lockSubject 锁住的申请单，都不是普通读
+    if (app.parentIbId() != null && parentCustomerOf(a) == null) {
+      throw new BizException(409, OLD_APPLY_RESAVE, "这是 2026-12-23 之前提交的旧申请，缺上级信息：请在 IB 申请页审核第 1 步点“保存”补上，再点通过");
+    }
     if (!IbApplyRepo.PENDING.equals(app.status())) throw new BizException(409, "NOT_PENDING", "这张申请已经不在审核中");
     if (!s.customer().kycVerified()) throw new BizException(409, "NOT_VERIFIED", "客户还没认证");
     if (s.conflict().isPresent()) {
@@ -200,8 +213,11 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     if (!moved.isEmpty()) after.put("accountsMoved", moved);
     audit.write(new Audit.Entry(Actor.staff(by.staffId(), by.name()), IbApplyService.CATEGORY, "ib_node", String.valueOf(ibId), "IB 申请通过", Map.of(), after,
         Map.of("no", a.no()), by.ip(), null, true));
-    events.publishEvent(new IbApplyNotices.Approved(a.no(), app.customerId(), ibId, parent, app.initiatorStaffId(), s.customer().customer().salesId(),
-        app.inviterIbId(), code));
+    // 资金 1 / 通知 1 第二步：客户 E-22 和审批同提交（申请人、所选上级的客户行 lockSubject 开头已锁）；写失败整个回滚
+    IbApplyNotices.Approved done = new IbApplyNotices.Approved(a.no(), app.customerId(), ibId, parent, app.initiatorStaffId(), s.customer().customer().salesId(),
+        app.inviterIbId(), code);
+    notices.approvedInTx(s.customer().customer(), parentCustomer, done);
+    events.publishEvent(done);
   }
 
   /** 插 IB 节点（带推广码；撞了别人的码换一个重插，InnoDB 撞唯一键只回滚这一句）；撞了客户唯一键（已经是 IB）照抛 */

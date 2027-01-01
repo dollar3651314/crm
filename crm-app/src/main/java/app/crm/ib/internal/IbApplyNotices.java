@@ -4,14 +4,12 @@ import app.crm.admin.api.StaffDirectory;
 import app.crm.customer.api.CustomerNo;
 import app.crm.customer.api.Customers;
 import app.crm.customer.api.MaskedName;
-import app.crm.ib.api.IbTrees;
 import app.crm.notify.api.MailVars;
 import app.crm.notify.api.Notices;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
@@ -24,12 +22,14 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
- * IB 申请结果的通知（说明书 32 的 E-22、E-23；审批事务提交之后另发，不在审批事务里普通读，LockOrder 规则 8）。
+ * IB 申请结果的通知（说明书 32 的 E-22、E-23）。
  * <ul>
- *   <li>E-22 通过：客户邮件 + 门户站内信"你已成为 IB"；上级 IB 门户站内信"新下级"；发起人、销售后台站内信；</li>
- *   <li>E-23 驳回：发起人、销售后台站内信（带原因）；客户不通知；邀请记录跟着申请单变"未通过"（邀请列表直接读申请单状态，不另写）。</li>
+ *   <li>E-22 通过：客户邮件 + 门户站内信"你已成为 IB"；上级 IB 门户站内信"新下级"——<b>在审批通过事务里写</b>（{@link #approvedInTx}，资金 1 / 通知 1 第二步）：
+ *       申请人、所选上级的客户行审批处理器开头已经锁了（{@link IbApplyHandler#lockSubject}），写失败审批整个回滚，提交了就一定在；</li>
+ *   <li>E-22 发起人、销售后台站内信：审批事务提交之后另发（不在审批事务里普通读，LockOrder 规则 8），发不出去只记日志；</li>
+ *   <li>E-23 驳回：发起人、销售后台站内信（带原因），同上提交后另发；客户不通知；邀请记录跟着申请单变"未通过"（邀请列表直接读申请单状态，不另写）。</li>
  * </ul>
- * 发不出去只记日志，不影响已生效的结构（通知不是生效的一部分）。同一张单同一人只一条（sourceKey）。
+ * 员工站内信同一张单同一人只一条（sourceKey）。
  */
 @Component
 public class IbApplyNotices {
@@ -49,7 +49,6 @@ public class IbApplyNotices {
   public record Rejected(String no, long customerId, Long initiatorStaffId, Long salesId, Long inviterIbId, String reason) {}
 
   private final Customers customers;
-  private final IbTrees trees;
   private final Notices notices;
   private final TemplateMailer mailer;
 
@@ -61,12 +60,11 @@ public class IbApplyNotices {
    */
   private final TransactionTemplate own;
 
-  public IbApplyNotices(Customers customers, IbTrees trees, Notices notices, TemplateMailer mailer, StaffDirectory staffDir, PlatformTransactionManager txm) {
+  public IbApplyNotices(Customers customers, Notices notices, TemplateMailer mailer, StaffDirectory staffDir, PlatformTransactionManager txm) {
     this.own = new TransactionTemplate(txm);
     this.own.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.staffDir = staffDir;
     this.customers = customers;
-    this.trees = trees;
     this.notices = notices;
     this.mailer = mailer;
   }
@@ -99,49 +97,29 @@ public class IbApplyNotices {
     }
   }
 
-  /** 申请人；读不到返回 null（E-22 只发员工） */
-  private Customers.Customer applicant(Approved e) {
-    try {
-      return customers.get(e.customerId());
-    } catch (RuntimeException ex) {
-      log.warn("{} 读客户失败，E-22 只发员工", e.no(), ex);
-      return null;
+  /**
+   * E-22 通过的客户通知（资金 1 / 通知 1 第二步）：审批通过事务里调，c 是处理器开头加锁读到的申请人，parentCustomerId 是所选上级 IB 的客户号
+   * （没选上级为 null），e 是随后发布的同一个通过事件（推广码从它拿）；两位的客户行处理器开头已按升序锁好，这里不再加锁。站内信 + 发件箱和审批同提交；出错往外抛，审批整个回滚。
+   */
+  void approvedInTx(Customers.Customer c, Long parentCustomerId, Approved e) {
+    customers.addNotice(c.id(), "E-22", "你已成为 IB", "You are now an IB", "你的 IB 申请已通过，推广码 " + e.promoCode() + "。",
+        "Your IB application has been approved. Your referral code is " + e.promoCode() + ".");
+    if (c.email() != null && !c.email().isBlank()) {
+      mailer.send(TemplateKey.CUST_IB_APPROVED, c.email(), MailVars.of().put("promoCode", e.promoCode()));
+    }
+    if (parentCustomerId != null) {
+      // 给上级 IB 的信只给打码名，不给下级的客户号（说明书 36 MG-6、C162；#141 审查，同 E-11_FTD）
+      String who = MaskedName.of(c.name(), c.email());
+      customers.addNotice(parentCustomerId, "E-22", "新下级", "New sub-IB", "你有了新的下级 IB（" + who + "）。", "You have a new sub-IB (" + who + ").");
     }
   }
 
+  /** E-22 员工站内信（提交后另发）：客户号读不到时用客户 id */
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   public void on(Approved e) {
-    Customers.Customer c = applicant(e);
-    if (c != null) {
-      try {
-        customers.inOwnTxLocked(c.id(), () -> customers.addNotice(c.id(), "E-22", "你已成为 IB", "You are now an IB", "你的 IB 申请已通过，推广码 " + e.promoCode() + "。",
-            "Your IB application has been approved. Your referral code is " + e.promoCode() + "."));
-      } catch (RuntimeException ex) {
-        log.warn("{} 客户站内信没发出去", e.no(), ex);
-      }
-      try {
-        if (c.email() != null && !c.email().isBlank()) {
-          own.executeWithoutResult(s -> mailer.send(TemplateKey.CUST_IB_APPROVED, c.email(), MailVars.of().put("promoCode", e.promoCode())));
-        }
-      } catch (RuntimeException ex) {
-        log.warn("{} 客户邮件没发出去", e.no(), ex);
-      }
-    }
-    if (e.parentIbId() != null) {
-      try {
-        IbTrees.Node p = trees.nodes(List.of(e.parentIbId())).get(e.parentIbId());
-        if (p != null) {
-          // 给上级 IB 的信只给打码名，不给下级的客户号（说明书 36 MG-6、C162；#141 审查，同 E-11_FTD）
-          String who = c == null ? "***" : MaskedName.of(c.name(), c.email());
-          customers.inOwnTxLocked(p.customerId(), () -> customers.addNotice(p.customerId(), "E-22", "新下级", "New sub-IB", "你有了新的下级 IB（" + who + "）。", "You have a new sub-IB (" + who + ")."));
-        }
-      } catch (RuntimeException ex) {
-        log.warn("{} 上级站内信没发出去", e.no(), ex);
-      }
-    }
     Map<String, Object> params = new LinkedHashMap<>();
     params.put("no", e.no());
-    params.put("customer", c == null ? String.valueOf(e.customerId()) : CustomerNo.display(c.no()));
+    params.put("customer", customerNo(e.no(), e.customerId()));
     params.put("promoCode", e.promoCode());
     staff(e.no(), "E-22", params, e.initiatorStaffId(), e.salesId());
   }

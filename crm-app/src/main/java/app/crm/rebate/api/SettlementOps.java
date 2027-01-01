@@ -19,7 +19,7 @@ import java.util.Optional;
  *   <li><b>每个 IB 一个事务</b>：锁 IB 本人的客户行 → 插 {@code settlement}（唯一 (ib_id, server_day)）→ 这个 IB {@code settle_day = D} 且"待结算"的明细改"已结算"、
  *       记 {@code settlement_id} → 看<b>这一刻</b>冻没冻（{@code risk} 的 {@code COMMISSION_FREEZE}）：冻了 → {@link #FROZEN}、不动钱、不发通知；
  *       没冻且金额 &gt; 0 → 一张"佣金入账"资金单（{@code COMMISSION_IN}，建单即完成）+ {@code WalletOps.credit(客户, COMMISSION, …)}（有欠款先还）→ {@link #CREDITED}、
- *       提交后发 E-28；金额 0.00 → {@link #CREDITED}、不建资金单、不写流水、不发通知（S-Q36）。</li>
+ *       同一事务里写 E-28 站内信和邮件（写失败这个 IB 这一天整个回滚，资金 1 / 通知 1 第二步）；金额 0.00 → {@link #CREDITED}、不建资金单、不写流水、不发通知（S-Q36）。</li>
  *   <li><b>重跑</b>：撞唯一键 = 这个 IB 这天已结过，跳过（不报错）；定时和手动重跑同时 → 每人一张、只入账一次（R-11-06）。</li>
  *   <li><b>时间</b>：服务器日按墙上日期（{@code ServerTime}），夏令时开始那天 23 小时、结束那天 25 小时；"现在"只用 {@code EffectiveTime#mt5Now()}。
  *       定时：服务器 00:20 起结前一天（更早没结完的天随时补结）；D 日没过完不结（{@link Outcome#NOT_DUE}）。</li>
