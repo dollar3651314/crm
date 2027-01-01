@@ -1089,3 +1089,17 @@ describe('crm-latest-request#1 客户档案块后发先至', () => {
     expect(screen.queryByText('旧客户的备注')).toBeNull();
   });
 });
+
+test('#327 审查 crm-review#57 🟡5：客户档案里划转详情读取出错按"资金"口径翻译（funds.err.STATE_CHANGED，不是通用的）', async () => {
+  const FN = { ...ME, name: '财务F', perms: ['KH-01', 'KH-17', 'ZJ-01'], dataScope: 'ALL' };
+  const row = { id: 30, txNo: 'T2612070027', type: 'WALLET_TO_MT5', status: 'DONE', login: 5100231, toLogin: null, leg: null, amount: 1000, mt5Deal: null, reason: null, at: '2026-12-20 09:15:02' };
+  loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/transfers?size=20&span=30d': () => json({ items: [row], total: 1, next: null, stats: { count: 1, amount: 1000, running: 0, failed: 0, from: '2026-11-22', to: '2026-12-21' } }),
+    '/api/admin/customers/7/transfers/30': () => apiError(409, 'STATE_CHANGED', 'x'),
+  }, FN);
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-transfers', {}, LONG);
+  await setupUser().click(await within(card).findByRole('button', { name: 'T2612070027' }, LONG));
+  expect(await within(card).findByText('这张资金单的状态刚变了（可能被别人处理过），请刷新后再看', {}, LONG)).toBeInTheDocument();
+});

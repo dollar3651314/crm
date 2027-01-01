@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { Providers } from '../Providers';
 import i18n from '../i18n';
-import { bodyOf, json, loggedIn } from '../testsupport/api';
+import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
 import { LONG } from '../testsupport/user';
 import { App } from '../App';
 import { clearListState } from '../listState';
@@ -538,4 +538,10 @@ test('B6-9b 对账差异：自定义超过 12 个月前端拦（不发请求、�
   await waitFor(() => expect(screen.queryByText('900011')).toBeNull(), LONG);
   expect(screen.queryByTestId('range-hint')).toBeNull();
   expect(document.querySelector('.ant-alert-error')).not.toBeNull();
+});
+
+test('#327 审查 crm-review#57 🟡5：对账差异列表出错按"资金"口径翻译（funds.err.STATE_CHANGED，不是通用的）', async () => {
+  loggedIn({ [URL]: () => apiError(409, 'STATE_CHANGED', 'x') }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('这张资金单的状态刚变了（可能被别人处理过），请刷新后再看', {}, LONG)).toBeInTheDocument();
 });
