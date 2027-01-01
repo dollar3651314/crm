@@ -86,8 +86,10 @@ class PortalFundRecordsTest extends PortalTestSupport {
     JsonNode r = body(getAs("/api/portal/fund-records", s).andExpect(status().isOk()));
     assertThat(r.get("total").asInt()).as("默认近 30 天：40 天前那笔不在；子单、审批中 / 佣金钱包的调整、佣金入账、别人的都不出现").isEqualTo(10);
     assertThat(r.get("stats").get("depositSum").asString()).as("入金合计不含冲正的").isEqualTo("100.00");
-    assertThat(r.get("stats").get("withdrawSum").asString()).as("出金合计 = 已完成 + 审核 / 付款中，驳回的不算").isEqualTo("50.00");
-    assertThat(r.get("stats").get("net").asString()).as("净入金不含人工调整、MT5 余额调整（R-13-11）").isEqualTo("50.00");
+    // crm-batch-b#1（遗留 资金 B9，Amos 01-01 定）：出金合计只算已完成的（以前审核中 / 付款中的也算，是 50.00）
+    assertThat(r.get("stats").get("withdrawSum").asString()).as("出金合计只算已完成：审核中、驳回的不算").isEqualTo("30.00");
+    assertThat(r.get("stats").get("withdrawCount").asInt()).isEqualTo(1);
+    assertThat(r.get("stats").get("net").asString()).as("净入金不含人工调整、MT5 余额调整（R-13-11）").isEqualTo("70.00");
     assertThat(r.get("stats").get("from").asString()).as("回实际起止").isNotBlank();
     List<String> shape = new ArrayList<>();
     for (JsonNode it : r.get("items")) shape.add(it.get("type").asString() + "|" + it.get("state").asString() + "|" + it.get("amount").asString());
@@ -96,8 +98,9 @@ class PortalFundRecordsTest extends PortalTestSupport {
         "WALLET_TO_MT5|DONE|-40.00", "MT5_TO_WALLET|FAILED|15.00", "TRANSFER_PARENT|PARTIAL|25.00", "ADJUSTMENT|DONE|-3.00",
         "MT5_BALANCE|DONE|7.00");
     JsonNode adj = r.get("items").get(8);
-    assertThat(adj.get("note").asString()).as("人工调整：原因摘要（单号换掉、去换行、60 字截断）").startsWith("扣回 MT5 后台多加的余额，对应 （单号） 后面").endsWith("…")
-        .doesNotContain("DEP-").doesNotContain("\n");
+    // crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：员工填的调整原因不给客户看，门户只写"人工调整"（类型名），接口不回原因
+    assertThat(adj.get("note").isNull()).as("人工调整不回原因").isTrue();
+    assertThat(r.toString()).as("原因原文不出现在门户回应里").doesNotContain("扣回 MT5 后台多加的余额").doesNotContain("很长很长");
     assertThat(r.get("items").get(9).get("note").isNull()).as("MT5 余额调整不写原因（S-Q25）").isTrue();
     assertThat(r.get("items").get(7).get("toLogin").asLong()).isEqualTo(5100002L);
     assertThat(r.get("items").get(0).get("paidAmount").asString()).as("实付按 TopUP 原始精度，和入金邮件、站内信对得上").isEqualTo("100.004");
@@ -185,5 +188,81 @@ class PortalFundRecordsTest extends PortalTestSupport {
     callback(me, depHash, "DIFFERENT_AMOUNT", "CLAIMED", t);
     getAs("/api/portal/deposit/in-transit", s).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(2));
     getAs("/api/portal/deposit/in-transit").andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：员工在调账里写的任意原因，门户资金记录的接口回应里都不出现（搜这段也搜不到）")
+  void staffReasonHidden() throws Exception {
+    String email = uniqueEmail("l16r");
+    long me = seedVerifiedCustomer(email, PASSWORD, "SG", now().minusDays(60));
+    String secret = "内部备注：疑似对冲套利，风控 zq-9X 要求扣回 <b>勿告知</b>";
+    tx(me, "ADJUSTMENT", "DONE", "12.00", "wallet_kind, adj_direction, actual_amount, reason", now().minusHours(1), "MAIN", "SUBTRACT", "12.00", secret);
+    tx(me, "ADJUSTMENT", "DONE", "5.00", "wallet_kind, adj_direction, actual_amount, reason", now().minusHours(2), "MAIN", "ADD", "5.00", "调账审批通过");
+    Cookie s = login(email);
+    String all = getAs("/api/portal/fund-records", s).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(all).contains("ADJUSTMENT").contains("-12.00").contains("5.00")
+        .doesNotContain("疑似对冲").doesNotContain("zq-9X").doesNotContain("勿告知").doesNotContain("调账审批通过");
+    getAs("/api/portal/fund-records?q=zq-9X", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1（遗留 资金 B8）：超过 2000 行时类型筛选、统计卡照样按全部行算（以前先取最近 2000 行再筛，更早的入金不算）")
+  void statsBeyondOldCap() throws Exception {
+    String email = uniqueEmail("l16big");
+    long me = seedVerifiedCustomer(email, PASSWORD, "SG", now().minusDays(60));
+    LocalDateTime t = now().minusHours(1);
+    tx(me, "DEPOSIT", "RECEIVED", "70.00", "", t.minusHours(5));
+    tx(me, "WITHDRAW", "DONE", "20.00", "", t.minusHours(5));
+    List<Object[]> batch = new ArrayList<>();
+    for (int i = 0; i < 2001; i++) {
+      LocalDateTime at = t.minusSeconds(i);
+      batch.add(new Object[] {"TST" + NO.incrementAndGet(), "WALLET_TO_MT5", "DONE", me, "1.00", 5100091L, at, at});
+    }
+    jdbc.batchUpdate("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, login, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", batch);
+    Cookie s = login(email);
+    JsonNode r = body(getAs("/api/portal/fund-records", s).andExpect(status().isOk()));
+    assertThat(r.get("total").asInt()).isEqualTo(2003);
+    assertThat(r.get("stats").get("depositSum").asString()).as("最早那笔入金也算进去").isEqualTo("70.00");
+    assertThat(r.get("stats").get("withdrawSum").asString()).isEqualTo("20.00");
+    assertThat(r.get("stats").get("net").asString()).isEqualTo("50.00");
+    assertThat(r.get("items").size()).as("回给页面的行数照旧最多 500").isEqualTo(500);
+    assertThat(r.get("truncated").asBoolean()).isTrue();
+    JsonNode dep = body(getAs("/api/portal/fund-records?kind=DEPOSIT", s).andExpect(status().isOk()));
+    assertThat(dep.get("total").asInt()).as("类型先筛再取行：入金那一笔找得到").isEqualTo(1);
+    assertThat(dep.get("items").get(0).get("amount").asString()).isEqualTo("70.00");
+    assertThat(dep.get("truncated").asBoolean()).isFalse();
+    getAs("/api/portal/fund-records?state=DONE&kind=WITHDRAW", s).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+        .andExpect(jsonPath("$.stats.withdrawSum").value("20.00"));
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1：状态筛选在 SQL 里算（STATE_SQL），和回给页面的状态（toRec）逐个资金单状态一致")
+  void sqlStateMatchesRowState() throws Exception {
+    String email = uniqueEmail("l16st");
+    long me = seedVerifiedCustomer(email, PASSWORD, "SG", now().minusDays(60));
+    LocalDateTime t = now().minusHours(1);
+    int n = 0;
+    for (String st : List.of("PENDING", "PAYING", "WAIT_PAYMENT", "PAYOUT_UNKNOWN", "PENDING_FIN_CONFIRM", "REFUNDED", "DONE", "REJECTED", "WITHDRAWN",
+        "FAILED", "FAILED_VOID")) {
+      tx(me, "WITHDRAW", st, "1.00", "", t.minusMinutes(n++));
+    }
+    for (String type : List.of("WALLET_TO_MT5", "MT5_TO_WALLET", "TRANSFER_PARENT")) {
+      for (String st : List.of("PENDING", "SENDING", "UNKNOWN", "MANUAL", "DONE", "FAILED", "FAILED_VOID", "PARTIAL", "PARTIAL_DEBT_REPAID")) {
+        tx(me, type, st, "1.00", "login", t.minusMinutes(n++), 5100092L);
+      }
+    }
+    tx(me, "DEPOSIT", "RECEIVED", "1.00", "reversed", t.minusMinutes(n++), 1);
+    tx(me, "DEPOSIT", "RECEIVED", "1.00", "", t.minusMinutes(n++));
+    tx(me, "MT5_BALANCE", "DONE", "1.00", "source", t.minusMinutes(n++), "ADD");
+    tx(me, "ADJUSTMENT", "DONE", "1.00", "wallet_kind, adj_direction", t.minusMinutes(n++), "MAIN", "ADD");
+    Cookie s = login(email);
+    JsonNode all = body(getAs("/api/portal/fund-records", s).andExpect(status().isOk()));
+    assertThat(all.get("total").asInt()).isEqualTo(n);
+    java.util.Map<String, Integer> byState = new java.util.HashMap<>();
+    for (JsonNode it : all.get("items")) byState.merge(it.get("state").asString(), 1, Integer::sum);
+    for (String st : app.crm.funds.records.FundRecordsService.STATES) {
+      getAs("/api/portal/fund-records?state=" + st, s).andExpect(status().isOk())
+          .andExpect(jsonPath("$.total").value(byState.getOrDefault(st, 0)));
+    }
   }
 }
