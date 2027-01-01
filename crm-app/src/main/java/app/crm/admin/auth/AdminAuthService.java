@@ -13,6 +13,7 @@ import app.crm.common.web.ClientIp;
 import app.crm.common.web.TrustedProxies;
 import app.crm.notify.api.MailVars;
 import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.LimiterDownAlert;
 import app.crm.notify.api.TemplateMailer;
 import java.time.Clock;
 import java.time.Duration;
@@ -103,10 +104,13 @@ public class AdminAuthService {
    * 锁上后读最新验证码读不到，按旧码判对错（还给旧码记一次错）。
    */
   private final TransactionTemplate tx;
+  /** 员工邮箱验证码的限流服务不可用告警（crm-batch-b#1 遗留 资金 B7；只有这一条路径用，10 分钟一封按本服务计） */
+  private final LimiterDownAlert downAlert;
 
   AdminAuthService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, FixedWindowLimiter limiter, ActivityStore activity, TotpCipher cipher, Clock clock,
       TrustedProxies proxies, Environment env, TeamRepo teams, PlatformTransactionManager txm) {
     this.tx = new TransactionTemplate(txm);
+    this.downAlert = new LimiterDownAlert(mail, txm, clock);
     this.teams = teams;
     this.proxies = proxies;
     this.production = ProductionGuard.isProduction(env);
@@ -412,6 +416,8 @@ public class AdminAuthService {
       }
     } catch (FixedWindowLimiter.Unavailable e) {
       log.warn("Redis 不可用：员工邮箱验证码不发（11.7）");
+      // crm-batch-b#1（遗留 资金 B7）：同时发告警（同一路径 10 分钟一封，另开事务）
+      downAlert.fire("员工邮箱验证码（重新绑定 2FA）", "staff email codes (2FA re-bind)");
       throw new BizException(503, "BUSY", "系统繁忙，请稍后再试");
     }
     String code = Tokens.sixDigits();
