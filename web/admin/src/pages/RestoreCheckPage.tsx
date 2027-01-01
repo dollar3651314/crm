@@ -20,6 +20,8 @@ interface WdRow {
   status: string; prevStatus: string | null; payoutNo: string | null; payoutState: string | null; lastSentAt: string | null; gateAt: string;
   canResend: boolean; reviewing: boolean; suspendReasons: string[]; callbacks: Callback[]; check: Check | null;
   failedBlockedReason: string | null;
+  /** #327 审查 🟡4：原因码（funds.refundBlocked.<码>）和对账差异号；没有码的旧后端照显示 failedBlockedReason */
+  failedBlockedCode?: string | null; failedBlockedDiff?: number | null;
 }
 interface OtherRow {
   id: number; txNo: string; type: string; status: string; frozenFailed: boolean; customerNo: string | null; customerName: string | null;
@@ -130,7 +132,7 @@ export function RestoreCheckPage() {
       <Space direction="vertical" size={4}>
         {r.reviewing && <Tag color="gold">{t('restoreCheck.reviewing')}</Tag>}
         {r.failedBlockedReason && (
-          <Typography.Text type="danger" data-testid={`failed-blocked-${r.id}`}>{t('restoreCheck.failedBlocked', { reason: r.failedBlockedReason })}</Typography.Text>
+          <Typography.Text type="danger" data-testid={`failed-blocked-${r.id}`}>{t('restoreCheck.failedBlocked', { reason: r.failedBlockedCode ? t(`funds.refundBlocked.${r.failedBlockedCode}`, { diff: r.failedBlockedDiff ?? '', defaultValue: r.failedBlockedReason ?? '' }) : r.failedBlockedReason })}</Typography.Text>
         )}
         <Space wrap>
           <Button size="small" disabled={r.reviewing} onClick={() => openVerdict(r, 'PAID')}>{t('restoreCheck.btn.PAID')}</Button>

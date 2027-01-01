@@ -65,7 +65,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       `case "$*" in compose*' logs '*) [ -f "${bin}/logs" ] && cat "${bin}/logs"; exit 0 ;; esac\n` +
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
       // 第 8 批 B8-2：进 mysql 容器 cat binlog 回 binlogdata；SHOW BINARY LOGS 回 binlogs、@@server_uuid 回 uuid；opts.binlogFail 让回放 binlog 那次失败
-      `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
+      `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) umask >> "${bin}/dumpumask"; cat "${bin}/dump" ;; *'cat /var/lib/mysql/binlog.'*) cat "${bin}/binlogdata" ;; esac; ` +
       `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *'FROM mt_account a LEFT JOIN customer c'* | *'FROM customer c LEFT JOIN mt_account a'*) cat "${bin}/demoaccounts" ;; *'FROM deposit_address d JOIN customer c'*) cat "${bin}/topupaddrs" ;; *'FROM mt_account ORDER BY login'*) case " $* " in *' -r '*) cat "${bin}/simaccounts" ;; *) "${bin}/mysqlesc" "${bin}/simaccounts" ;; esac ;; *'FROM deal_copy'*) cat "${bin}/dealfloor" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; *'SHOW BINARY LOGS'*) cat "${bin}/binlogs" ;; *'@@server_uuid'*) cat "${bin}/uuid" ;; *'-- 假的 binlog 回放'*) [ -f "${bin}/binlogfail" ] && exit 1 ;; esac; ` +
       `case "$in" in *'restore.sql'*) [ -f "${bin}/mysqlfail" ] && exit 1 ;; esac; exit 0 ;; esac\n` +
       // 第 8 批 B8-2：证件卷（compose run crm-app）：打包回 kyc，解包把标准输入记到 kycin
@@ -1509,6 +1509,8 @@ test('B7-1 AC-43-14 a crm restore：先不输入、再输"旧实例停了" → �
     `${pre} ${MYSQL_EXEC} -N -B`,
     `${pre} ${MYSQL_EXEC} -N -B`,
     `${pre} ${MYSQL_EXEC}`,
+    `${pre} ${MYSQL_EXEC} -N -B`, // crm-batch-b#1：导入后数表行数（拼语句、数），和备份元数据比
+    `${pre} ${MYSQL_EXEC} -N -B`,
     `${pre} up -d --no-deps --wait --wait-timeout 240 crm-app mt-gateway`,
   ]);
   const [rq, q, imp] = d.mysqlIn();
@@ -1611,7 +1613,7 @@ test('B7-1 安全验收 ① 生产配置：不带 --production → 拒绝、不�
   d = fakeDocker('', PROD);
   r = restoreRun(['restore', f, '--operator', 'Amos', '--production'], sys(), d, '确认恢复生产\n旧实例已停止\n');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(composeCalls(d).length, 5);
+  assert.equal(composeCalls(d).length, 7, '停容器、被拒次数、表清单、导入、数表行数两次（crm-batch-b#1）、起应用');
 });
 
 test('B7-1 #143 🟡1 生产判断两处都看：compose 是测试 profile、正在跑的 crm-app 是 prod / 读不到 → 按生产；"Staging"（大小写不对）按生产；crm-app 没在跑只看 compose', () => {
@@ -1635,7 +1637,7 @@ test('B7-1 #143 🟡1 生产判断两处都看：compose 是测试 profile、正
   const d = fakeDocker('', resolved(), { appProfiles: null, noApp: true });
   const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(composeCalls(d).length, 5);
+  assert.equal(composeCalls(d).length, 7, '停容器、被拒次数、表清单、导入、数表行数两次（crm-batch-b#1）、起应用');
 });
 
 test('B7-1 #143 复审 ① 生产判断每个在跑的 crm-app 容器都查：第二个是 prod / 读不到 → 按生产（restore 和 backup --test-only 都拒绝）；都是测试 profile → 照常', () => {
@@ -1664,7 +1666,7 @@ test('B7-1 #143 复审 ① 生产判断每个在跑的 crm-app 容器都查：�
   const d = fakeDocker('', resolved(), { apps: ['staging,test', 'test'] });
   const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(composeCalls(d).length, 5);
+  assert.equal(composeCalls(d).length, 7, '停容器、被拒次数、表清单、导入、数表行数两次（crm-batch-b#1）、起应用');
 });
 
 test('B7-1 #143 🟡1 调 compose 前清掉插值变量（CRM_PROFILE、COMPOSE_PROFILES 等）；直接执行时环境变量 CRM_HOME 不认（只给 source 本文件的测试用）', () => {
@@ -1845,6 +1847,8 @@ test('B7-6 crm restore --verify-only：不问旧实例、只起 crm-app（叠 co
     `${pre} ${MYSQL_EXEC} -N -B`,
     `${pre} ${MYSQL_EXEC} -N -B`,
     `${pre} ${MYSQL_EXEC}`,
+    `${pre} ${MYSQL_EXEC} -N -B`, // crm-batch-b#1：导入后数表行数
+    `${pre} ${MYSQL_EXEC} -N -B`,
     `${ver} up -d --no-deps --wait --wait-timeout 240 crm-app`,
     `${ver} logs --no-log-prefix crm-app`,
   ]);
@@ -3348,18 +3352,23 @@ test('B8-2 crm restore 加密全量：私钥隐藏输入（只在内存，经管
   const imp = ins.findIndex((x) => x.includes('INSERT INTO audit_log VALUES (1);'));
   assert.ok(imp > 0, '导入了备份里的全量');
   assert.match(ins[imp], /^SET FOREIGN_KEY_CHECKS = 0;\nDROP TABLE `sys_param`;\nDROP TABLE `restore_state`;\nDROP TABLE `audit_log`;\n/);
-  assert.match(ins[imp + 1], /-- 假的 binlog 回放/);
-  assert.match(ins[imp + 2], /@restore_point = '2099-12-30 04:15:09'/);
-  assert.match(ins[imp + 2], /@backup = 'crm-full-\d{8}T\d{6}Z\.tar\.age'/);
-  assert.match(ins[imp + 2], /-- restore\.sql 开始/);
+  // crm-batch-b#1：导入全量后、回放 binlog 前数一遍表行数（两次查询：拼语句、数），和备份元数据比
+  assert.match(ins[imp + 1], /CONCAT\('SELECT/);
+  assert.match(r.stdout, /表行数核对（导入全量后、回放 binlog 前，和备份元数据比）/);
+  assert.match(ins[imp + 2], /COUNT\(\*\) FROM/);
+  assert.match(ins[imp + 3], /-- 假的 binlog 回放/);
+  assert.match(ins[imp + 4], /@restore_point = '2099-12-30 04:15:09'/);
+  assert.match(ins[imp + 4], /@backup = 'crm-full-\d{8}T\d{6}Z\.tar\.age'/);
+  assert.match(ins[imp + 4], /-- restore\.sql 开始/);
   const calls = composeCalls(d);
   // binlog 由恢复账号回放（备份账号只读 #166 复审 🔴1；迁移账号不带全局权限 🟡A）：进 mysql 的调用和 mysqlIn 一一对应
   // （mysqldump 那次标准输入是空的，mysqlIn 里没有它，这里也去掉）
   const myCalls = d.calls().split('\n').filter((c) => c.startsWith('compose') && c.includes(' exec -T mysql ') && !c.includes(' exec mysqldump '));
   assert.equal(myCalls.length, ins.length);
-  assert.match(myCalls[imp + 1], /MYSQL_PWD="\$CRM_DB_RESTORE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_restore "\$@" crm _$/, 'binlog 用恢复账号回放');
+  assert.match(myCalls[imp + 3], /MYSQL_PWD="\$CRM_DB_RESTORE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_restore "\$@" crm _$/, 'binlog 用恢复账号回放');
   assert.match(myCalls[imp], /-ucrm_migrate "\$@" crm _$/, '全量用迁移账号导入（触发器的 DEFINER 是它）');
-  assert.match(myCalls[imp + 2], /-ucrm_migrate "\$@" crm _$/, '暂停状态用迁移账号写');
+  assert.match(myCalls[imp + 1], /-ucrm_migrate "\$@" crm _ -N -B$/, '数表行数用迁移账号（只读查询）');
+  assert.match(myCalls[imp + 4], /-ucrm_migrate "\$@" crm _$/, '暂停状态用迁移账号写');
   assert.equal(myCalls.filter((c) => c.includes('-ucrm_restore')).length, 1, '恢复账号只用来回放 binlog');
   assert.ok(!myCalls.some((c) => c.includes('-ucrm_backup')), '恢复时不用备份账号');
   assert.ok(calls.some((c) => c.includes('exec mysqldump') && c.endsWith('-ucrm_migrate crm audit_log')), '恢复前导出了审计表');
@@ -4340,7 +4349,9 @@ test('crm-compose-gate#5 主流程（真实 docker compose 解析）：测试服
 
 // ---- crm tool-verify ----
 const TV_SHA = '0123456789abcdef0123456789abcdef01234567';
-const TV_TOOL = '#!/usr/bin/env bash\n# 新版工具\nTOOL_SERIAL=1\n';
+// 正在跑的这份工具的版本号（crm-batch-b#1 起按 deploy/crm 取，升号时这些用例不用跟着改）
+const TV_CUR = Number(/^TOOL_SERIAL=(\d+)$/m.exec(readFileSync(new URL('./crm', import.meta.url), 'utf8'))[1]);
+const TV_TOOL = `#!/usr/bin/env bash\n# 新版工具\nTOOL_SERIAL=${TV_CUR}\n`;
 const TV_DATE = '2026-12-31T08:09:10Z';
 const TV_API = 'https://api.github.com/repos/dollar3651314/crm/compare/';
 const TV_RAW = `https://raw.githubusercontent.com/dollar3651314/crm/${TV_SHA}/`;
@@ -4375,7 +4386,7 @@ test('crm-compose-gate#5 crm tool-verify：生产只认 main，提交在 main �
   let r = tv([TV_SHA], { routes: tvOk('main') });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, new RegExp(`✓ GitHub 核实：提交 ${TV_SHA} 在 main 上（compare 结果 behind；落后 main 顶端 134 个提交，提交日期 ${TV_DATE}）`));
-  assert.match(r.stdout, new RegExp(`✓ 下载的 deploy/crm sha256 = ${sha256(TV_TOOL)}，等于同一提交《项目地图》里记的；工具版本 1（本机 1，不是降级）`));
+  assert.match(r.stdout, new RegExp(`✓ 下载的 deploy/crm sha256 = ${sha256(TV_TOOL)}，等于同一提交《项目地图》里记的；工具版本 ${TV_CUR}（本机 ${TV_CUR}，不是降级）`));
   const m = r.stdout.match(/替换（Amos 执行）：sudo install -m 755 (\S+)\/crm (\S+)\/crm && rm -rf (\S+)/);
   assert.ok(m, r.stdout);
   assert.equal(readFileSync(join(m[1], 'crm'), 'utf8'), TV_TOOL, '打印的路径里就是核过的那份');
@@ -4391,16 +4402,16 @@ test('crm-compose-gate#5 crm tool-verify：生产只认 main，提交在 main �
   r = tv([TV_SHA], { routes: tvOk('main', { [`${TV_API}main...${TV_SHA}`]: tvCompare('identical') }) });
   assert.equal(r.status, 0, r.stdout);
   // crm-compose-gate#6：版本号比本机大也认；GitHub 回的 behind_by / 日期不像样的打成 ?
-  const newer = TV_TOOL.replace('TOOL_SERIAL=1', 'TOOL_SERIAL=7');
+  const newer = TV_TOOL.replace(`TOOL_SERIAL=${TV_CUR}`, `TOOL_SERIAL=${TV_CUR + 6}`);
   r = tv([TV_SHA], { routes: tvOk('main', { ...tvTool(newer), [`${TV_API}main...${TV_SHA}`]: tvCompare('behind', TV_SHA, { behind_by: '1\x1b[2J', merge_base_commit: { sha: TV_SHA, commit: { committer: { date: '2026\x1b]52;c;eA==\x07' } } } }) }) });
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /（compare 结果 behind；落后 main 顶端 \? 个提交，提交日期 \?）/);
-  assert.match(r.stdout, /工具版本 7（本机 1，不是降级）/);
+  assert.match(r.stdout, new RegExp(`工具版本 ${TV_CUR + 6}（本机 ${TV_CUR}，不是降级）`));
   assert.doesNotMatch(r.stdout, /\x1b/);
-  // 装好的工具是 3 版、下载的也是 3 版：认（等于不算降级）
-  r = tv([TV_SHA], { routes: tvOk('main', tvTool(TV_TOOL.replace('TOOL_SERIAL=1', 'TOOL_SERIAL=3'))), installed: '#!/bin/sh\nTOOL_SERIAL=3\n' });
+  // 装好的工具比正在跑的大 2 版、下载的也是这一版：认（等于不算降级）
+  r = tv([TV_SHA], { routes: tvOk('main', tvTool(TV_TOOL.replace(`TOOL_SERIAL=${TV_CUR}`, `TOOL_SERIAL=${TV_CUR + 2}`))), installed: `#!/bin/sh\nTOOL_SERIAL=${TV_CUR + 2}\n` });
   assert.equal(r.status, 0, r.stdout);
-  assert.match(r.stdout, /工具版本 3（本机 3，不是降级）/);
+  assert.match(r.stdout, new RegExp(`工具版本 ${TV_CUR + 2}（本机 ${TV_CUR + 2}，不是降级）`));
   // 测试服：staging 不在（ahead）、main 在 → 通过；staging 在 → 不再问 main
   r = tv([TV_SHA], { home: homeWithEnv({}), routes: tvOk('main', { [`${TV_API}staging...${TV_SHA}`]: tvCompare('ahead', 'f'.repeat(40)) }) });
   assert.equal(r.status, 0, r.stdout);
@@ -4474,11 +4485,11 @@ test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大
   }
   // 防降级（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：受信分支上的旧提交也是"在分支上"，按工具版本号拒
   for (const [why, tool, installed, re] of [
-    ['旧工具没有 TOOL_SERIAL（#305 之前的所有版本）', '#!/usr/bin/env bash\n# 旧版，有漏洞\n', TV_OLD, /拒绝：下载的工具里"TOOL_SERIAL=<数字>"有 0 行（应为 1 行）：没有这一行的是加防降级之前的旧工具（本机是 1 版），不能换回去/],
+    ['旧工具没有 TOOL_SERIAL（#305 之前的所有版本）', '#!/usr/bin/env bash\n# 旧版，有漏洞\n', TV_OLD, new RegExp(`拒绝：下载的工具里"TOOL_SERIAL=<数字>"有 0 行（应为 1 行）：没有这一行的是加防降级之前的旧工具（本机是 ${TV_CUR} 版），不能换回去`)],
     ['版本号不是数字', '#!/usr/bin/env bash\nTOOL_SERIAL=1a\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 0 行/],
     ['版本号缩进了', '#!/usr/bin/env bash\n  TOOL_SERIAL=9\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 0 行/],
     ['版本号有两行', '#!/usr/bin/env bash\nTOOL_SERIAL=1\nTOOL_SERIAL=9\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 2 行/],
-    ['比正在跑的这份小', '#!/usr/bin/env bash\nTOOL_SERIAL=0\n', TV_OLD, /拒绝：下载的工具是 0 版，比本机的 1 版旧（降级会把修过的漏洞装回去）/],
+    ['比正在跑的这份小', '#!/usr/bin/env bash\nTOOL_SERIAL=0\n', TV_OLD, new RegExp(`拒绝：下载的工具是 0 版，比本机的 ${TV_CUR} 版旧（降级会把修过的漏洞装回去）`)],
     ['比装好的工具小（装好的 5 版）', '#!/usr/bin/env bash\nTOOL_SERIAL=4\n', '#!/bin/sh\nTOOL_SERIAL=5\n', /拒绝：下载的工具是 4 版，比本机的 5 版旧/],
     ['前导 0 按十进制比（010 = 10 < 11）', '#!/usr/bin/env bash\nTOOL_SERIAL=010\n', '#!/bin/sh\nTOOL_SERIAL=11\n', /拒绝：下载的工具是 10 版，比本机的 11 版旧/],
   ]) {
@@ -6869,3 +6880,152 @@ test('客户与门户第 4 条（Amos 01-01 定 300 秒）：两份编排文件�
   if (ct) assert.ok(Number(ct[1]) * (ct[2] === 's' ? 1000 : 1) >= 60_000, `server.tomcat.connection-timeout 不少于 60 秒：${ct[0]}`);
 });
 
+// ---------- crm-batch-b#1（遗留 B 档 部署运维与恢复第 2、6、7 条）----------
+test('crm-batch-b#1 ops_call 按端点有上限：crm-app 卡住（docker exec 回话不来）时按 ops_timeout 断开、返回 124，调用方照"调不通"处理；默认 30 秒，kyc-orphans 300 秒，恢复确认、核对证件密钥 120 秒', () => {
+  const bin = tmp('crm-bin-');
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\ncase "$1" in ps) echo cid123 ;; exec) cat >/dev/null; exec sleep 600 ;; esac\n');
+  chmodSync(join(bin, 'docker'), 0o755);
+  const t0 = Date.now();
+  const r = spawnSync('bash', ['-c', 'source "$1"; set +e; OPS_CALL_TIMEOUT=2; out="$(ops_call /internal/ops/disk "{}")"; echo "rc=$? out=[$out]"', '_', CRM], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(r.error, undefined, '整个调用 30 秒内要返回');
+  assert.match(r.stdout, /rc=(124|137) out=\[\]/, r.stdout + r.stderr);
+  assert.ok(Date.now() - t0 < 15_000, '按 2 秒上限断开');
+  const t = spawnSync('bash', ['-c', 'source "$1"; for p in /internal/ops/disk /internal/ops/refused /internal/ops/kyc-orphans /internal/ops/restore/confirm /internal/ops/restore/confirm-preview /internal/ops/verify-keys /internal/ops/nightly; do printf "%s=%s\\n" "$p" "$(ops_timeout "$p")"; done', '_', CRM], { encoding: 'utf8' });
+  assert.equal(t.stdout, ['/internal/ops/disk=30', '/internal/ops/refused=30', '/internal/ops/kyc-orphans=300', '/internal/ops/restore/confirm=120',
+    '/internal/ops/restore/confirm-preview=30', '/internal/ops/verify-keys=120', '/internal/ops/nightly=30', ''].join('\n'));
+  const src = readFileSync(CRM, 'utf8');
+  assert.match(src, /timeout -k 5 "\$\(ops_timeout "\$path"\)" docker exec -i "\$cid"/);
+  assert.equal((src.match(/X-Crm-Ops/g) || []).length, 1, '调 crm-app 内部接口只有 ops_call 这一处');
+});
+
+test('crm-batch-b#1 restore-confirm 调确认接口超时：提示"结果不明"、先看红条和审计再决定，不说"调不通"，退出码 4', () => {
+  const bin = tmp('crm-bin-');
+  // 预览照常回清单；确认那次（请求体里有 digest）一直不回
+  writeFileSync(join(bin, 'listing'), httpJson(200, LISTING));
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh\ncase "$1" in ps) echo ps >> '${bin}/log'; echo cid123 ;; exec) b=$(cat); case "$b" in *'"digest"'*) echo confirm >> '${bin}/log'; exec sleep 600 ;; esac; echo preview >> '${bin}/log'; cat '${bin}/listing' ;; esac\n`);
+  const fake = { calls: () => readFileSync(join(bin, 'log'), 'utf8') };
+  chmodSync(join(bin, 'docker'), 0o755);
+  const r = spawnSync('bash', ['-c', `source "$1"; source "$2"; have_tty() { return 0; }; ops_timeout() { printf 2; }; shift 2; main "$@"`, '_', CRM, sys(), 'restore-confirm', '--operator', 'Amos', '--confirm'], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: tmp('crm-home-'), PATH: `${bin}:${process.env.PATH}` }, input: '3\n', encoding: 'utf8', timeout: 60_000,
+  });
+  assert.equal(r.error, undefined);
+  assert.equal(r.status, 4, r.stdout + r.stderr);
+  assert.match(r.stdout, /等了 2 秒 crm-app 没回话：确认结果不明/);
+  assert.match(r.stdout, /等 2～3 分钟，看后台审计里有没有"恢复数据确认"[^\n]*再决定：有 = 已确认，不要再执行/);
+  assert.doesNotMatch(r.stdout, /调不通 crm-app/);
+  assert.equal(fake.calls(), 'ps\npreview\nps\nconfirm\n', '确认只发了一次：超时后不自动重发');
+});
+
+test('crm-batch-b#1 crm restore 导入后按备份元数据核表行数：一致的数张数、恢复写的三张表多出来写"多 N（恢复写的）"；不一致的逐张列出但不拦（照常启动应用）', () => {
+  const f = backupFile();
+  const d = fakeDocker();
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /表行数核对（导入后，和备份元数据比）：3 张一致；audit_log 多 9（恢复写的）\n/);
+  assert.doesNotMatch(r.stdout, /张不一致/);
+  assert.ok(r.stdout.indexOf('表行数核对') < r.stdout.indexOf('✓ 已恢复到'), '导入后、启动应用前核');
+  const d2 = fakeDocker('', resolved(), { counts: 'audit_log\t12\nflyway_schema_history\t54\nsys_param\t9\nextra_t\t1\n' });
+  const r2 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d2, '旧实例已停止\n');
+  assert.equal(r2.status, 0, '不一致只提醒、不拦');
+  assert.match(r2.stdout, /！3 张不一致（备份时的行数是导出完另数的[^\n]*\n {2}extra_t：备份 没有、现在 1\n {2}flyway_schema_history：备份 55、现在 54\n {2}restore_state：备份 0、现在 没有\n/);
+  assert.match(r2.stdout, /✓ 已恢复到/);
+  const d3 = fakeDocker('', resolved(), { counts: '' });
+  const r3 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d3, '旧实例已停止\n');
+  assert.equal(r3.status, 0);
+  assert.match(r3.stdout, /张不一致/, '数出来是空的（没有表）也照实列出');
+});
+
+test('crm-batch-b#1 loadtest run --out：写路径的压完拷到那里（600）、屏幕打真实路径；只写文件名照旧在工作目录；上一轮同名报告先删；目录不存在、是目录、以 - 开头 → 退出码 2、不起容器', () => {
+  const { home, scripts } = loadtestHome();
+  const dest = tmp('crm-lt-out-');
+  // 假的压测容器：按 --out 的文件名在工作目录写报告
+  const fakeRun = (d) => d;
+  const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  const work = join(home, 'loadtest');
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, 'r.md'), '上一轮的');
+  const extra = `loadtest_node() { [ "$1" = run ] && printf '这一轮的报告' > "$(loadtest_work)/\${@: -1}"; return 0; }`;
+  const fake = loadtestSys();
+  writeFileSync(fake, readFileSync(fake, 'utf8') + extra + '\n');
+  const r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', join(dest, 'r.md'), '--formal'], fake, fakeRun(d), { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(dest, 'r.md'), 'utf8'), '这一轮的报告');
+  assert.equal(statSync(join(dest, 'r.md')).mode & 0o777, 0o600);
+  assert.match(r.stdout, new RegExp(`报告：${join(dest, 'r.md')}（工作目录里也留了一份：${join(work, 'r.md')}）`));
+  // 交给压测容器的是文件名（容器只挂工作目录）
+  const r0 = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', 'only.md'], loadtestSys(), fakeDocker('', resolved(), { exec: IP_ROWS([]) }), { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.match(r0.stdout, new RegExp(`报告：${join(work, 'only.md')}\n`), '只写文件名：照旧打工作目录里的路径');
+  const d1 = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', join(dest, 'x.md')], loadtestSys(), d1, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.match(ltRun(d1)[0], /\/run\.mjs --pre-launch --out x\.md$/);
+  // 上一轮同名的报告不算这一轮的：这一轮没写就不拷
+  writeFileSync(join(work, 'old.md'), '上一轮的');
+  const r4 = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', join(dest, 'old.md')], loadtestSys(), fakeDocker('', resolved(), { exec: IP_ROWS([]) }), { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.match(r4.stdout, /没有生成报告/);
+  assert.equal(existsSync(join(dest, 'old.md')), false);
+  // #333 审查 🟡2：压的过程中目标位置冒出同名文件 / 软链接 → 不覆盖，报告留在工作目录
+  const fake2 = loadtestSys();
+  writeFileSync(fake2, readFileSync(fake2, 'utf8') + `loadtest_node() { [ "$1" = run ] && printf '这一轮的报告' > "$(loadtest_work)/\${@: -1}" && printf '别人的' > '${join(dest, 'late.md')}'; return 0; }\n`);
+  const r5 = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', join(dest, 'late.md')], fake2, fakeDocker('', resolved(), { exec: IP_ROWS([]) }), { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.match(r5.stdout, /压测期间出现了同名文件：不覆盖，报告留在工作目录/);
+  assert.equal(readFileSync(join(dest, 'late.md'), 'utf8'), '别人的');
+  mkdirSync(join(dest, 'adir'));
+  writeFileSync(join(dest, 'exists.md'), '别人的文件');
+  for (const [out, why] of [[join(dest, 'no', 'r.md'), /目录 .* 不存在/], [join(dest, 'adir'), /是目录或软链接/], ['-x.md', /文件名不能以 - 或 \. 开头/], [`${dest}/`, /不能以 \/ 结尾/],
+    [join(dest, 'exists.md'), /已经存在：不覆盖/]]) {
+    const dd = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+    const rr = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--out', out], loadtestSys(), dd, { SUDO_USER: 'amos', CRM_HOME: home });
+    assert.equal(rr.status, 2, `${out}：${rr.stdout}`);
+    assert.match(rr.stdout, why, out);
+    assert.deepEqual(ltRun(dd), [], `${out}：不起压测容器`);
+    assert.deepEqual(dd.execIn(), [], `${out}：不碰白名单`);
+  }
+  assert.equal(readFileSync(join(dest, 'exists.md'), 'utf8'), '别人的文件', '已有的文件原样');
+});
+
+test('crm-batch-b#1 crm restore 没配备份公钥（测试环境）：删表前把备份时刻之后的审计导出到备份目录（600，只导 at_utc >= 备份时刻的行），恢复报告列出文件名；导出失败 → 不恢复、库没动', () => {
+  const f = backupFile();
+  const tables = 'sys_param\tBASE TABLE\nrestore_state\tBASE TABLE\naudit_log\tBASE TABLE\n';
+  const d = fakeDocker('', resolved(), { tables, dump: '-- 假的审计导出\nINSERT INTO audit_log VALUES (7);\n' });
+  const home = tmp('crm-home-');
+  mkdirSync(join(home, 'backups'), { mode: 0o755 }); // 先有个 755 的目录：导出前改成 700（#333 审查 🟡1）
+  chmodSync(join(home, 'backups'), 0o755);
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n', { env: { CRM_HOME: home } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const exp = readdirSync(join(home, 'backups')).filter((x) => /^audit-before-restore-\d{8}T\d{6}Z\.sql\.gz$/.test(x));
+  assert.equal(exp.length, 1, readdirSync(join(home, 'backups')).join(','));
+  const p = join(home, 'backups', exp[0]);
+  assert.equal(statSync(p).mode & 0o777, 0o600, '个人信息：只有 root 能读');
+  assert.equal(statSync(join(home, 'backups')).mode & 0o777, 0o700, '目录 700');
+  // #333 审查 🟢1：导出的那一段（写临时文件）在 umask 077 下跑——中间文件一出生就是 600，不是写完才改
+  assert.equal(readFileSync(join(d.bin, 'dumpumask'), 'utf8').trim(), '0077');
+  assert.match(execFileSync('gzip', ['-dc', p], { encoding: 'utf8' }), /INSERT INTO audit_log VALUES \(7\);/);
+  const dump = d.calls().split('\n').find((c) => c.includes('mysqldump'));
+  assert.match(dump, /--no-create-info --where="\$1" -ucrm_migrate crm audit_log _ at_utc >= '2026-12-22 03:00:00'$/, '只导备份时刻之后的行');
+  assert.ok(d.calls().indexOf('mysqldump') < d.calls().indexOf('DROP') || !d.calls().includes('DROP'), '删表之前导');
+  assert.match(r.stdout, new RegExp(`恢复前导出的审计（[^）]*）：${p}\\n`));
+  assert.doesNotMatch(r.stdout, /没有导出现在的审计表/);
+  // #333 复审 crm-review#62 🟢1：备份目录原来不存在（restore 自己不建目录）：导出前建好、700，导出照常
+  const dn = fakeDocker('', resolved(), { tables, dump: '-- 假的审计导出\nINSERT INTO audit_log VALUES (8);\n' });
+  const hn = tmp('crm-home-');
+  assert.equal(existsSync(join(hn, 'backups')), false);
+  const rn = restoreRun(['restore', f, '--operator', 'Amos'], sys(), dn, '旧实例已停止\n', { env: { CRM_HOME: hn } });
+  assert.equal(rn.status, 0, rn.stdout + rn.stderr);
+  assert.equal(statSync(join(hn, 'backups')).mode & 0o777, 0o700, '新建的目录 700');
+  assert.equal(readdirSync(join(hn, 'backups')).filter((x) => /^audit-before-restore-/.test(x)).length, 1);
+  // 没有 audit_log 表（太老的库）：不导、照常恢复
+  const d0 = fakeDocker();
+  const h0 = tmp('crm-home-');
+  assert.equal(restoreRun(['restore', f, '--operator', 'Amos'], sys(), d0, '旧实例已停止\n', { env: { CRM_HOME: h0 } }).status, 0);
+  assert.deepEqual(readdirSync(join(h0, 'backups')), []);
+  // 导出失败：不恢复，库没动（只停了应用、读了表清单，没有导入）
+  const d2 = fakeDocker('', resolved(), { tables, fail: 'mysqldump' });
+  const h2 = tmp('crm-home-');
+  const r2 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d2, '旧实例已停止\n', { env: { CRM_HOME: h2 } });
+  assert.equal(r2.status, 1, r2.stdout);
+  assert.match(r2.stdout, /✗ 没有恢复：备份之后的审计导出没成功，库没动/);
+  assert.ok(!d2.mysqlIn().some((x) => x.includes('restore.sql')), '没导入、没写暂停状态');
+  assert.deepEqual(readdirSync(join(h2, 'backups')), [], '不留半截文件');
+});

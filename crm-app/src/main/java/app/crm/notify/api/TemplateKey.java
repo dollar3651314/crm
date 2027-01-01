@@ -70,6 +70,9 @@ public enum TemplateKey {
       List.of("amount", "reason"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
+  // crm-batch-b#1（遗留 资金 B7，AC-01-64 告警那一半）：验证码路径（门户发码 / 核码、员工邮箱验证码）限流服务不可用。LIMITER_DOWN 的种子正文写死"出金"，V6 之后只能插新键（V79）
+  CODE_LIMITER_DOWN("CODE_LIMITER_DOWN", Audience.SECURITY, "告警：验证码限流服务不可用", "Alert: verification-code rate limiter unavailable",
+      List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
   ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
       List.of("operator", "action", "category", "email"), List.of()),
@@ -99,6 +102,10 @@ public enum TemplateKey {
   // 第 6 批 B6-10（技术方案 98 的 N13；说明书 32 的 E-46 大额审批通过、E-47 审批人当天累计跨 20,000 档、E-48 风控解除限制 / 解冻佣金）：
   // 安全类提醒，只发 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alert}）；只提醒、不拦。只读，V53 种子
   N13_ALERT("N13_ALERT", Audience.SECURITY, "安全提醒：大额审批与风控解除", "Security alert: large approvals and risk releases", List.of("what", "detail"),
+      List.of()),
+  // crm-batch-b#1（遗留部署运维第 1 条，Amos 01-01 定）：恢复数据后、确认前每小时一封的提醒，以前借用 MONITOR_ALERT，单独一个键，标题"数据已恢复，等待确认"。
+  // 收件人同运行监控"恢复数据待确认"那一项（SECURITY_ALERT_EMAILS，{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V78 种子
+  RESTORE_PENDING("RESTORE_PENDING", Audience.SECURITY, "提醒：数据已恢复，等待确认", "Alert: data restored, awaiting confirmation", List.of("level", "what", "detail"),
       List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
@@ -134,6 +141,7 @@ public enum TemplateKey {
    *   <li>{@code ALERT_LIST}：提醒邮箱里某一类现在的收件人（时钟告警发"MT5 异常"那一类，{@link TemplateMailer#alertList}）；</li>
    *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
    *   <li>{@code SECURITY_AND_SA}：安全提醒邮箱 + 全部在职超管（"系统参数被改"，#225 审查 🟡1）；</li>
+   *   <li>{@code MONITOR_ROUTE}：运行监控，按提醒项发给提醒邮箱对应那一类，部分提醒项再加安全提醒邮箱（crm-batch-b#1）；</li>
    *   <li>{@code CUSTOMER_NOTICE}：客户本人的站内信，不发邮件（B6-6 的 E-44，{@link Templates#renderNotice}）；</li>
    *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
    * </ul>
@@ -145,6 +153,8 @@ public enum TemplateKey {
       case PARAM_CHANGED -> "SECURITY_AND_SA";
       case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT, RECON_DIFF, FUND_ALERT -> "ALERT_LIST";
       case CUST_TRANSFER_RETURNED -> "CUSTOMER_NOTICE";
+      // crm-batch-b#1（遗留 通知 B2）：运行监控按提醒项发给提醒邮箱对应那一类（MT5 异常 / 出金付款异常 / 验签失败……），部分提醒项再加安全提醒邮箱（MtAlerts.raiseMonitor）
+      case MONITOR_ALERT -> "MONITOR_ROUTE";
       default -> audience.name();
     };
   }
