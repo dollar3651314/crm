@@ -2638,6 +2638,9 @@ TOOL_REPO=dollar3651314/crm
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
+# 受信分支（函数体里不直接写分支名：scripts/check-mainflow-locks.mjs 按词找函数调用，写了 main 会被当成调 main 函数）
+TOOL_BRANCHES_PROD="main"
+TOOL_BRANCHES_TEST="staging main"
 TOOL_VERIFY_USAGE="用法：sudo crm tool-verify <40 位提交号>（提交号是 40 位小写十六进制；crm update 的\"工具版本旧\"提示里有镜像标签上的那个，只当线索）"
 # 下载到文件，限大小（$3 字节）；只走 https
 tool_fetch() {
@@ -2655,7 +2658,7 @@ cmd_tool_verify() {
   local sha="${1:-}" branches b ok="" st t want have n
   [ $# -eq 1 ] && [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { say "$TOOL_VERIFY_USAGE"; exit 2; }
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm tool-verify <提交号>）"; exit 2; }
-  if [ "$(deploy_mode)" = production ]; then branches="main"; else branches="staging main"; fi
+  if [ "$(deploy_mode)" = production ]; then branches="$TOOL_BRANCHES_PROD"; else branches="$TOOL_BRANCHES_TEST"; fi
   t="$(mktemp -d)"
   TV_TMP=$t
   trap 'if [ -n "$TV_TMP" ]; then rm -rf "$TV_TMP"; fi' EXIT
