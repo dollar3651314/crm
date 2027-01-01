@@ -1409,7 +1409,7 @@ LOADTEST_FILES=(seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json
 LOADTEST_NOTE='loadtest（crm loadtest run 临时加，压完自动删）'
 # scripts/loadtest/ 的 sha256（改了脚本不改这里，deploy/crm.test.mjs 就红，并打印新清单）
 LOADTEST_SHA256='9b6bfd490b181353014bf48525843a1de97d17d59f7837ba24dc7ee597712122  seed.mjs
-48fa46e4ba08abd3e413994e5d4415793c0a640f7bb1fd1e4792296347ce55c5  run.mjs
+b122b9780718cdd9138743b74d07e5c2dc87c4988db3c2f495ba0d4fc626ddf0  run.mjs
 bc4de4a07390e49e87595da9e1091f1a277c1553e098127230312cbcf6f1075f  guard.mjs
 1eb290ab2d1073e257d083a8e3d1e8f68ee29d690335e6c0f5d57972d9a2a8b9  report.mjs
 c49ddbccef4f83dfbd9e43cd1dbb67642ea3620272b06106ff1f299aa0a7cb2d  lists.k6.js
