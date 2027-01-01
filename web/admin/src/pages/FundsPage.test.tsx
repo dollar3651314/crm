@@ -7,7 +7,7 @@ import { apiError, json, loggedIn } from '../testsupport/api';
 import { LONG } from '../testsupport/user';
 import { App } from '../App';
 import { clearListState } from '../listState';
-import { adjFields, refundBlockedText, transferFields } from './FundsPage';
+import { adjFields, refundBlockedText, transferFields, withdrawFields } from './FundsPage';
 
 // B3-5 后台「资金」页的划转列表 / 详情；权限和写操作审计由后端 TransferDbTest 管。
 vi.setConfig({ testTimeout: 20_000 });
@@ -473,4 +473,19 @@ test('第 7 批 B7-4 ②（crm-batch-b#5）首页待办"调账执行失败"点�
   render(<MemoryRouter initialEntries={['/funds?tab=adjust&status=BOGUS']}><Providers><App /></Providers></MemoryRouter>);
   await waitFor(() => expect(adjCalls()).toContain('/api/admin/funds/adjustments?size=20&span=30d'), LONG);
   expect(adjCalls().some((u) => u.includes('status='))).toBe(false);
+});
+
+test('#327 审查 crm-review#57 🟡2：出金详情逐个字段（去掉地址、进入状态不明的时间等任何一格都红）', () => {
+  const t = ((k: string) => k) as unknown as (k: string, o?: Record<string, unknown>) => string;
+  const d = {
+    txNo: 'W-1', customer: { no: 'C1', name: '张三' }, amount: '100.00', chain: 'TRC20', address: 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', payoutNo: 'P-9',
+    txHash: '0xabc', approval: { approval_no: 'AP-3' }, reason: '核实失败', manualCheckResult: 'TopUP 后台截图', createdAt: '2026-12-18T08:00:00',
+    sentAt: '2026-12-18T08:01:00.123', unknownAt: '2026-12-18T08:02:00', refundedAt: '2026-12-19T09:00:00',
+  };
+  expect(withdrawFields(t, d)).toEqual([
+    ['funds.txNo', 'W-1'], ['funds.customer', 'C1 · 张三'], ['funds.amount', '100.00'], ['funds.chain', 'TRC20'],
+    ['funds.address', 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv'], ['funds.payoutNo', 'P-9'], ['funds.wdF.txHash', '0xabc'], ['funds.wdF.approvalNo', 'AP-3'],
+    ['funds.wdF.reason', '核实失败'], ['funds.wdF.manualCheckResult', 'TopUP 后台截图'], ['funds.createdAt', '2026-12-18 08:00:00'],
+    ['funds.wdF.sentAt', '2026-12-18 08:01:00'], ['funds.wdF.unknownAt', '2026-12-18 08:02:00'], ['funds.wdF.refundedAt', '2026-12-19 09:00:00'],
+  ]);
 });

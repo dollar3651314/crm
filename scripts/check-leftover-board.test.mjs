@@ -395,3 +395,42 @@ test('#281 审查 🟡2：省掉行首竖线的表格行、"+ " 列表项、"1) 
   assert.equal(r.code, 1);
   assert.match(r.out, /资金\/crm-y-1\.MD:3/);
 });
+
+test('绕过：总表又被提交进仓库（git add 了 项目索引/遗留总表.md）——--check 退出码 1；只在本机 --write 生成、没提交的不算（crm-leftover-board-gen#1）', () => {
+  const dir = repo({ '资金/crm-a-1.md': `${HEAD}| 1 | 【A 未修】资金甲。说明 | x |\n` });
+  const err = console.error;
+  const said = [];
+  console.error = (m) => said.push(String(m));
+  try {
+    assert.equal(main(['--write', '--ref', 'staging', '--now', '2026-12-31 08:00'], dir, () => {}), 0);
+    assert.equal(main(['--check'], dir, () => {}), 0, '本机生成、没提交的不拦');
+    execFileSync('git', ['add', '--', BOARD], { cwd: dir });
+    assert.equal(main(['--check'], dir, () => {}), 1, '只 git add 没提交也拦');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'board'], { cwd: dir });
+    assert.equal(main(['--check'], dir, () => {}), 1, '提交了拦');
+    assert.ok(said.some((m) => m.includes('不许再提交') && m.includes('git rm')), said.join('\n'));
+    execFileSync('git', ['rm', '-q', '--cached', '--', BOARD], { cwd: dir });
+    assert.equal(main(['--check'], dir, () => {}), 0, 'git rm 之后通过');
+  } finally {
+    console.error = err;
+  }
+});
+
+test('--print --ref：读 ref 里的遗留文件，不看工作区（工作区改了、新加了文件都不影响），不写总表文件；--name 改显示名', () => {
+  const dir = repo({ '资金/crm-a-1.md': `${HEAD}| 1 | 【A 未修】资金甲。说明 | x |\n` });
+  const sha = execFileSync('git', ['rev-parse', '--short=8', 'staging'], { cwd: dir, encoding: 'utf8' }).trim();
+  writeFileSync(join(dir, '项目索引/遗留/资金/crm-a-1.md'), `${HEAD}| 1 | 【B 未修】工作区改的 | x |\n`);
+  writeFileSync(join(dir, '项目索引/遗留/资金/crm-new.md'), `${HEAD}| 1 | 没标 | x |\n`);
+  const out = [];
+  const w = process.stdout.write;
+  process.stdout.write = (s) => { out.push(String(s)); return true; };
+  try {
+    assert.equal(main(['--print', '--ref', 'staging', '--name', 'staging 最新', '--now', '2026-12-31 08:00'], dir, () => {}), 0);
+  } finally {
+    process.stdout.write = w;
+  }
+  const md = out.join('');
+  assert.ok(md.includes(`生成于 staging 最新 \`${sha}\`，2026-12-31 08:00 UTC。共 1 条：未修 1、已修 0、不改 0。`), md);
+  assert.ok(md.includes('资金甲') && !md.includes('工作区改的'), md);
+  assert.equal(existsSync(join(dir, BOARD)), false);
+});
