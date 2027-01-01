@@ -50,7 +50,8 @@ public class TransferRejudgeService {
   }
 
   public Map<String, Object> rejudge(AdminContext ctx, long diffId, String reason) {
-    ReconDiffs.Diff d = diffs.find(diffId);
+    // 先核数据范围（crm-batch-b#1，同出金改判）
+    ReconDiffs.Diff d = diffs.findVisible(ctx, diffId, "POST /api/admin/recon/diffs/{id}/rejudge");
     if (!handles(d)) throw new BizException(409, "DIFF_METHOD", "只有\"MT5 有、crm 没完成\"的划转差异能改判完成");
     if (!ReconDiffs.PROCESSING.equals(d.status()) || d.claimedBy() == null || d.claimedBy() != ctx.staffId()) {
       throw new BizException(409, "DIFF_NOT_MINE", "先领取这条差异，且只能由领取人处理（别人领取的、已处理的都不行），请刷新");

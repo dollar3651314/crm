@@ -356,8 +356,13 @@ public class RiskRestrictionService implements Restrictions {
     String why = checkReason(reason, "解除原因必填");
     Row peek = byIdRow(id);
     if (peek == null) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
+    // 先核数据范围（和不存在同一个 404、记越权访问），再判状态、种类、权限（crm-batch-b#1：以前先判"已经解除"，范围外的单号能按 409 探出状态）
+    if (!inScope(ctx, peek.customerId())) {
+      audit.writeAlone(new Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), DENIED_CATEGORY, "restriction", String.valueOf(id), "越权访问", null, null,
+          Map.of("api", api(routeType, true), "why", "不在数据范围"), ctx.ip(), null, false));
+      throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
+    }
     if (!"ACTIVE".equals(peek.status())) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
-    visibleCustomer(ctx, peek.customerId());
     requirePerm(ctx, peek.type(), api(routeType, true), id);
     // 禁开新账号和限制出金走同一个解除路径（/api/admin/risk/restrictions/{id}/release）
     boolean sameRoute = peek.type().equals(routeType)
@@ -495,11 +500,11 @@ public class RiskRestrictionService implements Restrictions {
     return rows.get(0);
   }
 
-  private void visibleCustomer(AdminContext ctx, long customerId) {
+  private boolean inScope(AdminContext ctx, long customerId) {
     DataScope.Clause scope = ctx.scope("c.sales_id");
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id=?", Integer.class,
         append(scope.args(), customerId));
-    if (n == null || n == 0) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
+    return n != null && n > 0;
   }
 
   private Map<String, Object> byId(long id) {
