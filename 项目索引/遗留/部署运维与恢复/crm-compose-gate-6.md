@@ -1,0 +1,8 @@
+<!-- 遗留（项目索引第 9 节）：crm-compose-gate#6 留下的（主流程通了以后再补，C166；crm-fixlist#1 汇总写入，2027-01-01）。一个派工一个文件；审查留下的写进被审那个任务的文件 -->
+<!-- split-index：这一行以下是原文 -->
+### crm-compose-gate#6 留下的（#305 审查 crm-review#39 与 12-31 测试服现场）
+| 来源 | 内容 | 现在 |
+|---|---|---|
+| #305 审查 crm-review#39 🟡 | 【B 未修】工具版本号该升时没有机器检查，可能漏升。`TOOL_SERIAL` 靠人记。`scripts/paste-block.test.mjs` 只保证它正好一行、不比目标分支小；安全相关的改动（门禁、校验、tool-verify 本身）要不要加 1 靠人记。两个 PR 用同一个序号的窗口期里，新修的漏洞和旧版同号，tool-verify 挡不住换回同号的旧工具 | 待排期：候选做法是改了 `deploy/crm` 里门禁 / 校验 / tool-verify 相关函数而 `TOOL_SERIAL` 没变就报（要先定"安全相关"怎么机器判断） |
+| 12-31 测试服现场 | 【C 未修】测试服上 `sudo crm` 报找不到命令，要写全路径 `sudo /opt/crm/crm`。原因推断是 `/opt/crm` 不在 sudo 的 `secure_path` 里（未核实）；项目地图、运维手册、工具打印的提示里有写成 `sudo crm …` 的地方，要写明全路径 | 待排期：文档和工具提示统一写 `sudo /opt/crm/crm …`（或安装时放一个 `/usr/local/sbin/crm` 链接，要另定） |
+| #305（crm-compose-gate#5 后续） | 【C 未修】第一次 `update-compose` 时没有安装记录（`.compose.sha256` 是这个功能之后才写的），一律按"不知道装的是哪一版"处理，必须加 `--overwrite-local`。首次过渡的步骤（先 `--diff` 看差别、确认本机没手工改过、再 `--overwrite-local --confirm`）没写进文档 | 待排期：写进项目地图"更新编排文件"一节和运维手册 |
