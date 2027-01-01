@@ -13,9 +13,29 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration
 class KycUploadConfig {
+  /** 三个数的取值范围（crm-a-batch#1#9，#304 审查 🟢3）：写成 0、负数或离谱的值拒绝启动，不悄悄关掉保护或断掉所有上传 */
+  static final long MAX_SECONDS_MIN = 2, MAX_SECONDS_MAX = 3600, MIN_BPS_MAX = 100L * 1024 * 1024;
+
+  /**
+   * 启动时核对：总时长 2～3600 秒（PortalHttpTest 用 6 秒测"太慢被断"）；宽限期 ≥ 1 秒且小于总时长；最低平均速度 1 字节 / 秒～100 MB / 秒。不对抛 {@link IllegalStateException}（crm-app 起不来，
+   * 日志写明是哪个环境变量），比"0 = 每个上传一开始就被断"或"总时长 0 秒"上线后才发现好。
+   */
+  static void check(long maxSeconds, long graceSeconds, long minBytesPerSecond) {
+    if (maxSeconds < MAX_SECONDS_MIN || maxSeconds > MAX_SECONDS_MAX) {
+      throw new IllegalStateException("CRM_KYC_UPLOAD_MAX_SECONDS 要在 " + MAX_SECONDS_MIN + "～" + MAX_SECONDS_MAX + " 秒（现在 " + maxSeconds + "）");
+    }
+    if (graceSeconds < 1 || graceSeconds >= maxSeconds) {
+      throw new IllegalStateException("CRM_KYC_UPLOAD_GRACE_SECONDS 要 ≥ 1 秒且小于 CRM_KYC_UPLOAD_MAX_SECONDS（现在 " + graceSeconds + " / " + maxSeconds + "）");
+    }
+    if (minBytesPerSecond < 1 || minBytesPerSecond > MIN_BPS_MAX) {
+      throw new IllegalStateException("CRM_KYC_UPLOAD_MIN_BYTES_PER_SECOND 要在 1～" + MIN_BPS_MAX + " 字节 / 秒（现在 " + minBytesPerSecond + "）");
+    }
+  }
+
   @Bean
   WebServerFactoryCustomizer<TomcatServletWebServerFactory> slowKycUpload(@Value("${crm.kyc.upload.max-seconds}") long maxSeconds,
       @Value("${crm.kyc.upload.grace-seconds}") long graceSeconds, @Value("${crm.kyc.upload.min-bytes-per-second}") long minBytesPerSecond) {
+    check(maxSeconds, graceSeconds, minBytesPerSecond);
     return f -> f.addEngineValves(new SlowUploadValve(maxSeconds, graceSeconds, minBytesPerSecond));
   }
 }

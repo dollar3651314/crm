@@ -32,7 +32,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>A1 不接受的国家 / 地区（注册、KYC 提交共用，原 {@code CRM_EXCLUDED_COUNTRIES}）；</li>
  *   <li>A2 每个客户最多几个交易账号（原 {@code MtOpenService.ACCOUNT_LIMIT = 5}）；</li>
  *   <li>A3 安全提醒 N13 的单笔大额门槛和审批人当天累计每档（原 {@code LargeAmountAlerts} 的 5,000 / 20,000）；</li>
- *   <li>A4 审批领取多少分钟没处理自动放回（原 {@code CRM_APPROVAL_CLAIM_MINUTES}）。</li>
+ *   <li>A4 审批领取多少分钟没处理自动放回（原 {@code CRM_APPROVAL_CLAIM_MINUTES}）；</li>
+ *   <li>注册按来源地址每小时 / 每天的上限（crm-a-batch#1#9，#304 审查 🟡1：所有国家都能注册以后，运营商共享地址、推介会会挡到真客户，
+ *       要能马上调、不用改 .env 重启；原 {@code CRM_REGISTER_IP_PER_HOUR} / {@code CRM_REGISTER_IP_PER_DAY}）。每小时的不能大于每天的，改哪一个都按另一个现在的值核。</li>
  * </ul>
  *
  * <p><b>后台的值为准</b>：读的时候先看 {@code sys_param} 这一行，有、而且读得懂就用它；没有（或被手工 SQL 写坏）才退回 .env / 代码里的默认值。
@@ -64,8 +66,10 @@ public class SystemParams {
   public static final String LARGE_AMOUNT = "alert.large-amount";
   public static final String LARGE_TIER = "alert.large-tier";
   public static final String CLAIM_MINUTES = "approval.claim-minutes";
+  public static final String REGISTER_IP_PER_HOUR = "registration.ip-per-hour";
+  public static final String REGISTER_IP_PER_DAY = "registration.ip-per-day";
   /** 页面上的顺序 */
-  public static final List<String> KEYS = List.of(EXCLUDED_COUNTRIES, ACCOUNT_LIMIT, LARGE_AMOUNT, LARGE_TIER, CLAIM_MINUTES);
+  public static final List<String> KEYS = List.of(EXCLUDED_COUNTRIES, ACCOUNT_LIMIT, LARGE_AMOUNT, LARGE_TIER, CLAIM_MINUTES, REGISTER_IP_PER_HOUR, REGISTER_IP_PER_DAY);
 
   public static final int DEFAULT_ACCOUNT_LIMIT = 5;
   public static final BigDecimal DEFAULT_LARGE_AMOUNT = new BigDecimal("5000.00");
@@ -74,6 +78,12 @@ public class SystemParams {
   public static final int ACCOUNT_LIMIT_MAX = 20;
   public static final int CLAIM_MINUTES_MIN = 1;
   public static final int CLAIM_MINUTES_MAX = 1440;
+  /** 注册按地址上限的范围：至少 1（0 = 谁都注册不了，要停注册用应急开关）；上限够推介会、大的共享出口用 */
+  public static final int REGISTER_IP_MIN = 1;
+  public static final int REGISTER_IP_HOUR_MAX = 10_000;
+  public static final int REGISTER_IP_DAY_MAX = 100_000;
+  /** 每小时大于每天时 400 PARAM_INVALID 带的 reason（前端按它取文案） */
+  public static final String HOUR_OVER_DAY = "HOUR_OVER_DAY";
   /** 金额上限（approval_day_total.total、资金金额列都是 DECIMAL(18,2)） */
   public static final BigDecimal AMOUNT_MAX = app.crm.common.money.Amounts.MAX;
   /** 原因最多几个字（audit_log.reason 是 VARCHAR(500)；控制字符、看不见的字由后台接口的 Reasons 先挡） */
@@ -98,6 +108,8 @@ public class SystemParams {
   private final TransactionTemplate tx;
   private final String envCountries;
   private final int envClaimMinutes;
+  private final int envRegisterPerHour;
+  private final int envRegisterPerDay;
   private final boolean importEnv;
   /** 不接受的国家能不能是空：非生产 profile 才行（和 ProductionGuard 对 CRM_EXCLUDED_COUNTRIES 的要求一致） */
   private final boolean allowEmptyCountries;
@@ -109,8 +121,16 @@ public class SystemParams {
   public SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm,
       @Value("${crm.registration.excluded-countries:}") String envCountries,
       @Value("${crm.approval.claim-minutes:30}") int envClaimMinutes,
+      @Value("${crm.portal.register.ip-per-hour:10}") int envRegisterPerHour,
+      @Value("${crm.portal.register.ip-per-day:30}") int envRegisterPerDay,
       @Value("${crm.params.import-env:true}") boolean importEnv, Environment env) {
-    this(params, audit, txm, envCountries, envClaimMinutes, importEnv, env != null && (!ProductionGuard.isProduction(env) || countriesNone(envCountries)));
+    this(params, audit, txm, envCountries, envClaimMinutes, envRegisterPerHour, envRegisterPerDay, importEnv,
+        env != null && (!ProductionGuard.isProduction(env) || countriesNone(envCountries)));
+  }
+
+  /** 同上，注册按地址上限用默认 10 / 30（单元用例用，不经 Spring） */
+  public SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, boolean importEnv, Environment env) {
+    this(params, audit, txm, envCountries, envClaimMinutes, 10, 30, importEnv, env);
   }
 
   /** .env 是不是明确写了 NONE（不排除任何国家；大小写、前后空白不计） */
@@ -120,7 +140,19 @@ public class SystemParams {
 
   SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, boolean importEnv,
       boolean allowEmptyCountries) {
+    this(params, audit, txm, envCountries, envClaimMinutes, 10, 30, importEnv, allowEmptyCountries);
+  }
+
+  SystemParams(SysParams params, Audit audit, PlatformTransactionManager txm, String envCountries, int envClaimMinutes, int envRegisterPerHour,
+      int envRegisterPerDay, boolean importEnv, boolean allowEmptyCountries) {
     if (envClaimMinutes < CLAIM_MINUTES_MIN) throw new IllegalStateException("crm.approval.claim-minutes 至少 1 分钟");
+    // 注册按地址上限（crm-a-batch#1#9）：.env 的值写错（0、负数、每小时大于每天、超范围）拒绝启动，不悄悄改成别的
+    if (envRegisterPerHour < REGISTER_IP_MIN || envRegisterPerHour > REGISTER_IP_HOUR_MAX || envRegisterPerDay < envRegisterPerHour || envRegisterPerDay > REGISTER_IP_DAY_MAX) {
+      throw new IllegalStateException("CRM_REGISTER_IP_PER_HOUR 要在 " + REGISTER_IP_MIN + "～" + REGISTER_IP_HOUR_MAX + "、CRM_REGISTER_IP_PER_DAY 要 ≥ 每小时的且 ≤ "
+          + REGISTER_IP_DAY_MAX + "（现在 " + envRegisterPerHour + " / " + envRegisterPerDay + "）");
+    }
+    this.envRegisterPerHour = envRegisterPerHour;
+    this.envRegisterPerDay = envRegisterPerDay;
     this.params = params;
     this.audit = audit;
     this.tx = txm == null ? null : new TransactionTemplate(txm);
@@ -167,6 +199,18 @@ public class SystemParams {
     return v != null ? v : envClaimMinutes;
   }
 
+  /** 同一来源地址每小时最多注册成功几个（后台为准，没有退回 .env；读 1 秒缓存，后台改了马上生效） */
+  public int registerIpPerHour() {
+    Integer v = intOrNull(admin(REGISTER_IP_PER_HOUR), REGISTER_IP_MIN, REGISTER_IP_HOUR_MAX);
+    return v != null ? v : envRegisterPerHour;
+  }
+
+  /** 同一来源地址每天（UTC）最多注册成功几个；不会小于每小时的（手工 SQL 写反了按每小时的算） */
+  public int registerIpPerDay() {
+    Integer v = intOrNull(admin(REGISTER_IP_PER_DAY), REGISTER_IP_MIN, REGISTER_IP_DAY_MAX);
+    return Math.max(v != null ? v : envRegisterPerDay, registerIpPerHour());
+  }
+
   /** 页面上的全部参数（按 {@link #KEYS} 的顺序） */
   public List<Item> list() {
     Map<String, SysParams.Row> rows = rows(true);
@@ -200,6 +244,7 @@ public class SystemParams {
     if (why.length() > REASON_MAX) throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + REASON_MAX + " 个字");
     String value = emptyCountries(key, raw) ? checkEmpty(confirmEmpty) : normalize(key, raw);
     tx.executeWithoutResult(s -> {
+      checkHourDay(key, value);
       // 事务里直接读库（不走 1 秒缓存）：版本号对得上才写，读到的就是保存那一刻的真实值，审计的"改前"用它
       SysParams.Row r = params.getAll(List.of(key)).get(key);
       long now = r == null ? 0 : r.version();
@@ -222,6 +267,22 @@ public class SystemParams {
     });
     invalidate();
     return list().stream().filter(i -> i.key().equals(key)).findFirst().orElseThrow();
+  }
+
+  /** 每小时的注册上限不能大于每天的：改哪一个都按另一个现在生效的值（直接读库、不走缓存）核 */
+  private void checkHourDay(String key, String value) {
+    if (!REGISTER_IP_PER_HOUR.equals(key) && !REGISTER_IP_PER_DAY.equals(key)) return;
+    invalidate();
+    int hour = REGISTER_IP_PER_HOUR.equals(key) ? Integer.parseInt(value) : registerIpPerHour();
+    int day = REGISTER_IP_PER_DAY.equals(key) ? Integer.parseInt(value) : registerIpDayRaw();
+    if (hour > day) {
+      throw invalid(key, "每小时的注册上限（" + hour + "）不能大于每天的（" + day + "）", Map.of("reason", HOUR_OVER_DAY, "hour", hour, "day", day));
+    }
+  }
+
+  private int registerIpDayRaw() {
+    Integer v = intOrNull(admin(REGISTER_IP_PER_DAY), REGISTER_IP_MIN, REGISTER_IP_DAY_MAX);
+    return v != null ? v : envRegisterPerDay;
   }
 
   /** 是不是要把不接受的国家设成空（不排除任何国家） */
@@ -277,6 +338,16 @@ public class SystemParams {
       case CLAIM_MINUTES -> {
         Integer n = intOrNull(v, CLAIM_MINUTES_MIN, CLAIM_MINUTES_MAX);
         if (n == null) throw invalid(key, "领取自动放回要填 " + CLAIM_MINUTES_MIN + "～" + CLAIM_MINUTES_MAX + " 分钟的整数", Map.of());
+        return Integer.toString(n);
+      }
+      case REGISTER_IP_PER_HOUR -> {
+        Integer n = intOrNull(v, REGISTER_IP_MIN, REGISTER_IP_HOUR_MAX);
+        if (n == null) throw invalid(key, "每小时注册上限要填 " + REGISTER_IP_MIN + "～" + REGISTER_IP_HOUR_MAX + " 的整数", Map.of());
+        return Integer.toString(n);
+      }
+      case REGISTER_IP_PER_DAY -> {
+        Integer n = intOrNull(v, REGISTER_IP_MIN, REGISTER_IP_DAY_MAX);
+        if (n == null) throw invalid(key, "每天注册上限要填 " + REGISTER_IP_MIN + "～" + REGISTER_IP_DAY_MAX + " 的整数", Map.of());
         return Integer.toString(n);
       }
       default -> throw new BizException(404, "PARAM_NOT_FOUND", "没有这个系统参数");
@@ -335,13 +406,15 @@ public class SystemParams {
       case LARGE_AMOUNT -> DEFAULT_LARGE_AMOUNT.toPlainString();
       case LARGE_TIER -> DEFAULT_LARGE_TIER.toPlainString();
       case CLAIM_MINUTES -> Integer.toString(envClaimMinutes);
+      case REGISTER_IP_PER_HOUR -> Integer.toString(envRegisterPerHour);
+      case REGISTER_IP_PER_DAY -> Integer.toString(envRegisterPerDay);
       default -> throw new IllegalArgumentException(key);
     };
   }
 
   private Source fallbackSource(String key) {
     return switch (key) {
-      case EXCLUDED_COUNTRIES, CLAIM_MINUTES -> Source.ENV;
+      case EXCLUDED_COUNTRIES, CLAIM_MINUTES, REGISTER_IP_PER_HOUR, REGISTER_IP_PER_DAY -> Source.ENV;
       default -> Source.DEFAULT;
     };
   }

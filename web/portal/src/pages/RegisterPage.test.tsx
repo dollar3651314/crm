@@ -195,6 +195,24 @@ test('发码 429 → 按 retryAfter 取分钟、按钮倒计时置灰；发码 5
   await waitFor(() => expect(screen.getByTestId('form-error')).toHaveTextContent('系统繁忙，你的资料没有提交，请稍后再试'));
 });
 
+test('crm-a-batch#1#6 同一网络注册太多（429 REGISTER_IP_LIMITED）：讲清是"这个网络注册的账号太多"，2 小时内按分钟、更久按小时；中英文都对', async () => {
+  backend({
+    'POST /api/portal/auth/code': { status: 429, body: { code: 'REGISTER_IP_LIMITED', window: 'hour', retryAfter: 1500 } },
+    'POST /api/portal/auth/register': { status: 429, body: { code: 'REGISTER_IP_LIMITED', window: 'day', retryAfter: 50000 } },
+  });
+  renderAt('/register');
+  await fill();
+  await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
+  await waitFor(() => expect(screen.getByTestId('form-error')).toHaveTextContent('这个网络注册的账号太多了，请 25 分钟后再试'));
+  await userEvent.type(screen.getByLabelText('验证码'), '123456');
+  await userEvent.type(screen.getByLabelText('密码'), 'Passw0rd!x');
+  await userEvent.click(screen.getByRole('button', { name: /^注\s?册$/ }));
+  await waitFor(() => expect(screen.getByTestId('form-error')).toHaveTextContent('这个网络注册的账号太多了，请 14 小时后再试'));
+  await i18n.changeLanguage('en');
+  await userEvent.click(screen.getByRole('button', { name: 'Sign up' }));
+  await waitFor(() => expect(screen.getByTestId('form-error')).toHaveTextContent('Too many accounts have been registered from this network. Try again in 14 h'));
+});
+
 test('AC-01-05 邮箱已注册：提示里带"去登录"链接（预填邮箱）；网络断开提示内容还在', async () => {
   let n = 0;
   const calls = backend({ 'POST /api/portal/auth/code': () => (++n === 1 ? { status: 409, body: { code: 'EMAIL_TAKEN' } } : { body: {} }) });
