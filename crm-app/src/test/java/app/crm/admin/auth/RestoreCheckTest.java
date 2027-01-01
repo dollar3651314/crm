@@ -510,7 +510,8 @@ class RestoreCheckTest extends ApprovalTestSupport {
     assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("对不上");
     long a0 = audits();
     post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
-        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"))
+        .andExpect(jsonPath("$.reason").value("MISMATCH"));
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
     assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
     assertThat(checks(w.id())).isZero();
@@ -532,7 +533,8 @@ class RestoreCheckTest extends ApprovalTestSupport {
     assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("TopUP 已付款");
     long a0 = audits();
     post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
-        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"))
+        .andExpect(jsonPath("$.reason").value("PAID_DIFF"));
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
     assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
     assertThat(checks(w.id())).isZero();
@@ -541,7 +543,7 @@ class RestoreCheckTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("#157 🟡3 数据范围：只看名下的员工（有 ZJ-06）→ 名下外的单不在页上，下结论 / 标已核对 404，不改单、不记核对、不记审计；名下的看得到")
+  @DisplayName("#157 🟡3 数据范围：只看名下的员工（有 ZJ-06）→ 名下外的单不在页上，下结论 / 标已核对 404，不改单、不记核对、不记业务审计（各记一条越权访问，crm-batch-b#3）；名下的看得到")
   void dataScope() throws Exception {
     Who f = who("fn", "财务F1");
     long c = customer("1000.00");
@@ -565,7 +567,10 @@ class RestoreCheckTest extends ApprovalTestSupport {
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
     assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
     assertThat(checks(w.id()) + checks(approving.id())).isZero();
-    assertThat(audits()).as("审计不变").isEqualTo(a0);
+    // crm-batch-b#3（#328 审查 🟢2）：范围外、存在的单各记一条"越权访问"（和出金详情、划转、对账差异同一口径），业务审计照旧不记
+    assertThat(audits()).as("只多了两条越权访问，没有业务审计").isEqualTo(a0 + 2);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问' AND object_type = 'fund_tx' AND object_id IN (?, ?)", s.id(),
+        String.valueOf(w.id()), String.valueOf(approving.id()))).as("下结论、标已核对各一条越权访问").isEqualTo(2);
     jdbc.update("UPDATE customer SET sales_id = ? WHERE id IN (?, ?)", s.id(), c, c2);
     JsonNode mine = getOk(BASE, own);
     assertThat(row(mine, "withdrawals", w.id())).as("名下的看得到").isNotNull();
