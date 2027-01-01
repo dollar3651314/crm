@@ -344,9 +344,10 @@ public class RestoreCheckService {
       after.put("gateAt", wall(gate));
       if (PAID.equals(v)) after.put("txHash", hash);
       audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "核对结论", before, after, null, ctx.ip(), memo, true));
+      // 资金 1 / 通知 1 第一步：站内信、发件箱和结论同一事务（客户行第一步已锁，规则 15 #11），写失败整个结论回滚
+      if (PAID.equals(v)) payouts.writeDone(locked, hash);
+      if (FAILED.equals(v)) payouts.writeRefunded(locked, "TopUP 付款未成功（恢复数据后财务核对）", null);
     });
-    if (PAID.equals(v)) payouts.notifyDoneAfterCommit(row, hash);
-    if (FAILED.equals(v)) payouts.notifyRefundedAfterCommit(row, "TopUP 付款未成功（恢复数据后财务核对）", false);
     return page(ctx);
   }
 
