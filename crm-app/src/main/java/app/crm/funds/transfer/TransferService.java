@@ -341,7 +341,7 @@ public class TransferService {
   /**
    * 状态不明只按单号查，不重发；找到金额一致就改 DONE，满 30 分钟查不到转 MANUAL。
    * 由调度器每 5 分钟跑。
-   * <p>crm-batch-b#1（遗留 资金 B5）：状态不明和待人工分开两个查询、各自最多 {@value #RESOLVE_BATCH} 张，状态不明的先查；
+   * <p>crm-batch-b#1（遗留 资金 B5）：状态不明和待人工分开两个查询、各自最多 {@value #RESOLVE_BATCH} 张（两组各取各的名额，谁先查不影响结果）；
    * 以前合在一个 {@code ORDER BY id LIMIT 200} 里，没人处理的旧待人工单占满名额，新的状态不明单要排到很多轮以后
    */
   public int resolveUnknown() {
