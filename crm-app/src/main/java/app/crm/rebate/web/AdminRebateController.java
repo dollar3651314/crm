@@ -37,10 +37,10 @@ public class AdminRebateController {
   }
 
   /** 一格上限（页面一行） */
-  public record CellBody(String group, String symbolGroup, String symbol, BigDecimal cap) {}
+  public record CellBody(String group, String symbolGroup, String symbol, @tools.jackson.databind.annotation.JsonDeserialize(using = app.crm.common.money.Amounts.Strict.class) BigDecimal cap) {}
 
   /** 一格一人的每手额度；rate 为空 = 没填 */
-  public record RateBody(String group, String symbolGroup, String symbol, long ib, BigDecimal rate) {}
+  public record RateBody(String group, String symbolGroup, String symbol, long ib, @tools.jackson.databind.annotation.JsonDeserialize(using = app.crm.common.money.Amounts.Strict.class) BigDecimal rate) {}
 
   public record ChainBody(long bottomIbId, List<RateBody> rates) {}
 

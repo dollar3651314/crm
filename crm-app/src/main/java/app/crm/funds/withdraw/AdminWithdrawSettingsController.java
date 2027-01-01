@@ -15,7 +15,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/settings/withdraw")
 public class AdminWithdrawSettingsController {
-  public record Update(Boolean enabled, BigDecimal min, BigDecimal maxPerTx, BigDecimal maxPerDay,
+  /** 三个金额字段按严格写法解析（crm-accept-fix#1，{@link app.crm.common.money.Amounts.Strict}） */
+  public record Update(Boolean enabled, @tools.jackson.databind.annotation.JsonDeserialize(using = app.crm.common.money.Amounts.Strict.class) BigDecimal min, @tools.jackson.databind.annotation.JsonDeserialize(using = app.crm.common.money.Amounts.Strict.class) BigDecimal maxPerTx,
+      @tools.jackson.databind.annotation.JsonDeserialize(using = app.crm.common.money.Amounts.Strict.class) BigDecimal maxPerDay,
       Integer makeupHoldHours, Integer ratePerMinute, Integer emailChangeHoldHours, String reason) {}
 
   private final WithdrawSettings settings;

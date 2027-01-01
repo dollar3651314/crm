@@ -48,5 +48,6 @@ public class AdminAdjustmentsController {
   }
 
   /** walletKind：空 = 主钱包；COMMISSION = 佣金钱包（B5-8，同一地址加钱包种类参数） */
-  public record CreateBody(String customerNo, String direction, BigDecimal amount, String source, Long reconDiffId, String reason, String walletKind) {}
+  /** amount 按严格写法解析（crm-accept-fix#1，{@link app.crm.common.money.Amounts.Strict}） */
+  public record CreateBody(String customerNo, String direction, @tools.jackson.databind.annotation.JsonDeserialize(using = app.crm.common.money.Amounts.Strict.class) BigDecimal amount, String source, Long reconDiffId, String reason, String walletKind) {}
 }

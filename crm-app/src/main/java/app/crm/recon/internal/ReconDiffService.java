@@ -160,8 +160,9 @@ public class ReconDiffService {
       String v = q.strip();
       if (v.length() > 64) throw new BizException(400, "BAD_FILTER", "关键字最多 64 字");
       // 关联号整串相等，或"deal号:IB号"里前半段的 deal 号；客户号整串相等（不做模糊搜索，免得 % _ 当通配）
-      where.append(" AND (d.ref_no=? OR d.ref_no LIKE CONCAT(?, ':%') OR c.customer_no=?)");
-      String esc = v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+      // 转义符用 !（crm-accept-fix#1 🟢1，同 Like）
+      where.append(" AND (d.ref_no=? OR d.ref_no LIKE CONCAT(?, ':%')" + app.crm.common.web.Like.ESCAPE + " OR c.customer_no=?)");
+      String esc = app.crm.common.web.Like.escape(v);
       args.add(v);
       args.add(esc);
       args.add(v);

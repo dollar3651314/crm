@@ -20,6 +20,14 @@ public final class Like {
     int n = s.codePointCount(0, s.length());
     if (n < minLen) throw new BizException(400, "BAD_KEYWORD", "关键字至少 " + minLen + " 个字", java.util.Map.<String, Object>of("min", minLen));
     if (n > MAX) throw new BizException(400, "BAD_KEYWORD", "关键字最多 " + MAX + " 个字", java.util.Map.<String, Object>of("max", MAX));
-    return "%" + s.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+    return "%" + escape(s) + "%";
+  }
+
+  /**
+   * 只转义（% _ ! 按字面意思找），不加通配、不查长度：给"前缀匹配"这类自己拼 % 的地方用（crm-accept-fix#1 🟢1：客户列表按姓名前缀搜、
+   * MT 账号关键字、IB 列表、对账差异关联号以前没转义，或用的是反斜杠）。SQL 照样写 {@code LIKE ?} + {@link #ESCAPE}
+   */
+  public static String escape(String s) {
+    return s.replace("!", "!!").replace("%", "!%").replace("_", "!_");
   }
 }

@@ -195,11 +195,9 @@ public class IbApplyService {
           v.add(null);
           continue;
         }
-        try {
-          v.add(new BigDecimal(x.strip()));
-        } catch (NumberFormatException e) {
-          throw new BizException(400, "AMOUNT_INVALID", "额度要填数字");
-        }
+        // 严格写法（crm-accept-fix#1：科学计数、全角数字都拒），提示照旧
+        if (!app.crm.common.money.Amounts.wellFormed(x.strip())) throw new BizException(400, "AMOUNT_INVALID", "额度要填数字");
+        v.add(new BigDecimal(x.strip()));
       }
       out.add(new NewIbQuota.Row(new NewIbQuota.Cell(r.group(), r.symbolGroup(), r.symbol()), null, v));
     }

@@ -90,12 +90,9 @@ public class PortalTransferController {
     }
   }
 
+  /** 严格写法（crm-accept-fix#1：科学计数、全角数字都拒，400 AMOUNT_INVALID reason=FORMAT） */
   private static BigDecimal amount(String s) {
-    try {
-      return new BigDecimal(s);
-    } catch (RuntimeException e) {
-      throw new app.crm.common.error.BizException(400, "AMOUNT_INVALID", "金额格式不对");
-    }
+    return app.crm.common.money.Amounts.parse(s);
   }
 
   private static Map<String, Object> result(FundTx f) {

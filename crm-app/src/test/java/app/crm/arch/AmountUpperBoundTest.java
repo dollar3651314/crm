@@ -30,8 +30,6 @@ class AmountUpperBoundTest {
 
   private static Map<String, String> exempt() {
     Map<String, String> m = new TreeMap<>();
-    m.put("app.crm.common.param.SystemParams.moneyOrNull(java.lang.String, boolean)",
-        "系统参数的金额：和 AMOUNT_MAX 比（读字段，不是方法调用，这里看不到；AMOUNT_MAX 就是 Amounts.MAX，AmountsTest 核对）");
     m.put("app.crm.mtsync.api.MtGatewayClient.tradeBalance(long, java.math.BigDecimal, java.lang.String, boolean)",
         "发给 MT5 网关的带符号金额，来自已经建好的资金单（入口查过上限）；这里只查不是 0、两位小数");
     m.put("app.crm.rebate.internal.Cells.money(java.math.BigDecimal, java.lang.String)",

@@ -176,10 +176,11 @@ public class CustomerProfileService {
     if (q != null && !q.isBlank()) {
       // 🟢4：客户号精确；姓名只做前缀（邮箱只在有 KH-02 时另走专用查询，不在列表模糊搜）
       String key = q.strip();
-      where.append(" AND (c.customer_no = ? OR c.name LIKE ?)");
+      where.append(" AND (c.customer_no = ? OR c.name LIKE ?" + app.crm.common.web.Like.ESCAPE + ")");
       // 客户号先规范化（小写、全角、分段空格、O/I/L 都认，crm-regression-fix-b#1 第 5 项）；认不出就按原样比（旧号、半截号查不到也不报错）
       args.add(app.crm.customer.api.CustomerNo.normalize(key).orElse(key));
-      args.add(key + "%");
+      // 姓名里的 % _ 按字面找（crm-accept-fix#1 🟢1：以前搜 "%" 等于不筛、"_" 匹配任意一个字）
+      args.add(app.crm.common.web.Like.escape(key) + "%");
     }
     if (status != null && !status.isBlank()) {
       where.append(" AND c.status = ?");
