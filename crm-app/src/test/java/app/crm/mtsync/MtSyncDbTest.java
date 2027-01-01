@@ -438,6 +438,9 @@ class MtSyncDbTest {
       assertThat(count("SELECT COUNT(*) FROM mt_account WHERE missing_since IS NOT NULL")).as("9 个都标取不到").isEqualTo(9);
       assertThat(jdbc.queryForList("SELECT CONCAT(level, ' ', category, ' ', status) FROM mt_alert", String.class)).containsExactly("HIGH SYNC_COUNT OPEN");
       assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert", String.class)).contains("拉到 0 个账号").contains("crm 里 9 个").contains("未同步 / 取不到");
+      // crm-review#50 🟢1：后台已改标"MT5 缺失"，正文不能再写"门户和后台都显示未同步"
+      assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert", String.class)).contains("后台标\"MT5 缺失\"，门户余额显示\"未同步 / 取不到\"").doesNotContain("门户和后台");
+      assertThat(jdbc.queryForObject("SELECT body_en FROM mt_alert", String.class)).contains("the admin marks them \"Missing in MT5\"");
       assertThat(count("SELECT COUNT(*) FROM mt_alert WHERE mailed_at IS NOT NULL")).isEqualTo(1);
       assertThat(guardMails("MT5 同步账号数异常")).as("安全收件人收到高级提醒").isEqualTo(1);
       assertThat(sync.accountsOf(0L)).isEmpty();
@@ -513,6 +516,9 @@ class MtSyncDbTest {
       assertThat(jdbc.queryForList("SELECT CONCAT(level, ' ', category, ' ', status, ' ', title_zh) FROM mt_alert", String.class))
           .containsExactly("HIGH MT5_GONE OPEN MT5 里找不到 1 个账号：" + gone);
       assertThat(guardMails("MT5 里找不到 1 个账号：" + gone)).isEqualTo(1);
+      // crm-batch-b#1（Amos 01-01 定）：后台标成"MT5 缺失"、提醒运维、不自动删除；正文写明
+      assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE category = 'MT5_GONE'", String.class)).contains("后台标成\"MT5 缺失\"").contains("不自动删除");
+      assertThat(jdbc.queryForObject("SELECT body_en FROM mt_alert WHERE category = 'MT5_GONE'", String.class)).contains("\"Missing in MT5\"").contains("not deleted automatically");
       LocalDateTime since = jdbc.queryForObject("SELECT missing_since FROM mt_account WHERE login=?", LocalDateTime.class, gone);
 
       assertThat(sync.sync("SCHEDULE").result()).isEqualTo("OK");
