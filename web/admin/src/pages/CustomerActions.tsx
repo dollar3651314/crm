@@ -169,7 +169,10 @@ export function UnbanModal({ open, customerId, name, onCancel, onDone }: { open:
     if (!open) return;
     setInfo(null);
     setError('');
-    api<DisableInfo>(`/api/admin/customers/${customerId}/disable-info`).then(setInfo, (e) => setError(errorText(t, e)));
+    // crm-latest-request#2：换了客户 / 关了再开时，上一次的回应后回来不写
+    let live = true;
+    api<DisableInfo>(`/api/admin/customers/${customerId}/disable-info`).then((v) => { if (live) setInfo(v); }, (e) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [open, customerId, t]);
   const back = info ? t(info.verified ? 'cust.b.backVerified' : 'cust.b.backRegistered') : '';
   return (

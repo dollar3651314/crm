@@ -140,3 +140,90 @@ test('日结单：进页面那次后回来，不盖掉近 7 天的结果', async
     newRows: [rowOf('STL-NEW-2', 2, { fundTxNo: 'STL-NEW-2', serverDay: '2027-01-05', status: 'CREDITED', deals: 1, lots: '1.00', repaid: '0.00', lateDeals: 0, settledAtUtc: '2027-01-05T22:20:00' })],
     oldMark: /STL-OLD-1/, newMark: /STL-NEW-2/, stats: { settlements: 1, amount: '1.00', frozen: 0 } });
 });
+
+// ---- crm-latest-request#2（审查 #44 🟡2：每个换掉的文件 / 加载函数至少一条） ----
+
+test('IB 管理 › 换上级单（IbTreePage 的 OrderList）：进页面那次（不筛）后回来，不盖掉按状态筛的结果', async () => {
+  const user = setupUser();
+  await race({
+    path: '/ibtree?tab=orders', list: '/api/admin/ib/move-orders?', old: (u) => !u.includes('status='), fresh: has('status=APPROVED'),
+    change: async () => {
+      await user.click(await screen.findByRole('combobox', { name: '单据状态' }, LONG));
+      await user.click(await screen.findByTitle('已生效', {}, LONG));
+    },
+    oldRows: [rowOf('MOV-OLD-1', 1, { no: 'MOV-OLD-1', oldParentNo: 'C-1', newParentNo: 'C-5', withSubtree: false, approvalId: null })],
+    newRows: [rowOf('MOV-NEW-2', 2, { no: 'MOV-NEW-2', status: 'APPROVED', oldParentNo: 'C-1', newParentNo: 'C-5', withSubtree: false, approvalId: null })],
+    oldMark: /MOV-OLD-1/, newMark: /MOV-NEW-2/,
+  });
+});
+
+test('跳过·数据不完整（SkippedTab）：进页面那次后回来，不盖掉按账号查的结果', async () => {
+  const user = setupUser();
+  const sk = (deal: number, login: number) => ({ deal, login, symbol: 'EURUSD', lots: '1.00', timeUtc: '2027-01-05T09:56:00', timeServer: '2027-01-05T11:56:00', serverOffset: 2, dstHour: false, serverDay: '2027-01-05' });
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  let first = 0;
+  stub([
+    [(u) => u === '/api/admin/commission/skipped-deals?size=20&login=880009', () => json({ items: [sk(7009, 880009)], total: 1, size: 20, next: null })],
+    [(u) => u === '/api/admin/commission/skipped-deals?size=20', () => { first += 1; return first === 1 ? gate.then(() => json({ items: [sk(7001, 880001)], total: 1, size: 20, next: null })) : json({ items: [sk(7001, 880001)], total: 1, size: 20, next: null }); }],
+  ]);
+  render(<MemoryRouter initialEntries={['/commission?tab=skipped']}><Providers><App /></Providers></MemoryRouter>);
+  await waitFor(() => expect(first).toBe(1), LONG);
+  await user.type((await screen.findAllByLabelText('交易账号', {}, LONG))[0], '880009');
+  await user.click(screen.getByRole('button', { name: '查询' }));
+  expect(await screen.findByTestId('recalc-7009', {}, LONG)).toBeInTheDocument();
+  release();
+  await settle();
+  expect(screen.getByTestId('recalc-7009')).toBeInTheDocument();
+  expect(screen.queryByTestId('recalc-7001')).toBeNull();
+});
+
+// ---- 🟢1：超 12 个月的分支要自己清 loading（在途的旧请求作废了，它的 finally 不再清） ----
+/** 第一次请求正常回，之后的请求压住，直到 release（造"切到自定义时还有一个请求在途"） */
+function hangAfterFirst(body: () => object) {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  let n = 0;
+  return { handler: () => { n += 1; return n === 1 ? json(body()) : gate.then(() => json(body())); }, release: () => release(), calls: () => n };
+}
+async function pickTooLong(user: ReturnType<typeof setupUser>) {
+  await pickSpan('自定义')(user);
+  const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+  await user.click(start);
+  await user.type(start, '2025-01-01');
+  const end = screen.getByPlaceholderText('结束日期');
+  await user.click(end);
+  await user.type(end, '2026-12-19{enter}');
+  expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+}
+const spinning = () => document.querySelector('.ant-spin-spinning, .ant-spin-nested-loading .ant-spin-blur');
+
+test('🟢1 风控限制：切到自定义时有请求在途，再填超 12 个月——转圈停掉，在途的回来也不写旧行', async () => {
+  const user = setupUser();
+  const h = hangAfterFirst(() => pageOf([rowOf('C000001', 1)]));
+  stub([[(u) => u.startsWith('/api/admin/risk/restrictions?'), h.handler]]);
+  render(<MemoryRouter initialEntries={['/risk']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText(/C000001/, {}, LONG)).toBeInTheDocument();
+  await pickTooLong(user);
+  expect(h.calls()).toBeGreaterThanOrEqual(2);
+  await waitFor(() => expect(spinning()).toBeNull(), LONG);
+  h.release();
+  await settle();
+  expect(screen.queryByText(/C000001/)).toBeNull();
+  expect(spinning()).toBeNull();
+});
+
+test('🟢1 资金流水：切到自定义时有请求在途，再填超 12 个月——转圈停掉，在途的回来也不写旧行', async () => {
+  const user = setupUser();
+  const h = hangAfterFirst(() => pageOf([rowOf('LED-OLD-1', 1, { type: 'DEPOSIT' })], { count: 1, depositSum: '0.00', depositCount: 0, withdrawSum: '0.00', withdrawCount: 0, net: '0.00', byType: [] }));
+  stub([[(u) => u.startsWith('/api/admin/funds/ledger?'), h.handler]]);
+  render(<MemoryRouter initialEntries={['/funds?tab=all']}><Providers><App /></Providers></MemoryRouter>);
+  expect((await screen.findAllByText(/LED-OLD-1/, {}, LONG)).length).toBeGreaterThan(0);
+  await pickTooLong(user);
+  expect(h.calls()).toBeGreaterThanOrEqual(2);
+  await waitFor(() => expect(spinning()).toBeNull(), LONG);
+  h.release();
+  await settle();
+  expect(screen.queryAllByText(/LED-OLD-1/)).toHaveLength(0);
+  expect(spinning()).toBeNull();
+});

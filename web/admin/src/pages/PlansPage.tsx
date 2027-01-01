@@ -620,7 +620,10 @@ function PlanPage() {
   const [error, setError] = useState('');
   const [key, setKey] = useState(0);
   useEffect(() => {
-    api<PlanDetail>(`/api/admin/rebate/plans/${id}`).then(setP).catch((e: unknown) => setError(errorText(t, e)));
+    // crm-latest-request#2：依赖变了（换了单 / 客户 / 参数）时，上一次的回应后回来不写（清理时作废）
+    let live = true;
+    api<PlanDetail>(`/api/admin/rebate/plans/${id}`).then((v) => { if (live) setP(v); }).catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [id, t, key]);
   if (error) return <Alert type="error" showIcon message={error} />;
   if (!p) return null;
@@ -657,12 +660,16 @@ function ApplyPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    // crm-latest-request#2：依赖变了（换了单 / 客户 / 参数）时，上一次的回应后回来不写（清理时作废）
+    let live = true;
     api<Preview>(`/api/admin/rebate/plans/${id}/apply-preview?topIbId=${top}`)
       .then((r) => {
+        if (!live) return;
         setPre(r);
         setRates(Object.fromEntries(r.chains.map((c) => [c.bottomIbId, ratesOf(c)])));
       })
-      .catch((e: unknown) => setError(errorText(t, e)));
+      .catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [id, top, t]);
   const bad = useMemo(() => (pre ? pre.chains.filter((c) => chainProblems(c, rates[c.bottomIbId] ?? {}) > 0).length : 0), [pre, rates]);
   const submit = async () => {
@@ -724,14 +731,18 @@ function QuotaPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    // crm-latest-request#2：依赖变了（换了单 / 客户 / 参数）时，上一次的回应后回来不写（清理时作废）
+    let live = true;
     api<Page<ChainView>>(`/api/admin/rebate/plans/${id}/chains?size=50&q=${bottom}`)
       .then((r) => {
+        if (!live) return;
         const c = r.items.find((x) => String(x.bottomIbId) === bottom) ?? null;
         setChain(c);
         if (c) setRates(ratesOf(c));
         else setError(t('plans.chainNotFound'));
       })
-      .catch((e: unknown) => setError(errorText(t, e)));
+      .catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [id, bottom, t]);
   const bad = chain ? chainProblems(chain, rates) : 0;
   const submit = async () => {
@@ -781,7 +792,10 @@ export function RebateReviewBlock({ no }: { no: string }) {
   const [d, setD] = useState<ReviewData | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    api<ReviewData>(`/api/admin/rebate/reviews/${encodeURIComponent(no)}`).then(setD).catch((e: unknown) => setError(errorText(t, e)));
+    // crm-latest-request#2：依赖变了（换了单 / 客户 / 参数）时，上一次的回应后回来不写（清理时作废）
+    let live = true;
+    api<ReviewData>(`/api/admin/rebate/reviews/${encodeURIComponent(no)}`).then((v) => { if (live) setD(v); }).catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [no, t]);
   if (error) return <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />;
   if (!d) return null;

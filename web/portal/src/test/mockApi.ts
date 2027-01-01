@@ -40,3 +40,23 @@ export const ME = {
 export const ANON = { status: 401, body: { code: 'NOT_SIGNED_IN' } };
 /** 和后端 /api/portal/auth/config 同样的字段：注册开着时 registerPausedReason 是空串（e2e 抓到过把空串当成"关了"） */
 export const CONFIG = { body: { excludedCountries: ['KP'], codeExpireMinutes: 5, resendSeconds: 60, registerPausedReason: '' } };
+
+/**
+ * crm-latest-request#2：压住第一个网址满足 match 的请求（造"先发的后回来"），要在 mockApi 之后调（包在它外面）。
+ * release() 放行；sent() 是满足 match 的请求发了几次。
+ */
+export function gateFirstFetch(match: (url: string) => boolean) {
+  const inner = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let sent = 0;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (match(url)) {
+      sent += 1;
+      if (sent === 1) await gate;
+    }
+    return inner(input, init);
+  });
+  return { release: () => release(), sent: () => sent };
+}

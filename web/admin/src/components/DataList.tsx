@@ -9,6 +9,7 @@ import { useListState } from '../listState';
 import { useCursorPages, type Page } from '../pages/listPaging';
 import { Kpis } from './ListBits';
 import { DEFAULT_SPAN, ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, rangeTooLong, type Span } from './ListFilters';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 通用列表组件（第 1 批 D4-2；说明书 35 的 LB-1～LB-13，任务书 D4-a2）。从上到下五层（LB-1）：统计卡、筛选条、批量条（有批量的才有）、
@@ -192,8 +193,8 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   const [loading, setLoading] = useState(true);
   const [showFilters, setShowFilters] = useState(false);
   const [selected, setSelected] = useState<(string | number)[]>([]);
-  /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的） */
-  const seq = useRef(0);
+  /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的）；crm-latest-request#2 起用共用的 useLatestRequest（原来是自己的序号） */
+  const latest = useLatestRequest();
   const [tick, setTick] = useState(0);
 
   // 关键字、编号的输入框：回车才查，所以框里的字和筛选分开记；筛选被别处改了（清除、对象类型清空）就跟着改
@@ -224,12 +225,12 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   onDataRef.current = onData;
 
   const load = useCallback(() => {
-    const my = ++seq.current;
+    const live = latest.begin();
     setError('');
     setLoading(true);
     fetchRef.current(href)
       .then((d) => {
-        if (my !== seq.current) return;
+        if (!live()) return;
         setData(d);
         setLoading(false);
         setSelected([]);
@@ -237,7 +238,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
         onDataRef.current?.(d);
       })
       .catch((e: unknown) => {
-        if (my !== seq.current) return;
+        if (!live()) return;
         // 出错不留上一次的行、统计、范围提示（不然看着像新筛选 / 新时间段的结果；#135 审查 🟡1）；点"重试"再取这一页
         setData(null);
         setLoading(false);
@@ -245,16 +246,16 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       });
     // tick：reload() 要求同一个网址再取一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [href, page, loaded, t, tick]);
+  }, [href, page, loaded, t, tick, latest]);
   useEffect(() => {
     // 自定义超过 12 个月：就近提示，不查（AC-35-02）
     if (tooLong) {
-      seq.current++;
+      latest.begin();
       setLoading(false);
       return;
     }
     load();
-  }, [load, tooLong]);
+  }, [load, tooLong, latest]);
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
   if (handle) handle.current = { reload, refresh: () => (page === 1 ? reload() : reset()) };

@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
-import { ME, apiError, bodyOf, json, loggedIn, type Handler } from '../testsupport/api';
+import { ME, apiError, bodyOf, json, loggedIn, type Handler, gateFirst, settle } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
 import { waitFor } from '@testing-library/react';
@@ -738,4 +738,22 @@ test('B6-9b L4：选"自定义"没填日期仍发 span=30d；自定义超过 12 
   renderAt('/approvals');
   await waitFor(() => expect(calls(f).filter((u) => u === '/api/admin/approvals?tab=mine&span=7d').length).toBeGreaterThanOrEqual(2), LONG);
   expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 7 天');
+});
+
+// crm-latest-request#2（审查 #44 🟡1）："我的待办"那次压住不回，切到"全部"标签的先回来；等只在新回应里的"新标签的单"，再放行旧的——"旧标签的单"不被盖回来
+test('审批列表后发先至：先发的标签后回来，不盖掉后切的标签', async () => {
+  const g = gateFirst(() => json(list([row({ id: 1, no: 'A1', summary: '旧标签的单' })], { from: '2026-11-10', to: '2026-12-09' })));
+  loggedIn(routes({
+    [MINE30]: g.handler,
+    '/api/admin/approvals?tab=all&span=30d': () => json(list([row({ id: 2, no: 'A2', summary: '新标签的单' })], { from: '2026-11-10', to: '2026-12-09' })),
+  }), CS);
+  renderAt('/approvals');
+  await waitFor(() => expect(g.calls()).toBe(1), LONG);
+  const user = setupUser();
+  await user.click(await screen.findByRole('tab', { name: /全部/ }, LONG));
+  expect(await screen.findByText('新标签的单', {}, LONG)).toBeInTheDocument();
+  g.release();
+  await settle();
+  expect(screen.getByText('新标签的单')).toBeInTheDocument();
+  expect(screen.queryByText('旧标签的单')).toBeNull();
 });

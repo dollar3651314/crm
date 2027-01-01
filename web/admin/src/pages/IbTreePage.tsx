@@ -259,9 +259,12 @@ export function IbMoveReviewBlock({ no }: { no: string }) {
   const [d, setD] = useState<MoveDetail | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
+    // crm-latest-request#2：依赖变了（换了单 / 客户 / 参数）时，上一次的回应后回来不写（清理时作废）
+    let live = true;
     api<MoveDetail>(`/api/admin/ib/move-orders/${encodeURIComponent(no)}`)
-      .then(setD)
-      .catch((e: unknown) => setError(errorText(t, e)));
+      .then((v) => { if (live) setD(v); })
+      .catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [no, t]);
   if (error) return <Alert type="error" showIcon message={error} />;
   if (!d) return null;
@@ -569,9 +572,12 @@ function IbDetail({ no }: { no: string }) {
   const [key, setKey] = useState(0);
   useEffect(() => {
     setD(null);
+    // crm-latest-request#2：换了 IB（no 变了）时，上一位的详情后回来不写
+    let live = true;
     api<Detail>(`/api/admin/ib/${encodeURIComponent(no)}`)
-      .then(setD)
-      .catch((e: unknown) => setError(errorText(t, e)));
+      .then((v) => { if (live) setD(v); })
+      .catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [no, t, key]);
   return (
     <>

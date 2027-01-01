@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
 import i18n from '../i18n';
-import { ME, mockApi, type Call } from '../test/mockApi';
+import { ME, mockApi, type Call, gateFirstFetch } from '../test/mockApi';
 import { twoDecimals } from './WithdrawPage';
 
 // B4-1 门户出金页：验证码、金额、地址、请求编号、付款处理中提示、记录和撤回入口；钱和状态机由 crm-app 的契约 C / 出金测试管。
@@ -312,4 +312,21 @@ test('冷却期：不是 429 的发码失败不进入倒计时', async () => {
   expect(await screen.findByTestId('wd-notice')).toHaveTextContent('系统繁忙');
   expect(screen.getByTestId('wd-send-code')).toHaveTextContent('发送验证码');
   expect(screen.getByTestId('wd-send-code')).toBeEnabled();
+});
+
+// crm-latest-request#2：TRC20 的报价压住不回，切到 ERC20 的先回来（可用 321.00）；TRC20 的（可用 500.00）后回来不显示在 ERC20 下
+test('后发先至：切网络后，上一个网络的报价后回来不显示', async () => {
+  backend({
+    'GET /api/portal/withdrawals/quote?chain=ERC20': { body: { chain: 'ERC20', available: '321.00', min: '10.00', max: '50000.00', fee: '0.00', currency: 'USDT' } },
+  });
+  const g = gateFirstFetch((u) => u.endsWith('/api/portal/withdrawals/quote?chain=TRC20'));
+  renderAt();
+  await waitFor(() => expect(g.sent()).toBe(1));
+  await userEvent.click(within(await screen.findByTestId('wd-chain')).getByRole('combobox'));
+  await userEvent.click(await screen.findByTitle('ERC20'));
+  expect(await screen.findByTestId('wd-quote')).toHaveTextContent('321.00');
+  g.release();
+  await new Promise((r) => setTimeout(r, 100));
+  expect(screen.getByTestId('wd-quote')).toHaveTextContent('321.00');
+  expect(screen.getByTestId('wd-quote')).not.toHaveTextContent('500.00');
 });

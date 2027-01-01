@@ -35,7 +35,10 @@ export function CommissionReviewBlock({ refId, onData }: { refId: string; onData
   const [error, setError] = useState('');
   const [by, setBy] = useState<'byDay' | 'byCustomer' | 'byProduct'>('byDay');
   useEffect(() => {
-    api<CwdReview>(`/api/admin/commission/withdrawals/${refId}`).then((x) => { setD(x); onData?.(x); }).catch((e: unknown) => setError(errorText(t, e)));
+    // crm-latest-request#2：依赖变了（换了单 / 客户 / 参数）时，上一次的回应后回来不写（清理时作废）
+    let live = true;
+    api<CwdReview>(`/api/admin/commission/withdrawals/${refId}`).then((x) => { if (!live) return; setD(x); onData?.(x); }).catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [refId, t, onData]);
   if (error) return <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />;
   if (!d) return <Skeleton active paragraph={{ rows: 4 }} style={{ marginTop: 12 }} />;

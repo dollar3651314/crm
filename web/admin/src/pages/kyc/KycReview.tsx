@@ -74,6 +74,8 @@ export function DocViewer({ appId, doc, onClose }: { appId: number; doc: KycDoc 
   useEffect(() => {
     if (!doc) return;
     const ctl = new AbortController();
+    // crm-latest-request#2：除了取消请求，回来写状态前也核一下（换了证件 / 关掉后，读到一半的正文不再写）
+    let live = true;
     let objectUrl: string | null = null;
     setUrl(null);
     setPdf(null);
@@ -93,20 +95,25 @@ export function DocViewer({ appId, doc, onClose }: { appId: number; doc: KycDoc 
         const blob = await res.blob();
         const type = (res.headers.get('Content-Type') ?? blob.type).split(';')[0].trim().toLowerCase();
         if (!(KYC_DOC_TYPES as readonly string[]).includes(type)) throw new ApiError(415, 'TYPE_NOT_ALLOWED', '');
-        if (type === 'application/pdf') setPdf(await blob.arrayBuffer());
-        else {
+        if (type === 'application/pdf') {
+          const buf = await blob.arrayBuffer();
+          if (!live) return;
+          setPdf(buf);
+        } else {
+          if (!live) return;
           objectUrl = URL.createObjectURL(new Blob([blob], { type }));
           setUrl(objectUrl);
         }
       })
       .catch((e: unknown) => {
-        if (ctl.signal.aborted) return;
+        if (!live || ctl.signal.aborted) return;
         if (e instanceof ApiError && e.code === 'TYPE_NOT_ALLOWED') setError(t('kyc.err.typeNotAllowed'));
         else if (e instanceof ApiError && e.status === 403) setError(t('kyc.err.FORBIDDEN'));
         else if (e instanceof ApiError) setError(t('kyc.err.unreadableTrace', { traceId: String(e.extra.traceId ?? '—') }));
         else setError(t('err.network'));
       });
     return () => {
+      live = false;
       ctl.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
@@ -282,13 +289,17 @@ export function KycReviewBlock({ refId, reload = 0, onData }: { refId: string; r
   const [viewing, setViewing] = useState<KycDoc | null>(null);
   useEffect(() => {
     if (!can(me, KYC_REVIEW_PERM)) return;
+    // crm-latest-request#2：换了申请单 / 重新加载时，上一次的回应后回来不写
+    let live = true;
     api<KycReviewData>(`/api/admin/kyc/${refId}`)
       .then((r) => {
+        if (!live) return;
         setD(r);
         onData?.(r);
       })
-      .catch((e: unknown) => setError(kycError(t, e)));
+      .catch((e: unknown) => { if (live) setError(kycError(t, e)); });
     // 领取、通过、驳回之后 reload 变：重新取（旧的先留着，不闪）
+    return () => { live = false; };
   }, [refId, reload, me, t, onData]);
   if (!can(me, KYC_REVIEW_PERM)) return <Alert type="warning" showIcon message={t('kyc.noReviewPerm')} style={{ marginTop: 12 }} data-testid="kyc-no-perm" />;
   if (error) return <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} data-testid="kyc-error" />;

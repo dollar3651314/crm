@@ -43,9 +43,12 @@ export function InvitePage() {
       setFatal(new ApiError(404, 'INVITE_INVALID', ''));
       return;
     }
+    // crm-latest-request#2：token 变了时，上一个 token 的结果后回来不写
+    let live = true;
     api<Info>('/api/admin/auth/invite/check', { token })
-      .then(setInfo)
-      .catch((e: unknown) => setFatal(e instanceof ApiError ? e : new ApiError(0, 'NETWORK', '')));
+      .then((v) => { if (live) setInfo(v); })
+      .catch((e: unknown) => { if (live) setFatal(e instanceof ApiError ? e : new ApiError(0, 'NETWORK', '')); });
+    return () => { live = false; };
   }, [token]);
   useEffect(() => {
     if (!secret) return;

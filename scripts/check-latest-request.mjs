@@ -1,16 +1,36 @@
 #!/usr/bin/env node
-// 列表回应只认最后一次请求（crm-latest-request#1；问题索引《返佣与IB》"列表回应不分先后，旧的盖掉新的"第 2 次——后台 #270、门户 #322，C165 ③ 升机器检查）。CI basic 跑：
+// 列表回应只认最后一次请求（crm-latest-request#1 起；问题索引《返佣与IB》"列表回应不分先后，旧的盖掉新的"——后台 #270、门户 #322 两次后 C165 ③ 升机器检查；
+// crm-latest-request#2 第 3 次（审查 #44 🟡1/🟡3：只扫 useCallback(async)，.then 写法漏网）扩成下面的规则）。CI basic 跑：
 //   node scripts/check-latest-request.mjs
 // 范围：web/admin/src、web/portal/src 下的 .tsx（跳过 *.test.*、testsupport/、node_modules）。用 TypeScript 编译器 API 读语法树，不用正则。
-// 规则：useCallback(async …) 的函数体里，await 之后调了 setXxx(…)（React 状态的 setter：set 后面紧跟大写字母），就是"请求回来写状态"的加载函数，
-//   它必须用共用的"只认最后一次请求"：函数体里调了 X.begin() 或 X.join()，X 是本文件里 const X = useLatestRequest() 拿到的（写法见 web/shell/latestRequest.ts）。
-//   否则报错，除非在下面的 EXEMPT 里登记了（键"文件#变量名"，值写为什么不会出现后发先至）；EXEMPT 只许删不许加（check-shrink-only.mjs 登记成 jsKeys）。
-//   只数"调了 begin / join"，不核每个 set 前面有没有 if (!live()) return——那一步靠每页的"后发先至"用例和审查。
+// 查哪些函数（"加载函数"）：
+//   ① useCallback 的函数（命名导入、改名导入、React.useCallback 都算；async 不 async 都算）；
+//   ② useEffect / useLayoutEffect 的函数（含里面的 async IIFE、.then 回调、里面定义的函数）；
+//   ③ 组件里具名的函数（const load = async () => … / function load() …），只要在某个 useEffect 里被按名字调用。
+//   不查：依赖数组为空的 useEffect（只在挂载时跑一次）；依赖数组里只有 t、i18n、errText、setter、useLatestRequest 拿到的 useEffect
+//   （每次取的是同一份数据，不会"旧筛选盖掉新筛选"）。useCallback 不管依赖是什么都查（#1 起就查，不放宽）。
+// 什么算"回应回来写状态"：await 之后调 setter；.then / .catch / .finally 回调里调 setter；setter 直接当 .then / .catch 的参数（.then(setRows)）。
+//   setter = useState / useReducer 解构出来的第二个名字（改名也认，如 const [rows, putRows] = useState()），以及名字是 setXxx 的。
+// 规则：有"回应回来写状态"的加载函数必须
+//   (a) 在函数体**顶层**、发请求之前无条件写 const live = X.begin()（翻页 X.join()，或 a ? X.join() : X.begin()），X 来自本文件 const X = useLatestRequest()；
+//       写在 if / 循环 / 嵌套函数里（可能走不到）、写在请求之后、结果不放变量，都报；
+//   (b) 每一处回来后的写之前核 live()：同一个函数里、最后一次 await 之后有 if (!live()) return（|| 别的条件也行），或写在 if (live()) / live() && 里；
+//       setter 直接当 .then 参数的一律报（没法核）。
+//   useEffect 另认一种正确写法：let live = true; … return () => { live = false }（清理时作废），回来后按这个变量判断（同样核每一处写）。
+//   否则报错，除非在 EXEMPT 里登记（键"文件#名字"：useCallback / 具名函数用变量名，useEffect 用 effect(里面第一个接口地址，${…} 写成 *)；值写理由）；
+//   EXEMPT 只许删不许加（check-shrink-only.mjs 登记成 jsKeys），过期的也报。
 // **这个检查自己能被怎么骗**：
-//   拦了（反例在 .test.mjs）：没用 hook 直接 set、自己写 useRef 序号（老写法也要换成共用的）、begin 调在别的对象上（不是 useLatestRequest 拿到的）、
-//     useCallback 里 async function 写法、await 在 try 里 set 在 catch / finally 里、改名 import { useCallback as uc }。
-//   拦不了（只能靠审查）：不用 useCallback 的加载函数（组件里直接 const load = async () => …、useEffect 里写 async IIFE、"加载更多"这类按钮回调）；
-//     setter 不叫 setXxx（useReducer 的 dispatch、别名）；调了 begin 但不核 live()；React.useCallback 写法（只认命名导入的 useCallback）。
+//   拦了（反例在 .test.mjs，审查 #44 🟡3 的 8 种各一条）：async useCallback 里用 .then 链；不带 async 的 useCallback(() => api().then(setX))；
+//     普通 const load = async（在 useEffect 里调）；useEffect 里 async IIFE；React.useCallback；setter 改名；调了 begin 但不核 live()；
+//     begin / join 只写在走不到的分支。以及 #1 就有的：自己写 useRef 序号、begin 调在别的对象上、set 写在 catch / finally 里、改名 import。
+//   拦不了（靠每页的"后发先至"用例和审查）：
+//     - 不在 useCallback / useEffect 里、也不被 useEffect 调的函数（按钮的 onClick 直接发请求、"加载更多"回调自己发请求）——这类由用户点一次发一次，
+//       按钮在途置灰是兜底，审查看；
+//     - 依赖数组里只有 t 等稳定值的 useEffect（见上"不查"）：重跑只在语言切换时，取的是同一份数据；
+//     - setter 经 props / context 传进来、又不叫 setXxx 的；写状态经别的自定义函数（.then(apply)，apply 里再 set）——只看得到一层；
+//     - live 变量被重新赋值、if (!live()) return 之后又 await 再写（会报，但 guard 只认"最后一次 await 之后"，不认分支间的等价）；
+//     - useEffect 的"清理时作废"只核变量在返回的清理函数里被赋值，不核赋的是 false；
+//     - 不用 await / .then 的回应（回调、订阅、setTimeout 里的写）。
 // 用法：node scripts/check-latest-request.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
@@ -20,7 +40,7 @@ import ts from 'typescript';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const SRC_DIRS = ['web/admin/src', 'web/portal/src'];
 
-/** 现存不用 hook 的加载函数：键"文件#变量名"，值写理由（只许删不许加，check-shrink-only 管） */
+/** 现存不用 hook 的加载函数：键"文件#名字"，值写理由（只许删不许加，check-shrink-only 管） */
 export const EXEMPT = {
   'web/admin/src/pages/CustomerBlocks.tsx#load': '客户档案里的小列表，依赖只有 t，没有筛选；只在进页拉第一页、点"加载更多"接下一页（加载中按钮置灰），不会两次同时在途',
   'web/admin/src/pages/PlansPage.tsx#load': '返佣方案列表（第一个 load，依赖只有 t），没有筛选；进页拉第一页、"加载更多"加载中置灰。同文件里按方案查 IB 的那个 load 已换成 hook',
@@ -39,6 +59,234 @@ export const EXEMPT = {
   'web/portal/src/session.tsx#refresh': '登录状态（不是列表）：进页那次 /me 回来之前 Guard / AnonOnly 只显示加载中，登录、注册表单出不来，refresh（signin） 只会在它之后',
 };
 
+
+const isFn = (n) => ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n);
+const isSetterName = (name) => name.length > 3 && name.startsWith('set') && name[3] >= 'A' && name[3] <= 'Z';
+
+/** 调用的是不是 react 的某个 hook：命名导入（含改名）或默认 / 命名空间导入的 X.xxx */
+function hookNames(sf) {
+  // 只认从 'react' 导入的（命名导入含改名；默认导入 / 命名空间导入后 X.useCallback）
+  const m = { useCallback: new Set(), useEffect: new Set(), useState: new Set() };
+  const ns = new Set();
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || st.moduleSpecifier.text !== 'react') continue;
+    const c = st.importClause;
+    if (c?.name) ns.add(c.name.text);
+    const nb = c?.namedBindings;
+    if (nb && ts.isNamespaceImport(nb)) ns.add(nb.name.text);
+    if (nb && ts.isNamedImports(nb)) for (const el of nb.elements) {
+      const orig = (el.propertyName ?? el.name).text;
+      if (orig === 'useCallback') m.useCallback.add(el.name.text);
+      if (orig === 'useEffect' || orig === 'useLayoutEffect') m.useEffect.add(el.name.text);
+      if (orig === 'useState' || orig === 'useReducer') m.useState.add(el.name.text);
+    }
+  }
+  const is = (call, kind) => {
+    const e = call.expression;
+    if (ts.isIdentifier(e)) return m[kind].has(e.text);
+    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && ns.has(e.expression.text)) {
+      const p = e.name.text;
+      return kind === 'useCallback' ? p === 'useCallback' : kind === 'useEffect' ? p === 'useEffect' || p === 'useLayoutEffect' : p === 'useState' || p === 'useReducer';
+    }
+    return false;
+  };
+  return is;
+}
+
+const unwrapCond = (e) => {
+  while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e))) e = e.expression;
+  return e;
+};
+
+function analyze(src, file) {
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const isHook = hookNames(sf);
+  const setters = new Set();
+  const latest = new Set();
+  const topFns = new Map(); // 组件里具名函数：名字 → 函数节点（const x = () => / function x）
+  const visit = (n) => {
+    if (ts.isVariableDeclaration(n) && n.initializer) {
+      const init = unwrapCond(n.initializer);
+      if (ts.isArrayBindingPattern(n.name) && ts.isCallExpression(init) && isHook(init, 'useState')) {
+        const el = n.name.elements[1];
+        if (el && ts.isBindingElement(el) && ts.isIdentifier(el.name)) setters.add(el.name.text);
+      }
+      if (ts.isIdentifier(n.name) && ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === 'useLatestRequest') latest.add(n.name.text);
+      if (ts.isIdentifier(n.name) && isFn(init)) topFns.set(n.name.text, init);
+    }
+    if (ts.isFunctionDeclaration(n) && n.name) topFns.set(n.name.text, n);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const isSetter = (id) => ts.isIdentifier(id) && (setters.has(id.text) || isSetterName(id.text));
+  const isLatestCall = (e) => {
+    e = unwrapCond(e);
+    if (!e) return false;
+    if (ts.isConditionalExpression(e)) return isLatestCall(e.whenTrue) && isLatestCall(e.whenFalse);
+    return ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ts.isIdentifier(e.expression.expression)
+      && latest.has(e.expression.expression.text) && (e.expression.name.text === 'begin' || e.expression.name.text === 'join');
+  };
+
+  // 候选：useCallback 的函数、useEffect 的函数、在 useEffect 里按名字调用的组件内函数
+  const cands = []; // { fn, name, kind }
+  const effectCalls = new Set();
+  const v2 = (n) => {
+    if (ts.isCallExpression(n) && n.arguments.length > 0 && isFn(n.arguments[0])) {
+      if (isHook(n, 'useCallback')) {
+        const name = n.parent && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name) ? n.parent.name.text : '(匿名)';
+        cands.push({ fn: n.arguments[0], name, kind: 'useCallback', call: n });
+      } else if (isHook(n, 'useEffect')) {
+        const fn = n.arguments[0];
+        const deps = n.arguments[1];
+        // 依赖为空的 useEffect 只在挂载时跑一次，不会连着发两次（严格模式的重挂两次请求一样）——不查
+        if (deps && ts.isArrayLiteralExpression(deps) && deps.elements.length === 0) { ts.forEachChild(n, v2); return; }
+        cands.push({ fn, name: null, kind: 'useEffect', call: n });
+        const v3 = (m) => { if (ts.isCallExpression(m) && ts.isIdentifier(m.expression)) effectCalls.add(m.expression.text); ts.forEachChild(m, v3); };
+        v3(fn.body);
+      }
+    }
+    ts.forEachChild(n, v2);
+  };
+  v2(sf);
+  // useEffect 的依赖数组里只有"不随筛选变"的东西（t、i18n、errText、setter、useLatestRequest 拿到的）：每次取的是同一份数据——不查。
+  //   useCallback 不放过（它可能被"操作后刷新"反复调；#1 起就查，不放宽）
+  const STABLE = new Set(['t', 'i18n', 'errText']);
+  const stableDeps = (call) => {
+    const deps = call.arguments[1];
+    if (!deps || !ts.isArrayLiteralExpression(deps)) return false;
+    return deps.elements.every((e) => ts.isIdentifier(e) && (STABLE.has(e.text) || setters.has(e.text) || latest.has(e.text)));
+  };
+  for (const c of cands) if (c.kind === 'useEffect' && stableDeps(c.call)) c.skip = true;
+  const cbFns = new Set(cands.map((c) => c.fn));
+  for (const name of effectCalls) {
+    const fn = topFns.get(name);
+    const insideCand = (x) => { for (let p = x.parent; p; p = p.parent) if (cbFns.has(p)) return true; return false; };
+    if (fn && !cbFns.has(fn) && !insideCand(fn) && !(fn.parent && ts.isCallExpression(fn.parent))) cands.push({ fn, name, kind: 'function' });
+  }
+  // useEffect 的名字：它里面调的第一个具名函数，没有就"第 N 个 useEffect"（按文件里出现顺序）
+  // useEffect 没有变量名：用它里面第一个接口地址当名字（模板里的 ${…} 写成 *），如 effect(/api/admin/rebate/plans/*)；没有接口地址就"effect#第几个"
+  const apiOf = (fn) => {
+    let hit = null;
+    const va = (m) => {
+      if (hit) return;
+      if (ts.isStringLiteral(m) || ts.isNoSubstitutionTemplateLiteral(m)) { if (m.text.startsWith('/api/')) hit = m.text; }
+      else if (ts.isTemplateExpression(m)) {
+        const txt = m.head.text + m.templateSpans.map((sp) => '*' + sp.literal.text).join('');
+        if (txt.startsWith('/api/')) hit = txt;
+      }
+      ts.forEachChild(m, va);
+    };
+    va(fn);
+    return hit;
+  };
+  let ei = 0;
+  for (const c of cands) if (c.kind === 'useEffect') { ei += 1; const a = apiOf(c.fn); c.name = a ? `effect(${a})` : `effect#${ei}`; }
+
+  const nearestFn = (n) => { let p = n.parent; while (p && !isFn(p)) p = p.parent; return p; };
+  const isThenCb = (fn) => {
+    const p = fn.parent;
+    return p && ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && ['then', 'catch', 'finally'].includes(p.expression.name.text) && p.arguments.includes(fn);
+  };
+  const out = [];
+  for (const c of cands) {
+    if (c.skip) continue;
+    // 找"回应回来以后写状态"：await 之后的 setter 调用、.then/.catch/.finally 回调里的 setter 调用、setter 直接当 .then 的参数
+    const writes = []; // { node, how }
+    const awaitsIn = new Map(); // 函数节点 → await 位置列表
+    const walk = (n) => {
+      if (ts.isAwaitExpression(n)) { const f = nearestFn(n); if (!awaitsIn.has(f)) awaitsIn.set(f, []); awaitsIn.get(f).push(n.getEnd()); }
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ['then', 'catch', 'finally'].includes(n.expression.name.text))
+        for (const a of n.arguments) if (isSetter(a)) writes.push({ node: a, how: 'direct' });
+      ts.forEachChild(n, walk);
+    };
+    walk(c.fn);
+    const walkSet = (n) => {
+      if (ts.isCallExpression(n) && isSetter(n.expression)) {
+        const f = nearestFn(n);
+        const aw = (awaitsIn.get(f) ?? []).filter((p) => p <= n.getStart());
+        let inThen = false;
+        for (let g = f; g && g !== c.fn.parent; g = nearestFn(g)) { if (isThenCb(g)) { inThen = true; break; } if (g === c.fn) break; }
+        if (aw.length || inThen) writes.push({ node: n, how: aw.length ? 'await' : 'then', lastAwait: aw.length ? Math.max(...aw) : -1, fn: f });
+      }
+      ts.forEachChild(n, walkSet);
+    };
+    walkSet(c.fn);
+    if (writes.length === 0) continue;
+    const line = sf.getLineAndCharacterOfPosition(c.fn.getStart()).line + 1;
+    const key = `${file}#${c.name}`;
+    const problems = [];
+    // 1) 必须在函数体顶层、第一次请求之前无条件调 X.begin() / X.join()，结果放进一个变量
+    const body = c.fn.body;
+    const liveNames = new Set();
+    let beginAt = -1;
+    if (body && ts.isBlock(body)) for (const st of body.statements) {
+      if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations)
+        if (ts.isIdentifier(d.name) && d.initializer && isLatestCall(d.initializer)) { liveNames.add(d.name.text); if (beginAt < 0) beginAt = st.getStart(); }
+    }
+    // useEffect 的另一种正确写法：let live = true; … return () => { live = false }（清理时作废），回来后按这个变量判断
+    const flags = new Set();
+    if (c.kind === 'useEffect' && body && ts.isBlock(body)) {
+      const lets = new Set();
+      for (const st of body.statements) if (ts.isVariableStatement(st) && (st.declarationList.flags & ts.NodeFlags.Let))
+        for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) lets.add(d.name.text);
+      for (const st of body.statements) if (ts.isReturnStatement(st) && st.expression && isFn(st.expression)) {
+        const va = (m) => { if (ts.isBinaryExpression(m) && m.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(m.left) && lets.has(m.left.text)) flags.add(m.left.text); ts.forEachChild(m, va); };
+        va(st.expression);
+      }
+    }
+    // 函数体任何位置出现的 begin/join（含走不到的分支）
+    let anyBegin = false;
+    const vb = (n) => { if (ts.isCallExpression(n) && isLatestCall(n)) anyBegin = true; ts.forEachChild(n, vb); };
+    vb(c.fn);
+    const firstAsync = Math.min(...writes.map((w) => w.node.getStart()), ...[...awaitsIn.values()].flat().map((x) => x - 1));
+    if (liveNames.size === 0 && flags.size === 0) problems.push(anyBegin
+      ? '调了 begin()/join() 但不在函数体顶层（写在 if / 循环 / 嵌套函数里，可能走不到），或结果没放进变量'
+      : '回应回来写状态，没用 useLatestRequest（先发的后回来会盖掉新的）');
+    else if (beginAt > firstAsync) problems.push('begin()/join() 写在请求之后，要放在发请求之前');
+    // 2) 每处回来后的写都要先核 live()
+    const isFlag = (e) => { e = unwrapCond(e); return e && ts.isIdentifier(e) && flags.has(e.text); };
+    const isLiveCall = (e) => { e = unwrapCond(e); return (e && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && liveNames.has(e.expression.text)) || isFlag(e); };
+    const isNotLive = (e) => {
+      e = unwrapCond(e);
+      if (!e) return false;
+      if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken && isLiveCall(e.operand)) return true;
+      if (isFlag(e)) return true;
+      // if (!live() || 别的条件) return：只要有一边是"不是最新"就会 return
+      return ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken && (isNotLive(e.left) || isNotLive(e.right));
+    };
+    if (liveNames.size || flags.size) for (const w of writes) {
+      if (w.how === 'direct') { problems.push(`第 ${sf.getLineAndCharacterOfPosition(w.node.getStart()).line + 1} 行：setter 直接当 .then/.catch 的参数，回来不核 live()`); continue; }
+      let ok = false;
+      // 在 if (live()) 里、live() && 里
+      for (let p = w.node.parent, ch = w.node; p && p !== w.fn; ch = p, p = p.parent) {
+        if (ts.isIfStatement(p) && p.thenStatement === ch && isLiveCall(p.expression)) { ok = true; break; }
+        if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && p.right === ch && isLiveCall(p.left)) { ok = true; break; }
+      }
+      // 同一个函数里、最后一次 await 之后、这次写之前有 if (!live()) return
+      if (!ok) {
+        const from = w.how === 'await' ? w.lastAwait : w.fn.getStart();
+        const vg = (n) => {
+          if (ok || (n !== w.fn && isFn(n))) return;
+          if (ts.isIfStatement(n) && isNotLive(n.expression) && n.getStart() >= from && n.getEnd() <= w.node.getStart()) {
+            const t = n.thenStatement;
+            const ret = ts.isReturnStatement(t) || (ts.isBlock(t) && t.statements.some((s) => ts.isReturnStatement(s)));
+            if (ret) {
+              // guard 必须和这次写在同一条"路径"上：guard 所在块是这次写的祖先
+              let a = w.node; while (a && a !== n.parent) a = a.parent;
+              if (a) ok = true;
+            }
+          }
+          ts.forEachChild(n, vg);
+        };
+        vg(w.fn);
+      }
+      if (!ok) problems.push(`第 ${sf.getLineAndCharacterOfPosition(w.node.getStart()).line + 1} 行：回应回来写状态前没核 live()（if (!live()) return 或 if (live())）`);
+    }
+    if (problems.length) out.push({ line, key, name: c.name, kind: c.kind, problems });
+  }
+  return out;
+}
+
 function walk(dir, out) {
   if (!existsSync(dir)) return out;
   for (const n of readdirSync(dir)) {
@@ -50,75 +298,13 @@ function walk(dir, out) {
   return out;
 }
 
-const isSetter = (name) => name.length > 3 && name.startsWith('set') && name[3] >= 'A' && name[3] <= 'Z';
-
-/** 本文件 import 进来的 useCallback 的名字（含改名） */
-function useCallbackNames(sf) {
-  const names = new Set();
-  for (const st of sf.statements) {
-    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || st.moduleSpecifier.text !== 'react') continue;
-    const named = st.importClause?.namedBindings;
-    if (named && ts.isNamedImports(named)) for (const el of named.elements) if ((el.propertyName ?? el.name).text === 'useCallback') names.add(el.name.text);
-  }
-  return names;
-}
-
-/** 本文件里 const X = useLatestRequest() 的 X */
-function latestNames(sf) {
-  const names = new Set();
-  const visit = (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isCallExpression(n.initializer)
-      && ts.isIdentifier(n.initializer.expression) && n.initializer.expression.text === 'useLatestRequest') names.add(n.name.text);
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return names;
-}
-
-/** 函数体：有没有 await 之后的 setXxx(…)；有没有 X.begin() / X.join()（X 在 latest 里） */
-function scan(body, latest) {
-  let firstAwait = Infinity;
-  let setAfter = false;
-  let uses = false;
-  const visit = (n) => {
-    if (ts.isAwaitExpression(n)) firstAwait = Math.min(firstAwait, n.getStart());
-    if (ts.isCallExpression(n)) {
-      const c = n.expression;
-      if (ts.isIdentifier(c) && isSetter(c.text) && n.getStart() > firstAwait) setAfter = true;
-      if (ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && latest.has(c.expression.text)
-        && (c.name.text === 'begin' || c.name.text === 'join')) uses = true;
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(body);
-  return { setAfter, uses };
-}
-
-/** 一个文件的问题：[{ line, key, text }]（key = 文件#变量名，已登记豁免的不报） */
+/** 一个文件的问题：[{ line, key, text }]（key = 文件#名字，已登记豁免的不报） */
 export function fileProblems(src, file = 'x.tsx', exempt = EXEMPT) {
-  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const UC = useCallbackNames(sf);
-  if (UC.size === 0) return [];
-  const latest = latestNames(sf);
   const out = [];
-  const visit = (n) => {
-    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && UC.has(n.expression.text) && n.arguments.length > 0) {
-      const fn = n.arguments[0];
-      const isAsync = (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
-      if (isAsync) {
-        const { setAfter, uses } = scan(fn.body, latest);
-        if (setAfter && !uses) {
-          const decl = n.parent && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name) ? n.parent.name.text : '(匿名)';
-          const key = `${file}#${decl}`;
-          const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
-          if (!Object.prototype.hasOwnProperty.call(exempt, key))
-            out.push({ line, key, text: `${decl}：useCallback(async) 里请求回来直接写状态，没用 useLatestRequest（先发的后回来会盖掉新的）——const latest = useLatestRequest(); const live = latest.begin(); 回来后 if (!live()) return` });
-        }
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
+  for (const r of analyze(src, file)) {
+    if (Object.prototype.hasOwnProperty.call(exempt, r.key)) continue;
+    out.push({ line: r.line, key: r.key, text: `${r.name}（${r.kind}）：${r.problems.join('；')}——写法：const latest = useLatestRequest(); const live = latest.begin(); 回来后 if (!live()) return（见 web/shell/latestRequest.ts）` });
+  }
   return out;
 }
 
@@ -128,11 +314,11 @@ export function problems(files, exempt = EXEMPT) {
   return out;
 }
 
-/** 豁免里登记了、但仓库里已经找不到（文件没了、变量改名、已经换成 hook）的：要删掉 */
+/** 豁免里登记了、但仓库里已经找不到（文件没了、名字改了、已经换成 hook、已经不在检查范围）的：要删掉 */
 export function staleExempt(files, exempt = EXEMPT) {
   const hit = new Set();
   for (const [f, src] of Object.entries(files)) for (const p of fileProblems(src, f, {})) hit.add(p.key);
-  return Object.keys(exempt).filter((k) => !hit.has(k)).map((k) => `EXEMPT 里的 ${k} 已经不需要豁免（文件 / 变量没了或已用 useLatestRequest）——删掉这一条`);
+  return Object.keys(exempt).filter((k) => !hit.has(k)).map((k) => `EXEMPT 里的 ${k} 已经不需要豁免（文件 / 名字没了或已用 useLatestRequest）——删掉这一条`);
 }
 
 export function checkRepo(root = ROOT) {
@@ -146,7 +332,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const ps = checkRepo();
   for (const p of ps) console.error(p);
   if (ps.length) {
-    console.error(`\n${ps.length} 处列表加载没有只认最后一次请求。见 scripts/check-latest-request.mjs 开头的规则。`);
+    console.error(`\n${ps.length} 处加载没有只认最后一次请求。见 scripts/check-latest-request.mjs 开头的规则。`);
     process.exitCode = 1;
-  } else console.log('请求回来写状态的 useCallback(async) 都用了 useLatestRequest（或已登记豁免）');
+  } else console.log('回应回来写状态的加载函数都只认最后一次请求（useLatestRequest / 清理时作废，或已登记豁免）');
 }

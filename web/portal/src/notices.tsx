@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { useLocation } from 'react-router-dom';
 import { api } from './api';
 import { useSession } from './session';
+import { useLatestRequest } from './useLatestRequest';
 
 /** GET /api/portal/notices 的一条（PortalNoticeController：不回 id、事件码，C162） */
 export interface Notice {
@@ -33,11 +34,14 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
   const loc = useLocation();
   const [count, setCount] = useState(0);
   const signedIn = state.kind === 'in';
+  // crm-latest-request#2：刷新连着发时（操作后刷新、轮询）只认最后一次
+  const latest = useLatestRequest();
   const refresh = useCallback(() => {
+    const live = latest.begin();
     api<{ unread: number }>('/api/portal/notices/unread')
-      .then((r) => setCount(Number(r.unread) || 0))
+      .then((r) => { if (live()) setCount(Number(r.unread) || 0); })
       .catch(() => {});
-  }, []);
+  }, [latest]);
   useEffect(() => {
     if (signedIn) refresh();
     else setCount(0);

@@ -12,6 +12,7 @@ import { ListEmpty, RangeTooLong, SpanFilter, rangeTooLong, spanParams, type Spa
 import { useListState } from '../listState';
 import { PageHead } from '../components/PageHead';
 import { roleLabel } from '../config/roleName';
+import { useLatestRequest } from '../useLatestRequest';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
 export interface StaffRow {
@@ -250,9 +251,12 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
     setReason('');
     setConfirmed(false);
     setError('');
+    // crm-latest-request#2：关了再开时，上一次的回应后回来不写
+    let live = true;
     api<RoleOption[]>('/api/admin/staff/roles')
-      .then(setRoles)
-      .catch((e: unknown) => setError(errorText(t, e)));
+      .then((v) => { if (live) setRoles(v); })
+      .catch((e: unknown) => { if (live) setError(errorText(t, e)); });
+    return () => { live = false; };
   }, [open, t]);
   const submit = async () => {
     if (!email.trim() || !name.trim() || !roleId) return setError(t('staff.fillAll'));
@@ -459,7 +463,10 @@ export function StaffListPage() {
   const tooLong = rangeTooLong(f);
   const spanOn = !!f.span && f.span !== 'all';
   const clearFilters = () => setF({ dataScope: undefined, span: undefined, from: undefined, to: undefined });
+  // crm-latest-request#2（审查 #44 🟡1）：连着改数据范围 / 时间段时只认最后一次请求
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
     if (tooLong) {
       setRows([]);
@@ -476,22 +483,29 @@ export function StaffListPage() {
     const qs = ps.toString();
     setError('');
     api<StaffRow[]>(`/api/admin/staff${qs ? `?${qs}` : ''}`)
-      .then(setRows)
+      .then((v) => {
+        if (!live()) return;
+        setRows(v);
+      })
       .catch((e: unknown) => {
+        if (!live()) return;
         // 出错不留上一次的行（不然看着像这个时间段的结果）
         setRows([]);
         setError(errorText(t, e));
       });
     // f 是对象，按里面的值比
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, f.dataScope, f.span, f.from, f.to, tooLong]);
+  }, [t, f.dataScope, f.span, f.from, f.to, tooLong, latest]);
   useEffect(() => {
     if (!can(me, 'XT-01')) return;
     load();
     // 标签页上的角色数：拿不到不影响列表
+    // crm-latest-request#2：筛选变了会重跑这里，上一次的数后回来不写
+    let live = true;
     api<unknown[]>('/api/admin/roles')
-      .then((rs) => setRoleN(rs.length))
-      .catch(() => setRoleN(undefined));
+      .then((rs) => { if (live) setRoleN(rs.length); })
+      .catch(() => { if (live) setRoleN(undefined); });
+    return () => { live = false; };
   }, [me, load]);
   if (!can(me, 'XT-01')) return <NoPermission />;
   const n = (st: string) => (rows ?? []).filter((r) => r.status === st).length;
@@ -627,11 +641,20 @@ export function StaffDetailPage() {
   const [d, setD] = useState<StaffDetail | null>(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
+  // crm-latest-request#2：换了员工（id 变了）时，上一位的详情后回来不盖掉这一位的
+  const latest = useLatestRequest();
   const load = useCallback(() => {
+    const live = latest.begin();
     api<StaffDetail>(`/api/admin/staff/${id}`)
-      .then(setD)
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [id, t]);
+      .then((v) => {
+        if (!live()) return;
+        setD(v);
+      })
+      .catch((e: unknown) => {
+        if (!live()) return;
+        setError(errorText(t, e));
+      });
+  }, [id, t, latest]);
   useEffect(() => {
     if (can(me, 'XT-01')) load();
   }, [me, load]);

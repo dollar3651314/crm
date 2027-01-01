@@ -8,6 +8,7 @@ import { useSession } from '../session';
 import { atSecond, loadFundRecords, signedMoney, type FundRecord } from '../fundRecords';
 import { LoadError, Wrap } from './common';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 门户 › 入金（B3-1 前端半；AC-04-02 未认证不给地址、AC-04-03 开关关隐藏地址并给原因、AC-04-04 开地址失败可重试）。
@@ -45,15 +46,20 @@ export function DepositPage() {
 
   const approved = kyc != null && kycState(kyc, session.kind === 'in' ? session.me.kycLocked : false) === 'approved';
 
+  // crm-latest-request#2：连着切网络时只认最后一次——先选的网络的地址后回来，不能显示在后选的网络下（客户会往错的网络打钱）
+  const latest = useLatestRequest();
   const loadAddress = useCallback(
     (c: DepositChain) => {
+      const live = latest.begin();
       setLoad({ kind: 'loading' });
       api<DepositAddressView>(`/api/portal/deposit/address?chain=${c}`)
         .then((v) => {
+          if (!live()) return;
           if (!v.enabled) setLoad({ kind: 'paused', reason: v.reason ?? '' });
           else setLoad({ kind: 'ok', view: v });
         })
         .catch((e: unknown) => {
+          if (!live()) return;
           if (e instanceof ApiError && e.status === 502) {
             setLoad({ kind: 'error', text: t('err.ADDRESS_TEMPORARY'), nonce: Date.now() });
           } else {
@@ -61,7 +67,7 @@ export function DepositPage() {
           }
         });
     },
-    [t],
+    [t, latest],
   );
 
   useEffect(() => {

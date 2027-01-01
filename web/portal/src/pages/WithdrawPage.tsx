@@ -5,6 +5,7 @@ import { ApiError, api, cooldownSeconds, errorText, waitMinutes } from '../api';
 import { useSession } from '../session';
 import { PageHead } from '../components/PageHead';
 import { tronChecksumOk } from '../tronAddress';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 门户 › 资金 · 出金（第 4 批 B4-1）。只调 /api/portal/withdrawals 下五个接口；
@@ -95,20 +96,26 @@ export function WithdrawPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [historyError, setHistoryError] = useState('');
 
+  // crm-latest-request#2：刷新连着发时（操作后刷新、轮询）只认最后一次
+  const latest = useLatestRequest();
   const loadHistory = useCallback(() => {
+    const live = latest.begin();
     api<{ items: Row[] }>('/api/portal/withdrawals')
-      .then((r) => { setRows(r.items ?? []); setHistoryError(''); })
-      .catch((e: unknown) => setHistoryError(errorText(t, e)));
-  }, [t]);
+      .then((r) => { if (!live()) return; setRows(r.items ?? []); setHistoryError(''); })
+      .catch((e: unknown) => { if (live()) setHistoryError(errorText(t, e)); });
+  }, [t, latest]);
 
   useEffect(() => { void loadHistory(); }, [loadHistory]);
 
   useEffect(() => {
     setQuote(null);
     setQuoteError('');
+    // crm-latest-request#2：连着切网络时，上一个网络的手续费报价后回来不显示在这个网络下
+    let live = true;
     api<Quote>(`/api/portal/withdrawals/quote?chain=${chain}`)
-      .then(setQuote)
-      .catch((e: unknown) => setQuoteError(errorText(t, e)));
+      .then((v) => { if (live) setQuote(v); })
+      .catch((e: unknown) => { if (live) setQuoteError(errorText(t, e)); });
+    return () => { live = false; };
   }, [chain, t]);
 
   useEffect(() => {
