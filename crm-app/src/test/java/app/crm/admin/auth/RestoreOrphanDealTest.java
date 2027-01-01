@@ -272,7 +272,7 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     assertThat(orphanRows(t1) + orphanRows(t2)).as("同一单号两笔成交各一条").isEqualTo(2);
     assertThat(restricted(c)).as("MT5 多加了钱 → 恢复后差异限制").isTrue();
     assertThat(restricted(c2)).as("MT5 扣了钱（客户少拿）不加限制").isFalse();
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '比对恢复后 MT5 成交' AND actor_id = ?", scanner.id())).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '比对恢复后 MT5 成交' AND actor_type = 'STAFF' AND actor_id = ?", scanner.id())).isEqualTo(1);
 
     // 再比一次：不重复记
     JsonNode again = scan(scanner);
