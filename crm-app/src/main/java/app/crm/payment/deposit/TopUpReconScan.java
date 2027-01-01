@@ -59,6 +59,7 @@ public class TopUpReconScan {
   @Scheduled(fixedDelayString = "${crm.payment.recon.scan-ms:21600000}", initialDelayString = "${crm.payment.recon.scan-initial-delay-ms:60000}")
   public void run() {
     if (!enabled) return;
+    runs.begin(JOB);
     List<Long> ids = jdbc.queryForList("SELECT DISTINCT customer_id FROM deposit_address", Long.class);
     boolean any = ids.isEmpty();
     for (Long id : ids) {
