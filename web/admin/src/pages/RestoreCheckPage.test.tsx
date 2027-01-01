@@ -132,6 +132,20 @@ test('#157 🔴2：终态失败被拦（查回对不上 / TopUP 已付差异没�
   expect(within(row).getByRole('button', { name: '已付 → 已完成' })).toBeEnabled();
 });
 
+test('#327 审查 🟡4：终态失败被拦带原因码（TopUP 已付、差异没处理）→ 按码翻译带差异号；英文界面不夹中文', async () => {
+  const blocked = { ...WD, failedBlockedReason: 'TopUP 已付款（对账差异 77）', failedBlockedCode: 'PAID_DIFF', failedBlockedDiff: 77 };
+  loggedIn({ [ORPHANS]: () => json(NO_ORPHANS), [URL]: () => json(page({ withdrawals: [blocked] })) }, FIN);
+  const { unmount } = renderAt('/funds/restore-check');
+  expect(await screen.findByTestId('failed-blocked-9', {}, LONG)).toHaveTextContent('不能标终态失败（退回钱包）：TopUP 已付款（对账差异 77）');
+  unmount();
+  await i18n.changeLanguage('en');
+  loggedIn({ [ORPHANS]: () => json(NO_ORPHANS), [URL]: () => json(page({ withdrawals: [blocked] })) }, FIN);
+  renderAt('/funds/restore-check');
+  const en = await screen.findByTestId('failed-blocked-9', {}, LONG);
+  expect(en).toHaveTextContent('Cannot mark as finally failed (refund to wallet): TopUP has paid it (reconciliation difference 77)');
+  expect(en.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+});
+
 test('B7-5 恢复后孤儿差异：汇总 + 没了结的写"挡确认"；选 TopUP 付款清单 → 发文件名和原文 → 显示导入结果、列表刷新；比对到账没拉完 → 提示哪几天', async () => {
   const D = { id: 31, type: 'RESTORE_ORPHAN_PAYOUT', refNo: 'WD-901', status: 'OPEN', customerNo: 'C8M3QZ7KD2X6', amount: '300.00', detail: 'x', foundAt: '2026-12-22T10:00:00',
     seenCount: 1, adjustmentNo: null, adjustmentStatus: null, blocking: true };
@@ -152,4 +166,10 @@ test('B7-5 恢复后孤儿差异：汇总 + 没了结的写"挡确认"；选 Top
   expect(screen.getByText('恢复后孤儿付款（TopUP 付了、库里没有出金单）')).toBeInTheDocument();
   await setupUser().click(screen.getByTestId('orphan-scan'));
   expect(await screen.findByText(/没拉完，请稍后再点：2026-12-22/, {}, LONG)).toBeInTheDocument();
+});
+
+test('#327 审查 crm-review#57 🟡5：恢复后孤儿差异卡片读取出错按"资金"口径翻译（funds.err.STATE_CHANGED，不是通用的）', async () => {
+  loggedIn({ [ORPHANS]: () => apiError(409, 'STATE_CHANGED', 'x'), [URL]: () => json(page()) }, FIN);
+  renderAt('/funds/restore-check');
+  expect(await screen.findByText('这张资金单的状态刚变了（可能被别人处理过），请刷新后再看', {}, LONG)).toBeInTheDocument();
 });
