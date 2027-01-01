@@ -59,6 +59,7 @@ export const LISTS = [
   { file: ARCH + 'AdminErrorKeysTest.java', kind: 'int', field: 'UNRESOLVED_MAX', what: 'BizException 错误码参数认不出来的调用处上限' },
   { file: ARCH + 'PagingEndpointsTest.java', kind: 'set', field: 'EXEMPT', what: '没分页的老列表豁免' },
   { file: ARCH + 'PagingEndpointsTest.java', kind: 'int', field: 'EXEMPT_MAX', what: '没分页的老列表豁免上限' },
+  { file: ARCH + 'ScopeProbeRegistryTest.java', kind: 'mapKeys', field: 'EXEMPT', what: '按单号写接口不写数据范围探测用例的豁免（crm-batch-b#3）' },
   { file: ARCH + 'ParentIbIdSpaceTest.java', kind: 'set', field: 'SKIP', what: '解析不了的 parent_ib_id 片段' },
   { file: ARCH + 'SharedRowsGuardTest.java', kind: 'set', field: 'RESTORES', what: '标了 @RestoresSharedRows 的类' },
   { file: ARCH + 'DataScopeEndpointsTest.java', kind: 'set', field: 'WHITELIST', what: '整个控制器不查数据范围的白名单' },
