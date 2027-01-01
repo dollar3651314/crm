@@ -410,7 +410,7 @@ public class CustomerProfileService {
 
   /**
    * 客户档案"登录记录"块（B6-11a，KH-08；原型 内部后台.html 第 1399 行）：门户登录的时刻（服务器时间）、IP、成功 / 失败和原因，按时间倒序、游标翻页，
-   * 只回最近 {@link #LOGIN_LOG_DAYS} 天。"设备"按登录时的 User-Agent 记（crm-batch-b#1，V79 之前的记录是空）；"国家 / 地区"没存，回 null（Amos 01-01 定：接了 CDN 再用 CDN 给的地区）。
+   * 只回最近 {@link #LOGIN_LOG_DAYS} 天。"设备"按登录时的 User-Agent 记（crm-batch-b#1，V80 之前的记录是空）；"国家 / 地区"没存，回 null（Amos 01-01 定：接了 CDN 再用 CDN 给的地区）。
    * 能不能看这位客户由调用方先核（{@link #checkVisible}）。
    */
   public app.crm.common.web.Paging.Page<Map<String, Object>> loginLogs(long customerId, app.crm.common.web.Paging p) {
