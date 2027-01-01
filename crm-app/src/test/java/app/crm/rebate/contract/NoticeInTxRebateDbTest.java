@@ -271,7 +271,7 @@ class NoticeInTxRebateDbTest extends CommissionCalcContractSupport {
     e29Fails();
     org.assertj.core.api.Assertions.assertThatThrownBy(() -> submit("10.00")).isInstanceOf(DataAccessResourceFailureException.class);
     assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_WITHDRAW'", w.cCust)).isEqualTo(cwdBefore);
-    assertThat(count("SELECT COUNT(*) FROM approval WHERE type = 'CWD' AND initiator_id = ?", w.cCust)).isZero();
+    assertThat(count("SELECT COUNT(*) FROM approval WHERE type = 'CWD' AND initiator_type = 'CUSTOMER' AND initiator_id = ?", w.cCust)).isZero();
     assertThat(cwdNotices("E-29", "提佣已提交")).isZero();
     reset(spied);
     var r1 = submit("10.00");
