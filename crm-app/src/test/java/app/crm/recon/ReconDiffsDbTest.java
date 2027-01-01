@@ -132,4 +132,101 @@ class ReconDiffsDbTest {
       assertThat(jdbc.queryForObject("SELECT seen_count FROM recon_diff WHERE ref_no = ?", Integer.class, ev)).as("第 %d 轮", round).isEqualTo(8);
     }
   }
+
+  @Autowired
+  org.springframework.transaction.PlatformTransactionManager txm;
+
+  private ReconDiffs.NewDiff conflict(LocalDate day, String deal, String detail) {
+    return new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_MT5, ReconDiffs.DEAL_CONFLICT, deal, null, null, null, null, null, detail);
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1（遗留 返佣与IB B1）：成交内容冲突两轮同时算出同一个 #n（另一轮先提交、本轮的快照看不到）——本轮换成 #n+1 另记一条，不丢；内容一样的按又见到一次")
+  void contentConflictRaceTakesNextNumber() {
+    LocalDate day = LocalDate.of(2026, 12, 17);
+    String deal = String.valueOf(900_000_000L + (System.nanoTime() % 100_000_000L));
+    assertThat(diffs.recordContentConflict(conflict(day, deal, "内容 A"))).isEqualTo(deal);
+    var outer = new org.springframework.transaction.support.TransactionTemplate(txm);
+    var inner = new org.springframework.transaction.support.TransactionTemplate(txm);
+    inner.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    String[] got = new String[2];
+    outer.executeWithoutResult(s -> {
+      // 本轮先读一次，定下快照（只看得到 deal 那一条）
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no LIKE ?", Long.class, deal + "%")).isEqualTo(1);
+      // 另一轮（另一个连接）先记了内容 B，拿走 deal#2 并提交
+      inner.executeWithoutResult(s2 -> got[0] = diffs.recordContentConflict(conflict(day, deal, "内容 B")));
+      // 本轮内容 C：快照里看不到 #2，也会算出 #2——撞键后要换 #3
+      got[1] = diffs.recordContentConflict(conflict(day, deal, "内容 C"));
+    });
+    assertThat(got).containsExactly(deal + "#2", deal + "#3");
+    assertThat(jdbc.queryForList("SELECT CONCAT(ref_no, '=', detail) FROM recon_diff WHERE ref_no LIKE ? ORDER BY id", String.class, deal + "%"))
+        .containsExactly(deal + "=内容 A", deal + "#2=内容 B", deal + "#3=内容 C");
+
+    // 同样的竞争，但本轮的内容和另一轮一样：不另记，按又见到一次（seen_count + 1），返回 null（不再提醒）
+    outer.executeWithoutResult(s -> {
+      jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no LIKE ?", Long.class, deal + "%");
+      inner.executeWithoutResult(s2 -> got[0] = diffs.recordContentConflict(conflict(day, deal, "内容 D")));
+      got[1] = diffs.recordContentConflict(conflict(day, deal, "内容 D"));
+    });
+    assertThat(got[0]).isEqualTo(deal + "#4");
+    assertThat(got[1]).isNull();
+    assertThat(jdbc.queryForObject("SELECT seen_count FROM recon_diff WHERE ref_no = ?", Integer.class, deal + "#4")).isEqualTo(2);
+    assertThat(rows(deal + "#5")).isZero();
+    // 号被占、内容不同那几次（本轮 C 撞 deal、deal#2；D 撞 deal、#2、#3）不改那一行：次数还是 1
+    assertThat(jdbc.queryForList("SELECT CONCAT(ref_no, '=', seen_count) FROM recon_diff WHERE ref_no IN (?, ?, ?) ORDER BY id", String.class,
+        deal, deal + "#2", deal + "#3")).containsExactly(deal + "=1", deal + "#2=1", deal + "#3=1");
+    jdbc.update("DELETE FROM recon_diff WHERE ref_no LIKE ?", deal + "%");
+  }
+
+  @Test
+  @DisplayName("#339 审查 🟡2：4 个线程同时给同一笔成交记 4 份不同内容——成功的各占一个号不重号；被 MySQL 选中死锁 / 锁等待失败的整轮回滚（同事务的标记行也没有），下一轮补上，最后 4 份都在、号连续")
+  void contentConflictFourThreads() throws Exception {
+    LocalDate day = LocalDate.of(2026, 12, 17);
+    String deal = String.valueOf(800_000_000L + (System.nanoTime() % 100_000_000L));
+    String mark = "mk-" + deal;
+    int threads = 4;
+    var tt = new org.springframework.transaction.support.TransactionTemplate(txm);
+    CountDownLatch go = new CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    List<Future<String>> fs = new ArrayList<>();
+    try {
+      for (int i = 0; i < threads; i++) {
+        String content = "线程 " + i;
+        fs.add(pool.submit(() -> {
+          go.await();
+          try {
+            // 一轮 = 记差异 + 同一事务里的另一行（代替真代码里的提醒）；失败时两样都要回滚
+            return tt.execute(s -> {
+              String ref = diffs.recordContentConflict(conflict(day, deal, content));
+              diffs.recordWithoutCustomer(new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_MT5, ReconDiffs.DEAL_CONFLICT, mark + "-" + content.hashCode(),
+                  null, null, null, null, null, content));
+              return ref;
+            });
+          } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+            return "FAILED:" + content;
+          }
+        }));
+      }
+      go.countDown();
+      List<String> got = new ArrayList<>();
+      for (Future<String> f : fs) got.add(f.get(60, TimeUnit.SECONDS));
+      List<String> failed = got.stream().filter(g -> g.startsWith("FAILED:")).map(g -> g.substring(7)).toList();
+      List<String> ok = got.stream().filter(g -> !g.startsWith("FAILED:")).toList();
+      assertThat(ok).as("成功的不重号").doesNotHaveDuplicates().doesNotContainNull();
+      for (String c : failed) {
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no LIKE ? AND detail = ?", Long.class, deal + "%", c))
+            .as("失败的 %s 整轮回滚：差异没记", c).isZero();
+        assertThat(rows(mark + "-" + c.hashCode())).as("失败的 %s 整轮回滚：同事务的标记行也没有", c).isZero();
+      }
+      // 下一轮（真代码里是下一次拉成交又见到这笔）补上
+      for (String c : failed) assertThat(diffs.recordContentConflict(conflict(day, deal, c))).isNotNull();
+      List<String> all = jdbc.queryForList("SELECT ref_no FROM recon_diff WHERE ref_no = ? OR ref_no LIKE ?", String.class, deal, deal + "#%");
+      assertThat(all).containsExactlyInAnyOrder(deal, deal + "#2", deal + "#3", deal + "#4");
+      assertThat(jdbc.queryForList("SELECT detail FROM recon_diff WHERE ref_no = ? OR ref_no LIKE ?", String.class, deal, deal + "#%"))
+          .containsExactlyInAnyOrder("线程 0", "线程 1", "线程 2", "线程 3");
+    } finally {
+      pool.shutdownNow();
+      jdbc.update("DELETE FROM recon_diff WHERE ref_no LIKE ? OR ref_no LIKE ?", deal + "%", mark + "%");
+    }
+  }
 }

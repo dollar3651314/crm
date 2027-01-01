@@ -95,7 +95,7 @@ test('新 13 注册时填了无效推广码：客户照常注册、不提示；�
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page, sa);
   await page.goto('/admin/customers');
-  const search = page.getByRole('searchbox', { name: '搜客户号（完整）或姓名开头' });
+  const search = page.getByRole('searchbox', { name: '搜客户号、邮箱、推广码（都要完整）或姓名开头' });
   await search.fill(name);
   await search.press('Enter');
   const table = page.locator('.dl-table');
