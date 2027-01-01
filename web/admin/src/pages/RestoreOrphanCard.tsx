@@ -46,7 +46,7 @@ export function RestoreOrphanCard() {
 
   const load = useCallback(async () => {
     setError('');
-    try { setData(await api<OrphanPage>(URL)); } catch (e) { setError(errorText(t, e)); }
+    try { setData(await api<OrphanPage>(URL)); } catch (e) { setError(errorText(t, e, 'funds')); }
   }, [t]);
   useEffect(() => { void load(); }, [load]);
 
@@ -59,7 +59,7 @@ export function RestoreOrphanCard() {
       const r = await api<ImportRes>(`${URL}/import`, { fileName: f.name, content: await readText(f) });
       setData(r.page);
       setNote(t('restoreCheck.orphan.imported', { rows: r.rows, inWindow: r.inWindow, new: r.orphansNew, seen: r.orphansSeen }));
-    } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
 
   const scan = async () => {
@@ -70,7 +70,7 @@ export function RestoreOrphanCard() {
       setData(r.page);
       setNote(t('restoreCheck.orphan.scanned', { new: r.orphansNew, seen: r.orphansSeen }));
       if (!r.complete) setWarn(t('restoreCheck.orphan.scanIncomplete', { days: r.incompleteDays.join('、') }));
-    } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
 
   if (data && !data.present) return null;

@@ -104,7 +104,7 @@ function Detail({ customerId, no, id, canFunds, onClose }: { customerId: number;
     let live = true;
     setD(null); setError(''); setCopied(false);
     const url = id != null ? `/api/admin/customers/${customerId}/transfers/${id}` : `/api/admin/customers/${customerId}/transfers/no/${encodeURIComponent(no)}`;
-    api<Row>(url).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setError(errorText(t, e)); });
+    api<Row>(url).then((r) => { if (live) setD(r); }).catch((e) => { if (live) setError(errorText(t, e, 'funds')); });
     return () => { live = false; };
   }, [customerId, no, id, t]);
   if (error) return <Alert type="error" showIcon message={error} action={<Button size="small" onClick={onClose}>{t('cust.xfer.close')}</Button>} />;
@@ -212,7 +212,7 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
     } catch (e) {
       if (!live()) return;
       if (!after) { setItems([]); setStats(null); setNext(null); }
-      setError(errorText(t, e));
+      setError(errorText(t, e, 'funds'));
     } finally { if (live()) setLoading(false); }
   }, [customerId, span, t, type, status, q, size, latest]);
   useEffect(() => { void load(null); }, [load]);

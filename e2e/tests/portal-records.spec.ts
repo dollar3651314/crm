@@ -73,7 +73,9 @@ test('AC-35-09 资金记录主流程（真界面，经 Nginx）：入金到账�
   await expect(rows.nth(0)).toContainText('+100.00');
   await expect(rows.nth(1)).toContainText('-30.00');
   await expect(rows.nth(2)).toContainText('人工调整');
-  await expect(rows.nth(2)).toContainText('扣回多加的余额');
+  // crm-batch-b#1（遗留 资金 B11，Amos 01-01 定）：员工写的调整原因不给客户看
+  await expect(rows.nth(2)).not.toContainText('扣回多加的余额');
+  await expect(page.getByTestId('rec-table')).not.toContainText('扣回多加的余额');
   await expect(page.getByTestId('rec-dep-sum')).toHaveText('+100.00');
   await expect(page.getByTestId('rec-wd-sum')).toHaveText('-30.00');
   await expect(page.getByTestId('rec-net')).toHaveText('+70.00');
