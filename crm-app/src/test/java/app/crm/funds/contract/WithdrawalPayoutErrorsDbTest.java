@@ -205,6 +205,7 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
 
     setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(2));
     assertThat(svc.adminDetail(v.id(), admin()).get("refundable")).isEqualTo(false);
+    blockedEach(c, v.id());
 
     setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(25));
     assertThat(svc.adminDetail(v.id(), admin()).get("refundable")).isEqualTo(true);
@@ -235,5 +236,49 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     assertWallet(c, "1000.00", "100.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=? AND payout_state='REJECTED_UNCONFIRMED'", Long.class, v.id()))
         .isEqualTo(1);
+  }
+
+  /**
+   * #327 审查 crm-review#57 🟡3：出金"不能退回"的每个原因码（PAID_DIFF 在 TopUpPayoutReconTest）都断言——详情回的码、退回 409 的 extra.reason，
+   * 且被拒时不改单、钱包不动、不记审计。同一张状态不明的单（进来时未满 24 小时）改字段逐个造，最后改回原样
+   */
+  private void blockedEach(long c, long id) {
+    Map<String, Object> orig = jdbc.queryForMap("SELECT status, payout_state, unknown_at_utc, payout_mismatch FROM fund_tx WHERE id=?", id);
+    String[][] cases = {
+        {"UNDER_24H", null},
+        {"UNKNOWN_AT_MISSING", "UPDATE fund_tx SET unknown_at_utc=NULL WHERE id=?"},
+        {"BAD_STATUS", "UPDATE fund_tx SET status='PAYING', payout_state=NULL WHERE id=?"},
+        {"WAIT_PAYMENT", "UPDATE fund_tx SET status='WAIT_PAYMENT' WHERE id=?"},
+        {"REJECTED_UNCONFIRMED", "UPDATE fund_tx SET payout_state='REJECTED_UNCONFIRMED' WHERE id=?"},
+        {"DONE", "UPDATE fund_tx SET status='DONE' WHERE id=?"},
+        {"REFUNDED", "UPDATE fund_tx SET status='REFUNDED' WHERE id=?"},
+        {"MISMATCH", "UPDATE fund_tx SET payout_mismatch=1 WHERE id=?"},
+    };
+    long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=?", Long.class, String.valueOf(id));
+    try {
+      for (String[] k : cases) {
+        jdbc.update("UPDATE fund_tx SET status=?, payout_state=?, unknown_at_utc=?, payout_mismatch=? WHERE id=?",
+            orig.get("status"), orig.get("payout_state"), orig.get("unknown_at_utc"), orig.get("payout_mismatch"), id);
+        if (k[1] != null) jdbc.update(k[1], id);
+        String st = jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id);
+        Map<String, Object> det = svc.adminDetail(id, admin());
+        assertThat(det.get("refundable")).as(k[0]).isEqualTo(false);
+        assertThat(det.get("refundBlockedCode")).as(k[0]).isEqualTo(k[0]);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> svc.refund(id, "核实失败", "TopUP 后台截图", admin()))
+            .as(k[0]).isInstanceOfSatisfying(app.crm.common.error.BizException.class, e -> {
+              assertThat(e.status()).isEqualTo(409);
+              assertThat(e.code()).isEqualTo("WITHDRAW_REFUND_BLOCKED");
+              assertThat(e.extra().get("reason")).isEqualTo(k[0]);
+              assertThat(e.extra()).doesNotContainKey("diff");
+            });
+        assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).as(k[0] + " 不改单").isEqualTo(st);
+        assertWallet(c, "1000.00", "100.00");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=?", Long.class, String.valueOf(id)))
+            .as(k[0] + " 不记审计").isEqualTo(audits);
+      }
+    } finally {
+      jdbc.update("UPDATE fund_tx SET status=?, payout_state=?, unknown_at_utc=?, payout_mismatch=? WHERE id=?",
+          orig.get("status"), orig.get("payout_state"), orig.get("unknown_at_utc"), orig.get("payout_mismatch"), id);
+    }
   }
 }
