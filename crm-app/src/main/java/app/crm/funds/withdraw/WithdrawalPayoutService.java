@@ -118,12 +118,15 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final app.crm.approval.api.LargeAmountAlerts largeAlerts;
   /** 第 7 批 B7-2：恢复数据待确认时，提交、重发、审批通过后的发送都停（R-43-01、02） */
   private final RestoreGate restore;
+  /** crm-batch-b#2（#332 审查 🟡1）：出金详情"谁退回的"只给名字 */
+  private final app.crm.admin.api.StaffDirectory staffDir;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
       Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, app.crm.approval.api.LargeAmountAlerts largeAlerts,
-      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher) {
+      WithdrawAddressService addresses, RestoreGate restore, AfterCommitDispatcher dispatcher, app.crm.admin.api.StaffDirectory staffDir) {
+    this.staffDir = staffDir;
     this.dispatcher = dispatcher;
     this.largeAlerts = largeAlerts;
     this.restore = restore;
@@ -1512,6 +1515,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     Map<String, Object> out = adminRow(row);
     out.put("address", addressFor(ctx, row.address()));
+    // crm-batch-b#2（#332 审查 🟡1）：谁退回的，只给名字（资金类只给经办人名字）；员工号 refundedBy 仍在 adminRow 里
+    if (row.refundedBy() != null) out.put("refundedByName", staffDir.name(row.refundedBy()));
     List<Map<String, Object>> approvals = jdbc.queryForList("SELECT id, approval_no, status, summary, payload_json, deadline_at_utc"
         + " FROM approval WHERE type='WITHDRAW' AND ref_id=? ORDER BY id DESC LIMIT 1", String.valueOf(id));
     if (!approvals.isEmpty()) {

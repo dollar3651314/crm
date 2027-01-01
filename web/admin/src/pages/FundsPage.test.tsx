@@ -72,11 +72,38 @@ test('crm-transfer-child-manual#1 互转子单 MANUAL 行也有标完成 / 标�
     .toContain('MT5 里查不到这笔');
 });
 
+test('资金第 4 条（Amos 01-01 定）：MT5 同单号多笔的待人工单有"选一笔记完成"；金额对不上的那笔不能选；提交带选中的成交号，回来提示审批单号', async () => {
+  const DUP = { ...ROW, id: 3, txNo: 'W2M-261217-000003', customerNo: 'C8M3QZ7KD2X8', customerName: '王五', reason: 'MT5 同单号多笔（3 笔：D1 20.00、D2 20.00、D3 5.00）' };
+  const f = loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW, DUP], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers': () => json({ items: [ROW, DUP], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers/3/same-no-deals': () => json({ id: 3, txNo: DUP.txNo, amount: '20.00', duplicate: true, pendingApprovalNo: null,
+      deals: [{ ticket: 'D1', profit: '20.00', matches: true }, { ticket: 'D2', profit: '20.00', matches: true }, { ticket: 'D3', profit: '5.00', matches: false }] }),
+    '/api/admin/funds/transfers/3/pick-deal': () => json({ id: 3, status: 'MANUAL', approvalNo: 'APR-270101-000001' }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+  }, FIN);
+  render(<MemoryRouter initialEntries={['/funds?tab=transfer']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('C8M3QZ7KD2X8 · 王五', {}, LONG)).toBeInTheDocument();
+  // 只有多笔转待人工的那张有入口（普通待人工单没有）
+  expect(screen.getAllByTestId('pick-deal')).toHaveLength(1);
+  await userEvent.click(screen.getByTestId('pick-deal'));
+  expect(await screen.findByText('成交 D3 · 金额 5.00 · 金额对不上，不能选')).toBeInTheDocument();
+  expect(screen.getByRole('radio', { name: /D3/ })).toBeDisabled();
+  await userEvent.click(screen.getByRole('radio', { name: /D2/ }));
+  await userEvent.type(await screen.findByLabelText('原因（必填，写进审计）'), 'MT5 后台核对 D2 是正常执行的');
+  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.click(screen.getByRole('button', { name: '提交复核' }));
+  expect(await screen.findByTestId('pick-deal-sent', {}, LONG)).toHaveTextContent('APR-270101-000001');
+  const body = String((f.mock.calls.find(([u]) => u === '/api/admin/funds/transfers/3/pick-deal')?.[1] as RequestInit | undefined)?.body);
+  expect(JSON.parse(body)).toMatchObject({ ticket: 'D2', confirm: true, reason: 'MT5 后台核对 D2 是正常执行的' });
+});
+
 test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情取审批和风险标记', async () => {
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskFlags: ['FIRST_WITHDRAWAL', 'NEW_ADDRESS'] }),
+    '/api/admin/funds/withdrawals/9': () => json({ ...WD, refundedAt: '2026-12-18T09:00:00', refundedBy: 55, refundedByName: '财务小王', riskFlags: ['FIRST_WITHDRAWAL', 'NEW_ADDRESS'], customer: { id: 7, no: 'C8M3QZ7KD2X6', name: '张三', email: 'zs@example.test' },
+      approval: { id: 31, approval_no: 'APR-261218-000031', status: 'CLAIMED', summary: '出金 100.00 USDT', payload_json: '{"riskFlags":["NEW_ADDRESS"]}' } }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
@@ -85,11 +112,19 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   expect(screen.getByText('付款中')).toBeInTheDocument();
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
-  // crm-batch-b#1（遗留 资金 B6）：详情按字段（以前整段 JSON，风险标记的英文码也在里面）；风险标记在下面的标签里按中文
+  // crm-batch-b#1（遗留 资金 B6，#327）+ 资金第 12 条（crm-batch-b#2，#332）：详情按字段显示（以前整段 JSON，风险标记的英文码也在里面）；风险标记在下面的标签里按中文
   const wdDetail = await screen.findByTestId('withdraw-detail');
   expect(wdDetail).toHaveTextContent('WDR-261218-000009');
   expect(wdDetail).toHaveTextContent('单号');
   expect(wdDetail.textContent).not.toMatch(/[{}"]|NEW_ADDRESS/);
+  // 单号、客户、金额、链、地址、付款编号、审批单号、审批状态、审批摘要都在；原始风险码、payload、邮箱不出现
+  for (const x of ['C8M3QZ7KD2X6 · 张三', '100.00', 'TRC20', 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', 'WD-1', 'APR-261218-000031', '审核中', '出金 100.00 USDT']) {
+    expect(wdDetail).toHaveTextContent(x);
+  }
+  for (const x of ['payload_json', 'riskFlags', 'zs@example.test']) expect(wdDetail).not.toHaveTextContent(x);
+  // #332 审查 🟡1：谁退回的（名字，不显示员工号）
+  expect(wdDetail).toHaveTextContent('退回操作人');
+  expect(wdDetail).toHaveTextContent('财务小王');
   // #263 审查 🟡3：风险标记另外按中文显示
   expect(screen.getAllByTestId('withdraw-risk').map((x) => x.textContent)).toEqual(['首次出金', '新地址']);
 });
@@ -461,13 +496,16 @@ test('#327 审查 crm-review#57 🟡2：出金详情逐个字段（去掉地址�
   const t = ((k: string) => k) as unknown as (k: string, o?: Record<string, unknown>) => string;
   const d = {
     txNo: 'W-1', customer: { no: 'C1', name: '张三' }, amount: '100.00', chain: 'TRC20', address: 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', payoutNo: 'P-9',
-    txHash: '0xabc', approval: { approval_no: 'AP-3' }, reason: '核实失败', manualCheckResult: 'TopUP 后台截图', createdAt: '2026-12-18T08:00:00',
-    sentAt: '2026-12-18T08:01:00.123', unknownAt: '2026-12-18T08:02:00', refundedAt: '2026-12-19T09:00:00',
+    txHash: '0xabc', approval: { approval_no: 'AP-3', status: 'APPROVED', summary: '出金 100.00' }, reason: '核实失败', manualCheckResult: 'TopUP 后台截图', createdAt: '2026-12-18T08:00:00',
+    sentAt: '2026-12-18T08:01:00.123', unknownAt: '2026-12-18T08:02:00', refundedAt: '2026-12-19T09:00:00', refundedByName: '李四',
   };
   expect(withdrawFields(t, d)).toEqual([
     ['funds.txNo', 'W-1'], ['funds.customer', 'C1 · 张三'], ['funds.amount', '100.00'], ['funds.chain', 'TRC20'],
     ['funds.address', 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv'], ['funds.payoutNo', 'P-9'], ['funds.wdF.txHash', '0xabc'], ['funds.wdF.approvalNo', 'AP-3'],
+    // 资金第 12 条审批状态、摘要，#332 审查 🟡1 谁退回的（和 #327 这条逐格断言合并后补上）
+    ['funds.wdF.approvalStatus', 'apr.st.APPROVED'], ['funds.wdF.approvalSummary', '出金 100.00'],
     ['funds.wdF.reason', '核实失败'], ['funds.wdF.manualCheckResult', 'TopUP 后台截图'], ['funds.createdAt', '2026-12-18 08:00:00'],
     ['funds.wdF.sentAt', '2026-12-18 08:01:00'], ['funds.wdF.unknownAt', '2026-12-18 08:02:00'], ['funds.wdF.refundedAt', '2026-12-19 09:00:00'],
+    ['funds.wdF.refundedBy', '李四'],
   ]);
 });

@@ -119,6 +119,8 @@
     "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" },
     "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },
     "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" },
+    "提交同单号多笔选一笔记完成": { "zh": "MT5 同单号多笔：提交选一笔记完成（★，待复核）", "en": "★ Duplicate MT5 deals: one deal picked, sent for review" },
+    "同单号多笔选一笔记完成": { "zh": "MT5 同单号多笔：按选中的一笔记完成（★）", "en": "★ Duplicate MT5 deals: completed with the picked deal" },
     "划转标失败日对账后解冻": { "zh": "划转标失败、日对账后解冻退回", "en": "Failed transfer unfrozen after daily reconciliation" },
     "划转改判完成": { "zh": "划转标失败后 MT5 又出现、改判完成（★）", "en": "★ Failed transfer re-judged as completed (found in MT5)" },
     "加限制": { "zh": "加客户限制（★）", "en": "★ Add customer restriction" },

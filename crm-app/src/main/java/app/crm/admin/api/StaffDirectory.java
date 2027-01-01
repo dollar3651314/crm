@@ -10,4 +10,7 @@ public interface StaffDirectory {
    * 普通读，不加锁。
    */
   java.util.List<Long> activeWithPerm(String perm);
+
+  /** 员工名字（资金类只给经办人名字，不给员工号以外的资料）；员工不存在时是 null。普通读，不加锁（crm-batch-b#2：出金详情"谁退回的"） */
+  String name(long staffId);
 }

@@ -24,13 +24,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminFundTransfersController {
   private final TransferService service;
   private final AccountTransferService accountTransfers;
+  private final TransferDupPickService dupPick;
 
-  public AdminFundTransfersController(TransferService service, AccountTransferService accountTransfers) {
+  public AdminFundTransfersController(TransferService service, AccountTransferService accountTransfers, TransferDupPickService dupPick) {
     this.service = service;
     this.accountTransfers = accountTransfers;
+    this.dupPick = dupPick;
   }
 
   public record ReasonReq(String reason, Boolean confirm) {}
+
+  public record PickReq(String ticket, String reason, Boolean confirm) {}
 
   @GetMapping
   @RequiresPermission("ZJ-01")
@@ -64,6 +68,23 @@ public class AdminFundTransfersController {
     String why = reason(body);
     if (service.isTransferChild(id)) return accountTransfers.markFailed(AdminContext.of(req), id, why);
     return service.markFailed(AdminContext.of(req), id, why);
+  }
+
+  /** 资金第 4 条（Amos 01-01 定）：MT5 同单号多笔的待人工单，看 MT5 现在按单号查到的那几笔（选一笔弹窗用） */
+  @GetMapping("/{id}/same-no-deals")
+  @RequiresPermission("ZJ-04")
+  public Map<String, Object> sameNoDeals(@PathVariable long id, HttpServletRequest req) {
+    return dupPick.deals(AdminContext.of(req), id);
+  }
+
+  /** 资金第 4 条：选其中金额对得上的一笔提交复核（另一位有 ZJ-04 的同事在审批中心通过才记完成；其余几笔转对账差异，不自动退款） */
+  @PostMapping("/{id}/pick-deal")
+  @RequiresPermission("ZJ-04")
+  public Map<String, Object> pickDeal(@PathVariable long id, @RequestBody(required = false) PickReq body, HttpServletRequest req) {
+    if (body == null || !Boolean.TRUE.equals(body.confirm())) {
+      throw new app.crm.common.error.BizException(400, "CONFIRM_REQUIRED", "请二次确认");
+    }
+    return dupPick.pick(AdminContext.of(req), id, body.ticket(), body.reason());
   }
 
   private static String reason(ReasonReq body) {

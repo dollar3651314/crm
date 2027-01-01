@@ -83,11 +83,14 @@ public class TransferService {
   private final app.crm.alert.api.AlertRecipients alertRecipients;
   private final app.crm.notify.api.TemplateMailer mailer;
 
+  private final app.crm.mtsync.api.MtAlerts alerts;
+
   public TransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt, MtGatewayClient gateway,
       Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm,
       app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer, RestoreGate restore, SysParams params,
-      @org.springframework.context.annotation.Lazy app.crm.risk.api.Restrictions restrictions) {
+      @org.springframework.context.annotation.Lazy app.crm.risk.api.Restrictions restrictions, app.crm.mtsync.api.MtAlerts alerts) {
     this.restrictions = restrictions;
+    this.alerts = alerts;
     this.alertRecipients = alertRecipients;
     this.mailer = mailer;
     this.restore = restore;
@@ -282,6 +285,8 @@ public class TransferService {
     if (f.status() != FundTxStatus.PROCESSING && f.status() != FundTxStatus.UNKNOWN && f.status() != FundTxStatus.MANUAL) {
       return false;
     }
+    // #342 审查 crm-review#69 🟡1：待人工单上有待复核的"同单号多笔选一笔"时，自动路径不记完成（由复核决定），否则选择一直待复核、审批回 NOT_DUP、其余几笔不转差异
+    if (f.status() == FundTxStatus.MANUAL && TransferDupPickService.pendingLocked(jdbc, f.id())) return false;
     if (f.type() == FundTxType.WALLET_TO_MT5) {
       state[0] = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
     } else if (f.type() == FundTxType.MT5_TO_WALLET) {
@@ -338,6 +343,11 @@ public class TransferService {
   /** 每轮每种状态最多查几张 */
   static final int RESOLVE_BATCH = 200;
 
+  /** 这张单有没有待复核的"同单号多笔选一笔"（事务外普通读，只用来先筛；以 {@link TransferDupPickService#pendingLocked} 为准） */
+  private boolean hasPendingPick(long id) {
+    return !jdbc.queryForList("SELECT id FROM transfer_dup_pick WHERE pending_key=?", Long.class, id).isEmpty();
+  }
+
   /**
    * 状态不明只按单号查，不重发；找到金额一致就改 DONE，满 30 分钟查不到转 MANUAL。
    * 由调度器每 5 分钟跑。
@@ -354,6 +364,8 @@ public class TransferService {
     for (Long id : ids) {
       FundTx f = funds.byId(id);
       if (f == null || f.sentAtUtc() == null) continue;
+      // #342 审查 crm-review#69 🟡1：有待复核的"同单号多笔选一笔"就跳过（普通读先筛；记完成前 done 里锁住资金单后再判一次）
+      if (f.status() == FundTxStatus.MANUAL && hasPendingPick(id)) continue;
       try {
         Instant from = f.sentAtUtc().toInstant(ZoneOffset.UTC).minusSeconds(600);
         Instant to = clock.instant();
@@ -510,13 +522,13 @@ public class TransferService {
     return null;
   }
 
-  /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。锁到的那一行直接映射成 FundTx，锁后不再普通读。 */
   /** 资金单的客户号（事务外普通读；资金单的客户号建单后不变），没有这张单返回 null */
   Long customerOf(long id) {
     List<Long> l = jdbc.queryForList("SELECT customer_id FROM fund_tx WHERE id=?", Long.class, id);
     return l.isEmpty() ? null : l.get(0);
   }
 
+  /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。锁到的那一行直接映射成 FundTx，锁后不再普通读。 */
   public FundTx lock(long id) {
     List<FundTx> rows = jdbc.query("SELECT " + FundTxServiceImpl.COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f",
         FundTxServiceImpl::mapRow, id);
@@ -653,7 +665,8 @@ public class TransferService {
                 + ". Nothing was changed automatically; the order is waiting for a manual check and the frozen amount stays."));
   }
 
-  private void notifySuccess(FundTx f, WalletOps.State state) {
+  /** 划转完成的站内信（同单号多笔选一笔通过时 {@link TransferDupPickService#approved} 也用；调用方已锁客户行） */
+  void notifySuccess(FundTx f, WalletOps.State state) {
     if (f.type() == FundTxType.WALLET_TO_MT5) {
       customers.addNotice(f.customerId(), "E-16", "划转完成", "Transfer completed",
           "已从钱包划转 " + money(f.amount()) + " 到交易账号 " + f.login() + "。",
@@ -798,13 +811,16 @@ public class TransferService {
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);
       if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标完成");
+      // 资金第 4 条：同单号多笔选一笔待复核时不能再标完成（复核通过会按选中的那笔记完成）
+      if (TransferDupPickService.pendingLocked(jdbc, id)) throw TransferDupPickService.pendingExists();
       WalletOps.State state = null;
       if (f.type() == FundTxType.WALLET_TO_MT5) state = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
       else if (f.type() == FundTxType.MT5_TO_WALLET) state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
       FundTx after = funds.transition(id, FundTxStatus.DONE, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
-          String.valueOf(id), "资金单标完成", before(f), after(after), Map.of("reason", why), ctx.ip(), why, true));
+          String.valueOf(id), "资金单标完成", before(f), adminAlone(ctx, after(after)), Map.of("reason", why), ctx.ip(), why, true));
       notifySuccess(after, state);
+      adminAloneAlert(ctx, after, true, why); // 规则 15：高级提醒普通读提醒邮箱，放在所有加锁读之后
       return after;
     });
     return Map.of("id", id, "status", done.status().name());
@@ -822,14 +838,40 @@ public class TransferService {
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);
       if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标失败");
+      if (TransferDupPickService.pendingLocked(jdbc, id)) throw TransferDupPickService.pendingExists();
       FundTx after = funds.transition(id, FundTxStatus.FAILED, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
-          String.valueOf(id), "资金单标失败", before(f), after(after), Map.of("reason", why, "stillFrozen", f.type() == FundTxType.WALLET_TO_MT5),
+          String.valueOf(id), "资金单标失败", before(f), adminAlone(ctx, after(after)), Map.of("reason", why, "stillFrozen", f.type() == FundTxType.WALLET_TO_MT5),
           ctx.ip(), why, true));
       notifyFailed(after, null);
+      adminAloneAlert(ctx, after, false, why); // 规则 15：放在所有加锁读之后
       return after;
     });
     return Map.of("id", id, "status", failed.status().name());
+  }
+
+  /** 审计"管理员单人完成"标记（资金第 13 条，crm-batch-b#2，和互转子单 {@code AccountTransferService.ADMIN_ALONE} 同一做法） */
+  static final String ADMIN_ALONE = "管理员单人完成（超管自己人工处理划转单）";
+
+  private static Map<String, Object> adminAlone(AdminContext ctx, Map<String, Object> after) {
+    if (ctx.superAdmin()) after.put("adminAlone", ADMIN_ALONE);
+    return after;
+  }
+
+  /** 超管自己标完成 / 标失败钱包 ↔ MT5 划转单 → 一条高级提醒供事后核对（资金第 13 条，项目地图第 92 条，同互转子单） */
+  private void adminAloneAlert(AdminContext ctx, FundTx f, boolean done, String why) {
+    if (!ctx.superAdmin()) return;
+    String what = done ? "标完成" : "标失败";
+    String whatEn = done ? "marked done" : "marked failed";
+    String kind = f.type() == FundTxType.WALLET_TO_MT5 ? "钱包 → MT5" : "MT5 → 钱包";
+    String kindEn = f.type() == FundTxType.WALLET_TO_MT5 ? "wallet to MT5" : "MT5 to wallet";
+    alerts.raiseMonitor(new app.crm.mtsync.api.MtAlerts.Alert(app.crm.mtsync.api.MtAlerts.Level.HIGH, "ADMIN_ALONE", "ADMIN_ALONE:" + f.txNo(),
+        "管理员单人完成：划转单" + what + " " + f.txNo(), "Done by an admin alone: transfer " + whatEn + " " + f.txNo(),
+        "划转单 " + f.txNo() + "（" + kind + "，金额 " + money(f.amount()) + "）由管理员（员工号 " + ctx.staffId() + "）自己" + what + "，原因：" + why
+            + "。按负责人的决定，管理员可以一人完成；这条提醒供事后核对，审计日志里这一条标了\"管理员单人完成\"。",
+        "Transfer " + f.txNo() + " (" + kindEn + ", amount " + money(f.amount()) + ") was " + whatEn + " by an admin alone (staff ID " + ctx.staffId()
+            + "). Reason: " + why + ". Admins may do this alone; this alert is for later review. The audit log marks it \"done by an admin alone\"."),
+        java.util.Set.of(), true, null);
   }
 
   /**

@@ -48,6 +48,7 @@ class ScopeProbeRegistryTest {
       Map.entry("POST /api/admin/funds/withdrawals/{id}/refund", P + "withdrawalRefund"),
       Map.entry("POST /api/admin/funds/transfers/{id}/mark-done", P + "transferMarks"),
       Map.entry("POST /api/admin/funds/transfers/{id}/mark-failed", P + "transferMarks"),
+      Map.entry("POST /api/admin/funds/transfers/{id}/pick-deal", P + "transferMarks"),
       Map.entry("POST /api/admin/customers/{id}/disable", P + "customerActions"),
       Map.entry("POST /api/admin/customers/{id}/enable", P + "customerActions"),
       Map.entry("POST /api/admin/customers/{id}/notes", P + "customerActions"),
