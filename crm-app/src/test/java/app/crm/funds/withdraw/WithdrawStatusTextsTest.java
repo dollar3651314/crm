@@ -35,8 +35,31 @@ class WithdrawStatusTextsTest {
     for (String st : STATUSES) if (WithdrawStatusTexts.of(st).equals(WithdrawStatusTexts.of("NO_SUCH_STATUS"))) bad.add("服务端兜底：" + st);
     for (String lang : List.of("zh-CN", "en")) {
       JsonNode m = JsonMapper.builder().build().readTree(Files.readString(Path.of("../web/portal/src/i18n/" + lang + ".json"))).path("wd").path("status");
-      for (String st : STATUSES) if (!m.has(st) || m.get(st).asString().isBlank()) bad.add(lang + " 少 wd.status." + st);
+      // crm-batch-b#1（遗留 资金 B10）：门户拿到的是对外状态码，i18n 按对外码配
+      for (String st : STATUSES) {
+        String code = WithdrawStatusTexts.code(st);
+        if (!m.has(code) || m.get(code).asString().isBlank()) bad.add(lang + " 少 wd.status." + code + "（" + st + "）");
+      }
     }
     assertThat(bad).isEmpty();
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1（遗留 资金 B10）：门户出金状态是对外码，不是内部状态名；每种内部状态都有明确的对外码（不落到兜底）")
+  void externalCodes() {
+    for (String st : STATUSES) {
+      String code = WithdrawStatusTexts.code(st);
+      assertThat(WithdrawStatusTexts.CODES).as(st).contains(code);
+      assertThat(code).as(st + " 不落到兜底").isNotEqualTo("PROCESSING");
+    }
+    assertThat(WithdrawStatusTexts.code("PENDING")).isEqualTo("REVIEWING");
+    assertThat(WithdrawStatusTexts.code("PENDING_FIN_CONFIRM")).isEqualTo("PAYING");
+    assertThat(WithdrawStatusTexts.code("WAIT_PAYMENT")).isEqualTo("PAYING");
+    assertThat(WithdrawStatusTexts.code("PAYOUT_UNKNOWN")).isEqualTo("UNCONFIRMED");
+    assertThat(WithdrawStatusTexts.code("REFUNDED")).isEqualTo("PAY_FAILED");
+    assertThat(WithdrawStatusTexts.code("WITHDRAWN")).isEqualTo("CANCELLED");
+    assertThat(WithdrawStatusTexts.code("FAILED_VOID")).isEqualTo("FAILED");
+    assertThat(List.of("PENDING", "WAIT_PAYMENT", "PAYOUT_UNKNOWN", "PENDING_FIN_CONFIRM", "REFUNDED", "WITHDRAWN", "FAILED_VOID"))
+        .as("内部状态名不出现在对外码里").doesNotContainAnyElementsOf(WithdrawStatusTexts.CODES);
   }
 }
