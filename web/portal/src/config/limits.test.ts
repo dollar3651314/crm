@@ -29,7 +29,7 @@ test('密码 8～64、邮箱 254、姓名 64 和后端一致', () => {
   expect(auth.match(/codePointCount\(0, v\.length\(\)\) > (\d+)\)/)?.[1]).toBe(String(L.NAME_MAX));
 });
 
-test('认证页：单文件 10 MB、一次 45 MB、120 秒、驳回 3 次锁、资料长度、18 岁和后端 / Nginx 一致', () => {
+test('认证页：单文件 10 MB、一次 45 MB、300 秒、驳回 3 次锁、资料长度、18 岁和后端 / Nginx 一致', () => {
   expect(kycSrc.match(/static final int MAX_BYTES = (\d+) \* 1024 \* 1024;/)?.[1]).toBe(String(L.KYC_FILE_MAX_MB));
   expect(kycSrc.match(/static final int LOCK_AFTER = (\d+);/)?.[1]).toBe(String(L.KYC_LOCK_AFTER));
   expect(kycSrc.match(/static final int NAME_MAX = (\d+);/)?.[1]).toBe(String(L.KYC_NAME_MAX));
@@ -39,6 +39,7 @@ test('认证页：单文件 10 MB、一次 45 MB、120 秒、驳回 3 次锁、�
   expect(kycSrc.match(/b\.plusYears\((\d+)\)\.isAfter\(today\)/)?.[1]).toBe(String(L.KYC_MIN_AGE));
   // crm-a-batch#1#6：改成环境变量占位 ${CRM_KYC_UPLOAD_MAX_SECONDS:120}，核默认值
   expect(appYml.match(/upload:\s*\n\s*max-seconds: \$\{CRM_KYC_UPLOAD_MAX_SECONDS:(\d+)\}/)?.[1]).toBe(String(L.KYC_UPLOAD_MAX_SECONDS));
+  // 两份编排文件的默认值和 application.yml 一致由 deploy/crm.test.mjs 核（vitest 读 deploy/ 下的文件不稳）
   // 证件上传那两段（location = /api/portal/kyc 和 @kyc_upload）的上限
   const kyc = [...nginxConf.matchAll(/client_max_body_size (\d+)m;/g)].map((m) => m[1]);
   expect(kyc.length).toBeGreaterThan(0);

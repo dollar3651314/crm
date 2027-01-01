@@ -88,6 +88,13 @@ test('绕过：证件上传的超时、HTTP 1.1、连接数上限、限次', () 
   assert.match(site(kycTimeout, '  proxy_request_buffering off;\n'), /client_body_timeout/);
   assert.match(site(kycTimeout, '  proxy_request_buffering off;\n  client_body_timeout 60s;\n'), /client_body_timeout/);
   assert.match(site('  proxy_http_version 1.1;\n', ''), /proxy_http_version 1\.1/);
+  // 客户与门户第 4 条：往 crm-app 写、等回话的超时不许比 60 秒短、不许不写
+  for (const k of ['proxy_send_timeout', 'proxy_read_timeout']) {
+    assert.match(site(`  ${k} 60s;\n`, `  ${k} 30s;\n`), new RegExp(`${k} 而且不少于 60s`));
+    assert.match(site(`  ${k} 60s;\n`, ''), new RegExp(`${k} 而且不少于 60s`));
+    assert.match(site(`  ${k} 60s;\n`, `  ${k} 59;\n`), new RegExp(`${k} 而且不少于 60s`));
+    assert.equal(site(`  ${k} 60s;\n`, `  ${k} 5m;\n`), '', '调长可以');
+  }
   assert.match(site('  limit_conn crm_kyc_all 4;\n', ''), /正好两个 limit_conn/);
   assert.match(site('  limit_conn crm_kyc_ip 2;\n', ''), /正好两个 limit_conn/);
   assert.match(site('  limit_conn crm_kyc_all 4;\n', '  limit_conn crm_kyc_ip 4;\n'), /同一个区/);
