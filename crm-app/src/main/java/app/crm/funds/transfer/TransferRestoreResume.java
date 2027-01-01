@@ -2,26 +2,28 @@ package app.crm.funds.transfer;
 
 import app.crm.funds.api.FundTx;
 import app.crm.funds.api.FundTxService;
+import app.crm.funds.api.FundTxType;
 import app.crm.restore.api.RestoreResume;
 import java.util.ArrayList;
 import java.util.List;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
  * 恢复确认后发待发的划转（两个方向，第 7 批 B7-4；R-43-05 ③，order 30）：每张走 {@link TransferService#resumeAfterRestore}（发前按 CRM# 查 MT5）。
- * 互转（父单 + 两段子单）本版还不会在确认后自动发：有没到终态、标了待核对的互转子单就<b>挡确认</b>并列单号（宁可停，不能发两次；进待办）。
+ * 互转子单（crm-batch-b#6，遗留 B7-4 ①）同一组、同一套：走 {@link AccountTransferService#resumeAfterRestore}。以前有待发、标了待核对的互转子单就挡确认，
+ * 又没有页面能处理（只能改库）；现在不挡，确认后查 MT5 再决定认领结算 / 发 / 转待人工（转了待人工就能在资金单上"标完成 / 标失败"）。
+ * 划转和子单按资金单 id 先后排在一起。
  */
 @Component
 class TransferRestoreResume implements RestoreResume {
   private final TransferService transfers;
+  private final AccountTransferService accountTransfers;
   private final FundTxService funds;
-  private final JdbcTemplate jdbc;
 
-  TransferRestoreResume(TransferService transfers, FundTxService funds, JdbcTemplate jdbc) {
+  TransferRestoreResume(TransferService transfers, AccountTransferService accountTransfers, FundTxService funds) {
     this.transfers = transfers;
+    this.accountTransfers = accountTransfers;
     this.funds = funds;
-    this.jdbc = jdbc;
   }
 
   @Override
@@ -36,13 +38,16 @@ class TransferRestoreResume implements RestoreResume {
 
   @Override
   public String label() {
-    return "待发的划转（钱包 ↔ MT5）";
+    return "待发的划转（钱包 ↔ MT5、账号互转）";
   }
 
   @Override
   public List<Item> waiting() {
     List<Item> out = new ArrayList<>();
-    for (Long id : transfers.restorePendingIds()) {
+    List<Long> ids = new ArrayList<>(transfers.restorePendingIds());
+    ids.addAll(accountTransfers.restorePendingIds());
+    ids.sort(null);
+    for (Long id : ids) {
       FundTx f = funds.byId(id);
       if (f != null) out.add(new Item(id, f.txNo(), f.amount()));
     }
@@ -51,18 +56,14 @@ class TransferRestoreResume implements RestoreResume {
 
   @Override
   public Result run(long id) {
-    return switch (transfers.resumeAfterRestore(id)) {
+    FundTx f = funds.byId(id);
+    TransferService.Resumed r = f != null && f.type() == FundTxType.TRANSFER_CHILD ? accountTransfers.resumeAfterRestore(id) : transfers.resumeAfterRestore(id);
+    return switch (r) {
       case DONE_FOUND -> Result.DONE;
       case SENT -> Result.SENT;
       case MANUAL -> Result.FAILED;
       case RETRY -> Result.RETRY;
       case SKIPPED -> Result.SKIPPED;
     };
-  }
-
-  @Override
-  public List<String> blockers() {
-    return jdbc.queryForList("SELECT tx_no FROM fund_tx WHERE type='TRANSFER_CHILD' AND restore_check='PENDING_CHECK' AND status='PENDING'"
-        + " ORDER BY id", String.class).stream().map(n -> "互转子单 " + n + "（确认后还不会自动发，先人工处理）").toList();
   }
 }
