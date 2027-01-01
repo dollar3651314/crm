@@ -69,7 +69,7 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("AC-05-04 超时进入状态不明 → 财务待办 +1；财务核对后可手动退回，客户只收到站内信")
+  @DisplayName("AC-05-04 超时进入状态不明 → 财务待办 +1；财务核对后可手动退回，客户收到站内信 + 邮件（crm-a-batch#1#12 补邮件，资金记录不另加行）")
   void timeoutManualRefund() {
     long c = customer("1000.00");
     TOPUP.loseWithdrawReply = true;
@@ -101,11 +101,24 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     assertThat(ready.get("refundable")).isEqualTo(true);
     assertThat(ready.get("needManualCheck")).isEqualTo(true);
 
+    String sqlMails = "SELECT COUNT(*) FROM mail_outbox WHERE kind=? AND to_addr=(SELECT email FROM customer WHERE id=?)";
+    long fundRows = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id=?", Long.class, c);
+    assertThat(jdbc.queryForObject(sqlMails, Long.class, "CUST_WITHDRAW_REFUNDED", c)).as("退回前没有").isZero();
     Map<String, Object> refunded = svc.refund(v.id(), "TopUP 后台确认失败", "截图 #1", admin());
     assertThat(refunded.get("status")).isEqualTo("REFUNDED");
     assertWallet(c, "1000.00", "0.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND title_zh='出金已退回钱包'", Long.class, c))
         .isEqualTo(1);
+    // crm-a-batch#1#12：财务手工退回给客户发一封邮件（标题"未通过"口径、金额 USDT、写财务填的原因）；不用旧的 CUST_WITHDRAW_REJECTED（种子还是 USD）
+    assertThat(jdbc.queryForObject(sqlMails, Long.class, "CUST_WITHDRAW_REFUNDED", c)).isEqualTo(1);
+    assertThat(jdbc.queryForObject(sqlMails, Long.class, "CUST_WITHDRAW_REJECTED", c)).isZero();
+    Map<String, Object> mail = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE kind='CUST_WITHDRAW_REFUNDED' AND to_addr=(SELECT email FROM customer WHERE id=?)", c);
+    assertThat((String) mail.get("subject")).contains("100.00 USDT");
+    assertThat(((String) mail.get("subject")).contains("【crm】出金未通过：100.00 USDT 已退回钱包")
+        || ((String) mail.get("subject")).contains("Withdrawal rejected — 100.00 USDT refunded to wallet")).as("标题：" + mail.get("subject")).isTrue();
+    assertThat((String) mail.get("body")).contains("TopUP 后台确认失败").contains("100.00 USDT").doesNotContain("USD ").doesNotContain("USD）")
+        .doesNotContain("截图 #1");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id=?", Long.class, c)).as("资金记录不另加一行（Amos 定）").isEqualTo(fundRows);
     assertThat(health.checkCustomer(c).mismatches()).as("B6-7：退回后不再冻结，钱包核对对得上").isEmpty();
   }
 
