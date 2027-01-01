@@ -353,6 +353,11 @@ public class RestoreOrphanService implements RestoreOrphans {
     return new Match(id, null);
   }
 
+  /**
+   * 解析 TopUP 导出的付款清单。格式不对抛 400 IMPORT_FORMAT，extra 带 line（第几行）和 reason（第 7 批 B7-5 ⑧，crm-batch-b#5：后台按 reason 取中英文案
+   * {@code err.IMPORT_FORMAT_<reason>}，英文界面不再显示后端的中文原文）：HEADER 表头缺列（另带 column、columns）、CELLS 列数不够、NO 提现号为空或太长、
+   * DUP 提现号重复（另带 no）、AMOUNT_NAN 金额不是数字、AMOUNT 金额不对、TIME 时间格式不对。
+   */
   static List<PayoutRow> parse(String content) {
     String[] lines = content.replace("\r\n", "\n").replace('\r', '\n').split("\n");
     int i = 0;
@@ -363,7 +368,8 @@ public class RestoreOrphanService implements RestoreOrphans {
     Map<String, Integer> at = new LinkedHashMap<>();
     for (String c : COLUMNS) {
       int k = cols.indexOf(c);
-      if (k < 0) throw new BizException(400, "IMPORT_FORMAT", "表头缺少列 " + c + "（要有 " + String.join(",", COLUMNS) + "）", Map.of("line", i + 1));
+      if (k < 0) throw new BizException(400, "IMPORT_FORMAT", "表头缺少列 " + c + "（要有 " + String.join(",", COLUMNS) + "）",
+          Map.of("line", i + 1, "reason", "HEADER", "column", c, "columns", String.join(",", COLUMNS)));
       at.put(c, k);
     }
     List<PayoutRow> out = new ArrayList<>();
@@ -372,23 +378,23 @@ public class RestoreOrphanService implements RestoreOrphans {
       if (lines[n].isBlank()) continue;
       int line = n + 1;
       List<String> v = cells(lines[n]);
-      if (v.size() < cols.size()) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行列数不够", Map.of("line", line));
+      if (v.size() < cols.size()) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行列数不够", Map.of("line", line, "reason", "CELLS"));
       String no = v.get(at.get("withdrawal_no"));
-      if (no.isEmpty() || no.length() > 128) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行提现号为空或太长", Map.of("line", line));
-      if (!nos.add(no)) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行提现号 " + no + " 重复", Map.of("line", line));
+      if (no.isEmpty() || no.length() > 128) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行提现号为空或太长", Map.of("line", line, "reason", "NO"));
+      if (!nos.add(no)) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行提现号 " + no + " 重复", Map.of("line", line, "reason", "DUP", "no", no));
       String raw = v.get(at.get("amount"));
       BigDecimal amt;
       try {
         amt = new BigDecimal(raw).setScale(2, RoundingMode.HALF_UP);
       } catch (NumberFormatException e) {
-        throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行金额不是数字", Map.of("line", line));
+        throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行金额不是数字", Map.of("line", line, "reason", "AMOUNT_NAN"));
       }
-      if (amt.signum() <= 0 || raw.length() > 64) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行金额不对", Map.of("line", line));
+      if (amt.signum() <= 0 || raw.length() > 64) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行金额不对", Map.of("line", line, "reason", "AMOUNT"));
       Instant created;
       try {
         created = OffsetDateTime.parse(v.get(at.get("created_at"))).toInstant();
       } catch (DateTimeParseException e) {
-        throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行时间格式不对（要带时区，例如 2026-12-22T11:40:00Z）", Map.of("line", line));
+        throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行时间格式不对（要带时区，例如 2026-12-22T11:40:00Z）", Map.of("line", line, "reason", "TIME"));
       }
       out.add(new PayoutRow(line, no, v.get(at.get("merchant_ref")), v.get(at.get("customer_id")), v.get(at.get("chain")), v.get(at.get("to_address")),
           raw, amt, v.get(at.get("status")).toLowerCase(Locale.ROOT), created));

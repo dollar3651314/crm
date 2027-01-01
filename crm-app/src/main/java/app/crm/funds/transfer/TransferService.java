@@ -464,7 +464,9 @@ public class TransferService {
       return Resumed.DONE_FOUND;
     }
     if (sameNoOtherAmount) {
-      return toRestoreManual(id, "恢复确认后在 MT5 找到同单号但金额不一致，不发，转人工") ? Resumed.MANUAL : Resumed.SKIPPED;
+      // 第 7 批 B7-4 ⑬（crm-batch-b#5）：和"状态不明时查到金额不一致"一样发 E-43 高级提醒，和转待人工同一事务、只在转成功这一次发
+      return toRestoreManual(id, "恢复确认后在 MT5 找到同单号但金额不一致，不发，转人工", now -> alertAmountMismatch(now, scan.onlyAmount()))
+          ? Resumed.MANUAL : Resumed.SKIPPED;
     }
     if (!claim(id, true)) return Resumed.SKIPPED;
     FundTx after = send(id);
@@ -476,6 +478,11 @@ public class TransferService {
    * 之后走现有人工出口：财务待办（FundManualTodoSource 按 MANUAL 出）、资金单"标完成 / 标失败"（ZJ-04）；按单号查的定时任务只查发出过的，不碰它。
    */
   private boolean toRestoreManual(long id, String why) {
+    return toRestoreManual(id, why, null);
+  }
+
+  /** onMoved：转成功时在同一事务里最后做的事（发提醒，普通读提醒邮箱，放在加锁之后），参数是转完的单子；没转成（已不是待发）不调 */
+  private boolean toRestoreManual(long id, String why, java.util.function.Consumer<FundTx> onMoved) {
     Boolean ok = tx.execute(s -> {
       List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, restore_check FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", id);
       if (rows.isEmpty() || !FundTxStatus.PENDING.name().equals(rows.get(0).get("status")) || !"PENDING_CHECK".equals(rows.get(0).get("restore_check"))) {
@@ -485,6 +492,7 @@ public class TransferService {
       jdbc.update("UPDATE fund_tx SET restore_check='NONE', updated_at=? WHERE id=?", ClockConfig.utc(clock), id);
       audit.write(new Audit.Entry(Audit.Actor.system(), AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "恢复确认后转人工", Map.of("status", "PENDING"),
           Map.of("status", "MANUAL"), null, null, why, true));
+      if (onMoved != null) onMoved.accept(funds.byId(id));
       return true;
     });
     return Boolean.TRUE.equals(ok);

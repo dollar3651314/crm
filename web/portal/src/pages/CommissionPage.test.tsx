@@ -121,6 +121,20 @@ test('🟡14 提佣被财务驳回：记录写"已驳回"（和出金同一个�
   expect(card).toHaveTextContent('金额 USDT');
 });
 
+test('第 7 批 B7-2 ④（crm-batch-b#5）提佣审批通过、恢复数据待确认（APPROVED_WAITING）：客户看到"已通过·处理中"，不提恢复；英文界面也翻', async () => {
+  backend({
+    'GET /api/portal/ib/commission-summary': { body: { ...SUMMARY, pending: '0.00', balance: '12.00', available: '2.00' } },
+    'GET /api/portal/ib/withdrawals': { body: { items: [{ ref: 'r1', amount: '10.00', status: 'APPROVED_WAITING', cancellable: false, processing: false, createdAt: '2027-01-06T01:00:00' }] } },
+  });
+  renderAt();
+  const card = await screen.findByTestId('cwd');
+  expect(await within(card).findByText('已通过·处理中')).toBeInTheDocument();
+  expect(card).not.toHaveTextContent('APPROVED_WAITING');
+  expect(card).not.toHaveTextContent('恢复');
+  await i18n.changeLanguage('en');
+  expect(await within(card).findByText('Approved, processing')).toBeInTheDocument();
+});
+
 test('AC-11-10 超过可提：后端回 COMMISSION_OVER_AVAILABLE → 提示最多可提；佣金被冻结时按钮灰', async () => {
   backend({
     'GET /api/portal/ib/commission-summary': { body: { ...SUMMARY, balance: '12.00', available: '12.00' } },

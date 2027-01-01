@@ -153,3 +153,21 @@ test('B7-5 恢复后孤儿差异：汇总 + 没了结的写"挡确认"；选 Top
   await setupUser().click(screen.getByTestId('orphan-scan'));
   expect(await screen.findByText(/没拉完，请稍后再点：2026-12-22/, {}, LONG)).toBeInTheDocument();
 });
+
+test('第 7 批 B7-5 ⑧（crm-batch-b#5）孤儿付款清单格式不对（IMPORT_FORMAT）：按 reason 和行号写中文；英文界面写英文，不显示后端中文原文', async () => {
+  let reply = () => apiError(400, 'IMPORT_FORMAT', '第 3 行提现号 WD-1 重复', { line: 3, reason: 'DUP', no: 'WD-1' });
+  loggedIn({ [URL]: () => json(page()), [ORPHANS]: () => json(NO_ORPHANS), [`${ORPHANS}/import`]: () => reply() }, FIN);
+  renderAt('/funds/restore-check');
+  await screen.findByTestId('orphan-summary', {}, LONG);
+  const pick = (name: string) => fireEvent.change(screen.getByTestId('orphan-file'), { target: { files: [new File(['x'], name, { type: 'text/csv' })] } });
+  pick('a.csv');
+  expect(await screen.findByText('第 3 行提现号 WD-1 重复', {}, LONG)).toBeInTheDocument();
+  reply = () => apiError(400, 'IMPORT_FORMAT', '表头缺少列 amount（要有 withdrawal_no,amount）', { line: 1, reason: 'HEADER', column: 'amount', columns: 'withdrawal_no,amount' });
+  await i18n.changeLanguage('en');
+  pick('b.csv');
+  expect(await screen.findByText('The header is missing the column amount (it needs withdrawal_no,amount)', {}, LONG)).toBeInTheDocument();
+  reply = () => apiError(400, 'IMPORT_FORMAT', '第 2 行时间格式不对（要带时区，例如 2026-12-22T11:40:00Z）', { line: 2, reason: 'TIME' });
+  pick('c.csv');
+  expect(await screen.findByText('Line 2: the time format is wrong (it needs a time zone, e.g. 2026-12-22T11:40:00Z)', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByText(/第 2 行/)).toBeNull();
+});

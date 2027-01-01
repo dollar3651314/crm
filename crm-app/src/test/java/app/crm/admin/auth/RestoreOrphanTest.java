@@ -362,13 +362,22 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     restore();
     String head = "withdrawal_no,merchant_ref,customer_id,chain,to_address,amount,status,created_at\n";
     String at = point.plus(Duration.ofMinutes(1)).toString();
-    for (String bad : List.of("withdrawal_no,amount\nWD-1,1\n",
-        head + "WD-1,R,," + c + ",tron,T1,abc,completed," + at + "\n",
-        head + "WD-1,R," + c + ",tron,T1,10.00,completed,2026-12-09 06:01:00\n",
-        head + "WD-1,R," + c + ",tron,T1,10.00,completed," + at + "\nWD-1,R," + c + ",tron,T1,10.00,completed," + at + "\n")) {
-      post(BASE + "/import", imp, Map.of("fileName", "bad.csv", "content", bad)).andExpect(status().isBadRequest())
-          .andExpect(jsonPath("$.code").value("IMPORT_FORMAT"));
+    // 第 7 批 B7-5 ⑧（crm-batch-b#5）：带 reason 和行号，后台按 reason 取中英文案
+    for (String[] bad : List.of(new String[] {"withdrawal_no,amount\nWD-1,1\n", "HEADER", "1"},
+        new String[] {head + "WD-1,R,," + c + ",tron,T1,abc,completed," + at + "\n", "AMOUNT_NAN", "2"},
+        new String[] {head + "WD-1,R," + c + ",tron,T1,10.00,completed,2026-12-09 06:01:00\n", "TIME", "2"},
+        new String[] {head + "WD-1,R," + c + ",tron,T1,10.00,completed," + at + "\nWD-1,R," + c + ",tron,T1,10.00,completed," + at + "\n", "DUP", "3"})) {
+      post(BASE + "/import", imp, Map.of("fileName", "bad.csv", "content", bad[0])).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("IMPORT_FORMAT")).andExpect(jsonPath("$.reason").value(bad[1]))
+          .andExpect(jsonPath("$.line").value(Integer.parseInt(bad[2])));
     }
+    // 文案里要填的参数：HEADER 带缺的列和全部列，DUP 带重复的提现号
+    post(BASE + "/import", imp, Map.of("fileName", "bad.csv", "content", "withdrawal_no,amount\nWD-1,1\n")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.column").value("merchant_ref"))
+        .andExpect(jsonPath("$.columns").value("withdrawal_no,merchant_ref,customer_id,chain,to_address,amount,status,created_at"));
+    post(BASE + "/import", imp, Map.of("fileName", "bad.csv", "content",
+        head + "WD-9,R," + c + ",tron,T1,10.00,completed," + at + "\nWD-9,R," + c + ",tron,T1,10.00,completed," + at + "\n"))
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.no").value("WD-9"));
     assertThat(count("SELECT COUNT(*) FROM restore_orphan_import")).isEqualTo(imports0);
     assertThat(count("SELECT COUNT(*) FROM recon_diff")).isEqualTo(diffs0);
     assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audit0);

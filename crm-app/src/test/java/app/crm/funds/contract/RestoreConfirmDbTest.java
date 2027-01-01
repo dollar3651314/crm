@@ -124,6 +124,8 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
   Clock clock;
   @Autowired
   Environment env;
+  @Autowired
+  List<app.crm.home.api.TodoSource> todoSources;
 
   final List<Long> mine = new ArrayList<>();
   Map<Long, String[]> parked = new HashMap<>();
@@ -140,10 +142,15 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
         });
     for (Long id : parked.keySet()) jdbc.update("UPDATE fund_tx SET status='PARKED', restore_check='PARKED' WHERE id=?", id);
     mt5.failFind = false;
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('UNK', ?, UTC_TIMESTAMP(3))", UNK_TO);
   }
+
+  /** B7-4 ②：提醒邮箱"资金单状态不明"那一类的收件人（每个用例加、用完删） */
+  static final String UNK_TO = "restore-unk-" + java.util.UUID.randomUUID().toString().substring(0, 8) + "@example.test";
 
   @AfterEach
   void unpark() {
+    jdbc.update("DELETE FROM alert_recipient WHERE email = ?", UNK_TO);
     stuck.on = false;
     mt5.failFind = false;
     mt5.crashOnSend = false;
@@ -409,6 +416,21 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
     assertWallet(c, "50.00", "0.00");
     assertThat(ledgerKinds(c)).as("没有新流水").hasSize(ledgerBefore);
     assertThat(topupPayouts(w.txNo())).isEqualTo(1);
+    // B7-4 ②（crm-batch-b#5）：回财务——首页待办（有 ZJ-07 才有，点进去按执行失败筛好）+ 高级提醒 1 封（提醒邮箱"资金单状态不明"那一类）
+    String txNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, j);
+    app.crm.home.api.TodoSource todo = todoSources.stream().filter(x -> "ADJUSTMENT_EXEC_FAILED".equals(x.source())).findFirst().orElseThrow();
+    long failed = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type = 'ADJUSTMENT' AND status = 'EXEC_FAILED'", Long.class);
+    assertThat(todo.items(fin)).singleElement().satisfies(i -> {
+      assertThat(i.titleZh()).isEqualTo(failed + " 张调账执行失败·可用不足");
+      assertThat(i.link()).isEqualTo("/funds?tab=adjust&status=EXEC_FAILED");
+    });
+    AdminContext noAdjust = new AdminContext(fin.staffId(), fin.name(), fin.email(), "fin", Set.of("ZJ-06"), "127.0.0.1", "x", false, "ALL");
+    assertThat(todo.items(noAdjust)).as("没有 ZJ-07 不给").isEmpty();
+    assertThat(jdbc.queryForList("SELECT subject FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", String.class, UNK_TO, "%" + txNo + "%"))
+        .singleElement().satisfies(sub -> assertThat(sub).contains("高级").contains("调账执行失败·可用不足"));
+    assertThat(confirm.resumeRound().get(RestoreResume.ADJUST)).as("执行失败的不再执行").isNull();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, UNK_TO, "%" + txNo + "%"))
+        .as("不重发").isEqualTo(1);
   }
 
   @Test

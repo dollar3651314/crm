@@ -61,6 +61,7 @@
     "at": "申请时间（UTC）",
     "st": {
       "PENDING": "审核中",
+      "APPROVED_WAITING": "已通过·等执行（恢复数据确认后自动执行）",
       "DONE": "完成",
       "REJECTED": "已驳回",
       "WITHDRAWN": "已撤回"
@@ -174,6 +175,15 @@
     "RESTORE_ORPHANS_OPEN_WITHDRAW": "还有 {{count}} 条恢复后孤儿差异未处理，出金开关打不开",
     "RESTORE_ORPHANS_OPEN_TRANSFER": "还有 {{count}} 条恢复后孤儿差异未处理，划转 / 互转开关打不开",
     "IMPORT_TOO_LARGE": "文件最大 2 MB",
+    "IMPORT_EMPTY": "文件是空的",
+    "IMPORT_FORMAT": "第 {{line}} 行格式不对",
+    "IMPORT_FORMAT_HEADER": "表头缺少列 {{column}}（要有 {{columns}}）",
+    "IMPORT_FORMAT_CELLS": "第 {{line}} 行列数不够",
+    "IMPORT_FORMAT_NO": "第 {{line}} 行提现号为空或太长",
+    "IMPORT_FORMAT_DUP": "第 {{line}} 行提现号 {{no}} 重复",
+    "IMPORT_FORMAT_AMOUNT_NAN": "第 {{line}} 行金额不是数字",
+    "IMPORT_FORMAT_AMOUNT": "第 {{line}} 行金额不对",
+    "IMPORT_FORMAT_TIME": "第 {{line}} 行时间格式不对（要带时区，例如 2026-12-22T11:40:00Z）",
     "ALREADY_RESTRICTED": "已在限制中",
     "SALES_NOT_FOUND": "销售不存在或已停用",
     "CUSTOMER_IDS_EMPTY": "要选客户",

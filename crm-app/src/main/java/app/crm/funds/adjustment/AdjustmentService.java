@@ -67,11 +67,16 @@ public class AdjustmentService implements AdjustmentOps {
   private final org.springframework.context.ApplicationEventPublisher events;
   /** 第 7 批 B7-2：恢复数据待确认时审批通过只记"已通过·等执行"，不动钱（R-43-01） */
   private final RestoreGate restore;
+  /** 第 7 批 B7-4 ②（crm-batch-b#5）：执行失败·可用不足发高级提醒（提醒邮箱"资金单状态不明"那一类，同 E-43） */
+  private final app.crm.alert.api.AlertRecipients alertRecipients;
+  private final app.crm.notify.api.TemplateMailer mailer;
 
   public AdjustmentService(AdjustmentRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets, ReconDiffs reconDiffs,
       TransferService transfers, ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, Audit audit, JdbcTemplate jdbc,
       Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events, IbTrees ibTrees,
-      RestoreGate restore) {
+      RestoreGate restore, app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer) {
+    this.alertRecipients = alertRecipients;
+    this.mailer = mailer;
     this.restore = restore;
     this.repo = repo;
     this.ibTrees = ibTrees;
@@ -386,9 +391,27 @@ public class AdjustmentService implements AdjustmentOps {
         if (!WalletOps.AVAILABLE_INSUFFICIENT.equals(e.code())) throw e;
         // WalletOps 的业务拒绝不把事务标成只能回滚（WalletOps 类注释），同一事务里转执行失败
         funds.transitionLocked(l.fund(), app.crm.funds.api.FundTxStatus.EXEC_FAILED, Audit.Actor.system(), "恢复数据确认后执行：可用余额不足，未动钱，回财务处理");
+        alertExecFailed(l.fund(), row); // B7-4 ②：同一事务、只在转执行失败这一次发；普通读提醒邮箱，放在所有加锁读之后
         return Executed.FAILED_AVAILABLE;
       }
     });
+  }
+
+  /**
+   * 第 7 批 B7-4 ②（crm-batch-b#5）：恢复确认后执行调账时可用不够 → 执行失败，发一封高级提醒（和财务待办 {@link AdjustmentExecFailedTodoSource} 一起回财务）。
+   * 收件人是提醒邮箱"资金单状态不明"那一类（资金单异常都发这一类，同划转的 E-43）。
+   */
+  private void alertExecFailed(FundTx f, AdjustmentRepo.FundRow row) {
+    String amt = f.amount().setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+    String no = customers.get(row.customerId()).no(); // 普通读（客户行本事务开头已锁）
+    mailer.alertList(app.crm.notify.api.TemplateKey.FUND_ALERT, alertRecipients.emailsOf(app.crm.alert.api.AlertCategory.UNK), app.crm.notify.api.MailVars.of()
+        .put("level", "高级", "High")
+        .put("what", "调账执行失败·可用不足（" + f.txNo() + "）", "Adjustment failed: not enough available balance (" + f.txNo() + ")")
+        .put("detail", "调账 " + f.txNo() + "（客户 " + no + "，减 " + amt + " USDT）恢复期间已审批通过，恢复确认后执行时客户可用余额不够，没有动钱，已转"
+                + "\"执行失败·可用不足\"。请到 资金管理 › 调账 处理（重新发起或放弃）。",
+            "The adjustment " + f.txNo() + " (customer " + no + ", −" + amt + " USDT) was approved during the data restore; when it ran after the restore was"
+                + " confirmed the customer did not have enough available balance. No money moved and it is now \"failed: not enough available\". Handle it in"
+                + " Funds › Adjustments (start a new one or drop it)."));
   }
 
   void rejected(FundTx fund, AdjustmentRepo.FundRow row, long reviewerId, String reviewerName, String reason) {

@@ -322,6 +322,9 @@ function Withdrawals({ canView }: { canView: boolean }) {
 }
 
 
+/** 调账状态筛选的选项（也是地址栏 ?status= 认的值） */
+const ADJ_STATUSES = ['PENDING', 'APPROVED_WAITING', 'EXEC_FAILED', 'DONE', 'REJECTED', 'WITHDRAWN'];
+
 interface AdjRow {
   id: number; txNo: string; customerNo: string; customerName: string | null; status: string; amount: string;
   direction: string; source: string; reason: string | null; reconDiffId: number | null; walletKind?: string;
@@ -339,7 +342,12 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [span, setSpan] = useSpanState('funds.adjustments');
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
-  const [status, setStatus] = useState<string | undefined>();
+  // 第 7 批 B7-4 ②（crm-batch-b#5）：首页待办"调账执行失败"点进来带 ?status=EXEC_FAILED，按它筛好；不认识的值不带
+  const [urlParams] = useSearchParams();
+  const [status, setStatus] = useState<string | undefined>(() => {
+    const v = urlParams.get('status');
+    return v && ADJ_STATUSES.includes(v) ? v : undefined;
+  });
   const [source, setSource] = useState<string | undefined>();
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [open, setOpen] = useState(false);
@@ -428,7 +436,7 @@ function Adjustments({ canView }: { canView: boolean }) {
       <Space wrap style={{ marginBottom: 12 }}>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
-          options={['PENDING', 'APPROVED_WAITING', 'EXEC_FAILED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
+          options={ADJ_STATUSES.map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
         <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
           options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>

@@ -14,7 +14,7 @@ export interface WdRow {
   /** 请求编号（提交时门户生成的那个；回应里叫 ref，键名不带 id） */
   ref: string;
   amount: string;
-  status: 'PENDING' | 'DONE' | 'REJECTED' | 'WITHDRAWN';
+  status: 'PENDING' | 'APPROVED_WAITING' | 'DONE' | 'REJECTED' | 'WITHDRAWN'; // APPROVED_WAITING：第 7 批 B7-2 ④（crm-batch-b#5）
   cancellable: boolean;
   processing: boolean;
   reason?: string;
@@ -29,7 +29,7 @@ function newRequestId(): string {
   }
 }
 
-const COLOR: Record<WdRow['status'], string> = { PENDING: 'gold', DONE: 'green', REJECTED: 'red', WITHDRAWN: 'default' };
+const COLOR: Record<WdRow['status'], string> = { PENDING: 'gold', APPROVED_WAITING: 'blue', DONE: 'green', REJECTED: 'red', WITHDRAWN: 'default' };
 
 export function CommissionWithdraw({ available, frozenByRisk, onChanged }: { available: string; frozenByRisk: boolean; onChanged: () => void }) {
   const { t, i18n } = useTranslation();

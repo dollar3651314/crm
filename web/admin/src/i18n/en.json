@@ -61,6 +61,7 @@
     "at": "Requested (UTC)",
     "st": {
       "PENDING": "Under review",
+      "APPROVED_WAITING": "Approved, waiting (runs after restore is confirmed)",
       "DONE": "Done",
       "REJECTED": "Rejected",
       "WITHDRAWN": "Cancelled"
@@ -174,6 +175,15 @@
     "RESTORE_ORPHANS_OPEN_WITHDRAW": "{{count}} post-restore orphan differences are still open; the withdrawal switch cannot be turned on",
     "RESTORE_ORPHANS_OPEN_TRANSFER": "{{count}} post-restore orphan differences are still open; the transfer switch cannot be turned on",
     "IMPORT_TOO_LARGE": "The file can be up to 2 MB",
+    "IMPORT_EMPTY": "The file is empty",
+    "IMPORT_FORMAT": "Line {{line}} is not in the right format",
+    "IMPORT_FORMAT_HEADER": "The header is missing the column {{column}} (it needs {{columns}})",
+    "IMPORT_FORMAT_CELLS": "Line {{line}} has too few columns",
+    "IMPORT_FORMAT_NO": "Line {{line}}: the withdrawal number is empty or too long",
+    "IMPORT_FORMAT_DUP": "Line {{line}}: withdrawal number {{no}} appears more than once",
+    "IMPORT_FORMAT_AMOUNT_NAN": "Line {{line}}: the amount is not a number",
+    "IMPORT_FORMAT_AMOUNT": "Line {{line}}: the amount is not valid",
+    "IMPORT_FORMAT_TIME": "Line {{line}}: the time format is wrong (it needs a time zone, e.g. 2026-12-22T11:40:00Z)",
     "ALREADY_RESTRICTED": "Already restricted",
     "SALES_NOT_FOUND": "Salesperson not found or disabled",
     "CUSTOMER_IDS_EMPTY": "Pick customers first",

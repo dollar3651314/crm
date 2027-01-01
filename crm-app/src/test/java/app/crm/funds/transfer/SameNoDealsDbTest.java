@@ -262,6 +262,23 @@ class SameNoDealsDbTest {
   }
 
   @Test
+  @DisplayName("第 7 批 B7-4 ⑬（crm-batch-b#5）恢复后发待发划转：MT5 已有同单号 1 笔但金额不一致（30.00 / 31.00）→ 不发、转待人工，"
+      + "发 E-43 高级提醒 1 封（标题写两边金额）；再跑一次已不是待发，不重发")
+  void restoreResumeMismatchAlerts() {
+    long id = order(customer(), "WALLET_TO_MT5", null, null, "PENDING", "30.00");
+    jdbc.update("UPDATE fund_tx SET restore_check = 'PENDING_CHECK' WHERE id = ?", id);
+    mt5Has(id, "31.00");
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.MANUAL);
+    assertThat(tx(id).status()).isEqualTo(FundTxStatus.MANUAL);
+    assertThat(gateway.send.get()).as("不发").isZero();
+    String subject = "%划转金额不一致 30.00 / 31.00%" + tx(id).txNo() + "%";
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, subject)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", String.class, to, subject)).contains("高级");
+    assertThat(transfers.resumeAfterRestore(id)).isEqualTo(TransferService.Resumed.SKIPPED);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, subject)).as("不重发").isEqualTo(1);
+  }
+
+  @Test
   @DisplayName("日对账解冻标失败的钱包 → MT5 单前实时查，查到同单号 2 笔：不改判完成、不解冻（继续冻结，结果写明多笔）")
   void reconFailedFrozenDuplicateKept() {
     long id = order(customer(), "WALLET_TO_MT5", null, null, "FAILED", "30.00");
