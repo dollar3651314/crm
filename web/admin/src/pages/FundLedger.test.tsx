@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { Providers } from '../Providers';
 import i18n from '../i18n';
-import { json, loggedIn } from '../testsupport/api';
+import { apiError, json, loggedIn } from '../testsupport/api';
 import { LONG } from '../testsupport/user';
 import { App } from '../App';
 import { clearListState } from '../listState';
@@ -180,4 +180,10 @@ test('crm-regression-fix-b#1 第 3 项：英文界面全部流水的系统说明
   const row = screen.getByText('ADJ-261219-000061').closest('tr') as HTMLElement;
   await user.click(within(row).getByRole('button', { name: 'Details' }));
   expect(await screen.findByTestId('ledger-detail')).toHaveTextContent('Commission for daily settlement 2026-12-29');
+});
+
+test('#327 审查 crm-review#57 🟡5：全部流水列表出错按"资金"口径翻译（funds.err.STATE_CHANGED，不是通用的）', async () => {
+  loggedIn({ '/api/admin/funds/ledger?size=20&span=30d': () => apiError(409, 'STATE_CHANGED', 'x') }, FIN);
+  at('/funds');
+  expect(await screen.findByText('这张资金单的状态刚变了（可能被别人处理过），请刷新后再看', {}, LONG)).toBeInTheDocument();
 });
