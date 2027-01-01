@@ -45,6 +45,16 @@ spring:
       mail.smtp.connectiontimeout: 10000
       mail.smtp.timeout: 10000
       mail.smtp.writetimeout: 10000
+  # 定时任务的调度线程（crm-batch-b#1，crm-sync-stale-1 第 6 条，A 档上线前必须做）：Spring 默认只有 1 个线程，27 个 @Scheduled 任务
+  # （加夜间链的临时任务）排一个队，一个卡住（等 MT5、TopUP、SMTP、心跳地址回话）其他全停。4 个：同一时间会去等外部回话的最多
+  # 6～7 类（同步、开户 / 改杠杆、出金付款、划转查询、入金补漏、时钟取样、发信、心跳），卡住 3 个其他照跑；不再多是因为数据库连接池
+  # 默认 10 个，请求也要用。任务之间不靠"单线程不会同时跑"防并发（逐个核对见 JobOriginConfig 的注释），同一个任务 fixedDelay 不会自己叠着跑。
+  # 调整不用改代码：环境变量 SPRING_TASK_SCHEDULING_POOL_SIZE 覆盖
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: crm-job-
 management:
   endpoints:
     web:

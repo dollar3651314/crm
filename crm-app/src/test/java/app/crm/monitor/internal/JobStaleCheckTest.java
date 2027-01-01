@@ -61,6 +61,42 @@ class JobStaleCheckTest {
     assertThat(t.titleZh()).isEqualTo("定时任务超过 15 分钟没跑成：出金付款查询");
     assertThat(t.bodyZh()).contains("WITHDRAW_PAYOUT_QUERY").contains("每 5 分钟一轮").contains("超过 3 轮（15 分钟）").contains("这次启动后还没跑成过一轮");
     assertThat(t.bodyEn()).contains("Query payout status").contains("every 5 minute(s)");
+    // crm-batch-b#1：一轮都没开始过 → 说"没接上调度器或调度器停了"，不说"每一轮都出错"
+    assertThat(t.bodyZh()).contains("这段时间一轮都没开始：多半没接上调度器或调度器停了").doesNotContain("每一轮都出错").doesNotContain("卡住");
+    assertThat(t.bodyEn()).contains("No run has started in this period");
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#1 调度器多线程后能报\"卡住\"：这一轮开始超过 2 个间隔还没跑成 → 正文写这一轮几点开始、卡住或很慢；每轮都在开始（最近一轮开始不久）→ 多半每一轮都出错")
+  void stuckVersusFailing() {
+    Instant ok = T0.plus(Duration.ofMinutes(2));
+    clock.set(ok);
+    runs.ok("WITHDRAW_PAYOUT_QUERY");
+    // 卡住：07:13 开始这一轮，之后再没开始、没跑成
+    clock.set(T0.plus(Duration.ofMinutes(3)));
+    runs.begin("WITHDRAW_PAYOUT_QUERY");
+    assertThat(at(ok.plus(Duration.ofMinutes(15)).plusSeconds(1))).containsExactly("on MON_JOB_STALE WITHDRAW_PAYOUT_QUERY");
+    assertThat(texts.get(0).bodyZh()).contains("这一轮从 2032-05-06T07:13 UTC 开始，到现在还没跑完：卡住或很慢").doesNotContain("每一轮都出错");
+    assertThat(texts.get(0).bodyEn()).contains("The current run started at 2032-05-06T07:13 UTC and has not finished: stuck or very slow");
+    // 每轮出错：一直在按间隔开始，只是没跑成（最近一轮 4 分钟前开始，不到 2 个间隔）
+    texts.clear();
+    clock.set(ok.plus(Duration.ofMinutes(13)));
+    runs.begin("WITHDRAW_PAYOUT_QUERY");
+    assertThat(at(ok.plus(Duration.ofMinutes(17)))).containsExactly("on MON_JOB_STALE WITHDRAW_PAYOUT_QUERY");
+    assertThat(texts.get(0).bodyZh()).contains("多半是每一轮都出错").doesNotContain("卡住");
+    // 边界：正好 2 个间隔（10 分钟）还算"每轮出错"，再过 1 秒算卡住
+    texts.clear();
+    assertThat(at(ok.plus(Duration.ofMinutes(23)))).containsExactly("on MON_JOB_STALE WITHDRAW_PAYOUT_QUERY");
+    assertThat(texts.get(0).bodyZh()).contains("多半是每一轮都出错");
+    texts.clear();
+    at(ok.plus(Duration.ofMinutes(23)).plusSeconds(1));
+    assertThat(texts.get(0).bodyZh()).contains("这一轮从 2032-05-06T07:25 UTC 开始");
+    // 起算点之前的"开始"不算（上次跑成之前开始的那一轮已经跑完了）
+    texts.clear();
+    clock.set(ok.plus(Duration.ofMinutes(30)));
+    runs.ok("WITHDRAW_PAYOUT_QUERY");
+    at(ok.plus(Duration.ofMinutes(46)));
+    assertThat(texts.get(0).bodyZh()).contains("这段时间一轮都没开始");
   }
 
   @Test
