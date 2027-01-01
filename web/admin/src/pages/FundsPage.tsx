@@ -9,6 +9,7 @@ import { at } from './CustomerPage';
 import { FundLedger } from './FundLedger';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { PageHead, SubNav } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 后台「资金 › 划转记录」（B3-5；原型 v6 funds 页的划转列表）。看要 ZJ-01（B6-12 前是 KH-17，那是客户详情里的划转块）；
@@ -90,11 +91,14 @@ function Withdrawals({ canView }: { canView: boolean }) {
   const [manualCheck, setManualCheck] = useState('');
   const [refunding, setRefunding] = useState(false);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
     if (rangeTooLong(span)) {
       setRows([]); setRange(null); setTotal(0); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -112,18 +116,20 @@ function Withdrawals({ canView }: { canView: boolean }) {
       if (status) qs.set('status', status);
       if (chain) qs.set('chain', chain);
       const p = await api<Page>(`/api/admin/funds/withdrawals?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...(p.items as unknown as WdRow[])] : (p.items as unknown as WdRow[])));
       setRange(rangeOf(p));
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [t, canView, status, chain, span]);
+  }, [t, canView, status, chain, span, latest]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -258,11 +264,14 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
     if (rangeTooLong(span)) {
       setRows([]); setRange(null); setTotal(0); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true); setError('');
@@ -278,15 +287,17 @@ function Adjustments({ canView }: { canView: boolean }) {
       if (status) qs.set('status', status);
       if (source) qs.set('source', source);
       const p = await api<Page>(`/api/admin/funds/adjustments?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...(p.items as unknown as AdjRow[])] : (p.items as unknown as AdjRow[])));
       setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
     } catch (e) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
-    } finally { setLoading(false); }
-  }, [t, canView, status, source, span]);
+    } finally { if (live()) setLoading(false); }
+  }, [t, canView, status, source, span, latest]);
   useEffect(() => { void load(); }, [load]);
 
   const submit = async () => {
@@ -384,11 +395,14 @@ function DepositExceptions({ canView }: { canView: boolean }) {
   const [status, setStatus] = useState<string | undefined>('PENDING');
   const [action, setAction] = useState<{ row: DepRow; kind: 'not-credit' | 'adjustment' } | null>(null);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
     if (rangeTooLong(span)) {
       setRows([]); setRange(null); setTotal(0); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true); setError('');
@@ -403,15 +417,17 @@ function DepositExceptions({ canView }: { canView: boolean }) {
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       const p = await api<Page>(`/api/admin/funds/deposit-exceptions?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...(p.items as unknown as DepRow[])] : (p.items as unknown as DepRow[])));
       setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
     } catch (e) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
-    } finally { setLoading(false); }
-  }, [t, canView, status, span]);
+    } finally { if (live()) setLoading(false); }
+  }, [t, canView, status, span, latest]);
   useEffect(() => { void load(); }, [load]);
 
   const claim = async (r: DepRow) => {
@@ -543,11 +559,14 @@ function Funds({ canView }: { canView: boolean }) {
   const [detail, setDetail] = useState<Row | null>(null);
   const [mark, setMark] = useState<{ row: Row; done: boolean } | null>(null);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    const live = after ? latest.join() : latest.begin();
     // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
     if (rangeTooLong(span)) {
       setRows([]); setRange(null); setTotal(0); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -565,18 +584,20 @@ function Funds({ canView }: { canView: boolean }) {
       if (after) qs.set('after', after);
       const q = `/api/admin/funds/transfers?${qs.toString()}`;
       const p = await api<Page>(q);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setRange(rangeOf(p));
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
       // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!live()) return;
       if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [t, canView, span, no]);
+  }, [t, canView, span, no, latest]);
 
   useEffect(() => { void load(); }, [load]);
 

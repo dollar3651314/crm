@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { DEFAULT_SPAN, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, useSpanState } from '../components/ListFilters';
 import { sysText } from '../lib/sysText';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 客户档案"划转 / 互转"块（B6-11c，KH-17；说明书 06-划转与互转-3 的 R-06-21～30，原型 内部后台.html 客户档案第 5 个标签 xferBlock）。
@@ -187,7 +188,9 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
   const [q, setQ] = useState('');
   const [size, setSize] = useState(20);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after: string | null) => {
+    const live = after ? latest.join() : latest.begin();
     if (rangeTooLong(span)) { setItems([]); setStats(null); setNext(null); setLoading(false); return; }
     setLoading(true); setError('');
     try {
@@ -203,13 +206,15 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
       }
       if (after) qs.set('after', after);
       const p = await api<PageOf>(`/api/admin/customers/${customerId}/transfers?${qs.toString()}`);
+      if (!live()) return;
       setItems((old) => (after ? [...old, ...p.items] : p.items));
       setStats(p.stats); setNext(p.next);
     } catch (e) {
+      if (!live()) return;
       if (!after) { setItems([]); setStats(null); setNext(null); }
       setError(errorText(t, e));
-    } finally { setLoading(false); }
-  }, [customerId, span, t, type, status, q, size]);
+    } finally { if (live()) setLoading(false); }
+  }, [customerId, span, t, type, status, q, size, latest]);
   useEffect(() => { void load(null); }, [load]);
 
   const filtered = (!!span.span && span.span !== DEFAULT_SPAN) || !!type || !!status || !!q;

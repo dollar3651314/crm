@@ -268,8 +268,11 @@ describe('crm-proto-gap-2 H3 佣金明细统计、筛选、按哪版规则', () 
 
   // crm-flaky-e2e#1（e2e portal-ib-stats.spec.ts:161 时红时绿的根因）：连着改两次筛选，先发的请求后回来，不能盖掉后发的结果
   test('后发先至：先选"待结算"（请求慢）再清掉，清掉后的全部明细先回来；慢的那个后回来也不盖掉——统计、行都停在全部', async () => {
+    // crm-latest-request#1（审查 #43 🟢2）：清掉后的那次回的统计（5）和进页面那次（3）不同，等"5"才是等到了新回应——
+    // 旧写法等"3"，进页面那次本来就是 3，没等到新回应就往下走了
+    let all = 0;
     backend({
-      [D30]: { body: { items: rows, total: 3, size: 20, next: null, stats: STATS } },
+      [D30]: () => ({ body: { items: rows, total: 3, size: 20, next: null, stats: all++ === 0 ? STATS : { ...STATS, deals: 5 } } }),
       [`${D30}&status=PENDING`]: { body: { items: [rows[0], rows[1]], total: 2, size: 20, next: null, stats: { ...STATS, deals: 2, lots: '2.00', amount: '12.00' } } },
     });
     // 给"待结算"那次请求加一道闸：放行前不回
@@ -291,11 +294,11 @@ describe('crm-proto-gap-2 H3 佣金明细统计、筛选、按哪版规则', () 
     const clear = container.querySelector('[data-testid="c-status"] .ant-select-clear')!;
     expect(clear).not.toBeNull();
     fireEvent.mouseDown(clear);
-    await waitFor(() => expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('3'));
+    await waitFor(() => expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('5'));
     // 放行慢的那次，让它后回来
     release();
     await new Promise((r) => setTimeout(r, 100));
-    expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('3');
+    expect(screen.getByTestId('c-stat-deals')).toHaveTextContent('5');
     expect(within(table()).getByText('7003')).toBeInTheDocument();
     expect(container.querySelector('[data-testid="c-status"] .ant-select-selection-item')).toBeNull();
   }, 90_000);

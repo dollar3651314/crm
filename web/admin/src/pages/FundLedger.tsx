@@ -6,6 +6,7 @@ import { Kpis } from '../components/ListBits';
 import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { at } from './CustomerPage';
 import { sysText } from '../lib/sysText';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 资金管理 ›「全部流水」「入金」两个 tab（L2，原型 funds 页；crm-funds-list#1 C、D）：GET /api/admin/funds/ledger（ZJ-01，按客户销售的数据范围）。
@@ -85,9 +86,12 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const tooLong = rangeTooLong(span);
 
+  const latest = useLatestRequest();
   const load = useCallback(async (after?: string) => {
+    const live = after ? latest.join() : latest.begin();
     if (tooLong) {
       setRows([]); setStats(null); setTotal(0); setNext(null);
+      setLoading(false); // 在途的旧请求作废了，它的 finally 不再清 loading，这里清
       return;
     }
     setLoading(true);
@@ -106,17 +110,19 @@ export function FundLedger({ deposit }: { deposit?: boolean }) {
       if (q) qs.set('q', q);
       if (after) qs.set('after', after);
       const p = await api<LedgerPage>(`/api/admin/funds/ledger?${qs.toString()}`);
+      if (!live()) return;
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setStats(p.stats);
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
+      if (!live()) return;
       if (!after) { setRows([]); setStats(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [t, span, type, status, q, deposit, tooLong]);
+  }, [t, span, type, status, q, deposit, tooLong, latest]);
 
   useEffect(() => { void load(); }, [load]);
 

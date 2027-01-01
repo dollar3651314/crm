@@ -5,6 +5,7 @@ import { ApiError, api } from '../api';
 import { LoadError } from './common';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, type SpanValue } from './listSpan';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /** GET /api/portal/ib/customers 一行（客户只给打码；没有手机、证件、金额、客户号；账号类型给我方的类型名，不给组名） */
 export interface IbClientRow {
@@ -54,7 +55,9 @@ export function IbClientsPage() {
   const [types, setTypes] = useState<NonNullable<IbClients['types']>>([]);
   const filterOn = spanOn || !!source || !!group;
 
+  const latest = useLatestRequest();
   const load = useCallback(async () => {
+    const live = latest.begin();
     setError(null);
     // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
     if (tooLong) {
@@ -72,14 +75,16 @@ export function IbClientsPage() {
     const q = qs.toString();
     try {
       const v = await api<IbClients>(`/api/portal/ib/customers${q ? `?${q}` : ''}`);
+      if (!live()) return;
       setData(v);
       // 选项只增不减：筛到没有某类时下拉里仍留着它，能切回来
       if (v.types) setTypes((old) => [...old, ...v.types!.filter((x) => !old.some((o) => o.code === x.code))]);
     } catch (e) {
+      if (!live()) return;
       if (e instanceof ApiError && e.code === 'NOT_IB') setNotIb(true);
       else { setData(null); setError(e); }
     }
-  }, [span, tooLong, source, group]);
+  }, [span, tooLong, source, group, latest]);
   useEffect(() => { void load(); }, [load]);
 
   if (notIb) return <Alert type="info" showIcon message={t('ibPortal.notIb')} />;

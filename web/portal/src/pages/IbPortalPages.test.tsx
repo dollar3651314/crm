@@ -114,6 +114,35 @@ describe('B6-9g L17 名下客户时间段', () => {
     expect(await within(screen.getByRole('table')).findByText('R**')).toBeInTheDocument();
   }, 90_000);
 
+  // crm-latest-request#1：先选近 30 天（请求慢），再选近 7 天（先回来）；等只在近 7 天回应里的 N**，再放行慢的——不把 S** 盖回来
+  test('后发先至：近 30 天的请求后回来，不盖掉近 7 天的结果', async () => {
+    const row = (client: string, account: number) => ({ ...CLIENTS.items[0], client, account });
+    backend(true, {
+      [D30]: { body: { items: [row('S**', 5100701)], stats: { accounts: 1, direct: 1, viaSub: 0, from: '2026-12-07', to: '2027-01-05' } } },
+      'GET /api/portal/ib/customers?span=7d': { body: { items: [row('N**', 5100702)], stats: { accounts: 1, direct: 1, viaSub: 0, from: '2026-12-30', to: '2027-01-05' } } },
+    });
+    const inner = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let slowSent = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('?span=30d')) { slowSent = true; await gate; }
+      return inner(input, init);
+    });
+    renderAt('/ib/clients');
+    expect(await within(await screen.findByRole('table')).findByText('R**')).toBeInTheDocument();
+    await pick('近 30 天');
+    await waitFor(() => expect(slowSent).toBe(true));
+    await pick('近 7 天');
+    expect(await within(screen.getByRole('table')).findByText('N**')).toBeInTheDocument();
+    release();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(within(screen.getByRole('table')).getByText('N**')).toBeInTheDocument();
+    expect(screen.queryByText('S**')).toBeNull();
+    expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-30 至 2027-01-05');
+  }, 90_000);
+
   test('自定义超 12 个月不发请求、写提示、不留旧行', async () => {
     const calls = backend(true);
     renderAt('/ib/clients');

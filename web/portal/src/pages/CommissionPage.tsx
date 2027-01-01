@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Alert, Button, Card, Input, Select, Skeleton, Space, Table, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, errorText } from '../api';
@@ -6,6 +6,7 @@ import { LoadError } from './common';
 import { CommissionWithdraw } from './CommissionWithdraw';
 import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, type SpanValue } from './listSpan';
 import { PageHead } from '../components/PageHead';
+import { useLatestRequest } from '../useLatestRequest';
 
 /**
  * 门户 › 佣金（第 5 批 B5-3；接口写死 GET /api/portal/ib/commission-summary）：待结算、佣金钱包余额、冻结、可提；
@@ -113,10 +114,10 @@ export function CommissionPage() {
   }, []);
 
   // 明细单独加载：换时间段只重拉明细，不重拉上面的汇总卡片
-  // 明细请求的序号（crm-flaky-e2e#1）：连着改筛选 / 时间段时前一个请求可能后回来，只认最后一次发出的，旧的回来了丢掉（不然统计、行停在旧筛选的结果）
-  const itemsSeq = useRef(0);
+  // 只认最后一次发出的明细请求（crm-flaky-e2e#1；crm-latest-request#1 换成共用的 useLatestRequest）：连着改筛选 / 时间段时前一个请求可能后回来，旧的回来了丢掉
+  const latest = useLatestRequest();
   const loadItems = useCallback(async () => {
-    const seq = ++itemsSeq.current;
+    const live = latest.begin();
     setListError(null);
     setBadFilter(null);
     // 自定义超过 12 个月：不发请求，不留上一次的行、统计和范围提示
@@ -127,22 +128,22 @@ export function CommissionPage() {
     setLoading(true);
     try {
       const p = await api<ItemPage>(itemsUrl(span, filter));
-      if (seq !== itemsSeq.current) return;
+      if (!live()) return;
       setRows(p.items.map((r, i) => ({ ...r, k: i })));
       setNext(p.next);
       setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
       setListStats(p.stats ?? null);
     } catch (e) {
-      if (seq !== itemsSeq.current) return;
+      if (!live()) return;
       if (e instanceof ApiError && e.code === 'NOT_IB') { setNotIb(true); return; }
       // 出错不留上一次的行、统计和范围提示（不然看着像这个时间段 / 这个筛选的结果）
       setRows([]); setRange(null); setNext(null); setListStats(null);
       if (e instanceof ApiError && e.status === 400 && e.code === 'BAD_FILTER') setBadFilter(errorText(t, e));
       else setListError(e);
     } finally {
-      if (seq === itemsSeq.current) setLoading(false);
+      if (live()) setLoading(false);
     }
-  }, [span, filter, t]);
+  }, [span, filter, t, latest]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void loadItems(); }, [loadItems]);
@@ -150,17 +151,17 @@ export function CommissionPage() {
   const more = async () => {
     if (!next) return;
     // 翻页期间换了筛选：下一页是旧筛选的，回来了不接到新结果后面
-    const seq = itemsSeq.current;
+    const live = latest.join();
     setLoading(true);
     try {
       const p = await api<ItemPage>(itemsUrl(span, filter, next));
-      if (seq !== itemsSeq.current) return;
+      if (!live()) return;
       setRows((old) => [...old, ...p.items.map((r, i) => ({ ...r, k: old.length + i }))]);
       setNext(p.next);
     } catch (e) {
-      if (seq === itemsSeq.current) setListError(e);
+      if (live()) setListError(e);
     } finally {
-      if (seq === itemsSeq.current) setLoading(false);
+      if (live()) setLoading(false);
     }
   };
 

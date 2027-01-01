@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
-import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
+import { apiError, bodyOf, gateFirst, json, loggedIn, settle } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { RebateReviewBlock, rowState } from './PlansPage';
 import { clearListState } from '../listState';
@@ -377,4 +377,24 @@ describe('B6-9g L21 方案的 IB 链时间段', () => {
     await waitFor(() => expect(document.querySelector('.ant-alert-error')).not.toBeNull(), LONG);
     expect(screen.queryByTestId('chain-12')).toBeNull();
   }, 90_000);
+
+  // crm-latest-request#1：进页面那次（全部）压住不回，选近 30 天（没有）先回来；等"筛选后为空"（只有新回应才会带来），再放行旧的——不把链盖回来
+  it('后发先至：进页面那次后回来，不盖掉近 30 天的结果', async () => {
+    const user = setupUser();
+    const g = gateFirst(() => page([chain([A, B], ['1.00', '3.00'])]));
+    loggedIn({
+      '/api/admin/rebate/plans/5': () => json(plan),
+      '/api/admin/rebate/options': () => json({ groups: [], symbolGroups: [], symbols: [], tops: [] }),
+      [ALL]: g.handler,
+      [D30]: () => page([], { from: '2026-11-10', to: '2026-12-09' }),
+    }, ME);
+    renderAt('/plans/5/chains');
+    await waitFor(() => expect(g.calls()).toBe(1), LONG);
+    await pick(user, '近 30 天');
+    expect(await screen.findByTestId('empty-filtered', {}, LONG)).toBeInTheDocument();
+    g.release();
+    await settle();
+    expect(screen.getByTestId('empty-filtered')).toBeInTheDocument();
+    expect(screen.queryByTestId('chain-12')).toBeNull();
+  });
 });
