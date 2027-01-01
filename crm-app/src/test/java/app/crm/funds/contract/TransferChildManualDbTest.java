@@ -429,4 +429,22 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     accountTransfers.markDone(finance(109L), x.child(), "MT5 里有");
     assertThat(status(x.parent())).isEqualTo("DONE");
   }
+
+  @Test
+  @DisplayName("#337 复审 🟡1：待人工的子单也由定时补查自动复查——转待人工后 MT5 才看得见这笔，下一轮补查改判完成、父单完成，财务待办不再有它")
+  void manualChildRecheckedByRound() {
+    Made x = manual(2, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    // 财务待办按这个口径数（FundManualTodoSource）；只看这一张，不比总数（测试库里有别的用例留下的待人工单）
+    String inTodo = "SELECT COUNT(*) FROM fund_tx WHERE id = ? AND type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_CHILD') AND status = 'MANUAL'";
+    assertThat(jdbc.queryForObject(inTodo, Long.class, x.child())).as("补查前这张在财务待办里").isEqualTo(1);
+    mt5.reveal(x.b());
+    clock.advance(Duration.ofMinutes(1));
+    ops.resolveRound();
+    assertThat(status(x.child())).as("待人工子单被自动复查、查到就改判完成").isEqualTo("DONE");
+    assertThat(status(x.parent())).as("父单完成").isEqualTo("DONE");
+    assertThat(jdbc.queryForObject("SELECT mt5_deal FROM fund_tx WHERE id = ?", String.class, x.child())).isEqualTo(onlySendTo(x.b()).ticket());
+    assertThat(jdbc.queryForObject(inTodo, Long.class, x.child())).as("这张不在财务待办里了").isZero();
+    assertThat(manualAudits(x.child())).as("不是人工标的").isZero();
+    assertWallet(x.customer(), "1000.00", "0.00", "1000.00", "0.00");
+  }
 }
