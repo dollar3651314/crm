@@ -18,7 +18,7 @@
 //   web/tls.sh（server 块）：不许写 proxy_request_buffering、client_body_in_file_only、satisfy、client_max_body_size、client_body_buffer_size、
 //     client_header_timeout、large_client_header_buffers、limit_conn、limit_req、auth_request（会盖掉或绕开 location 里的设置）。
 //   证件上传 = /api/portal/kyc：auth_request 同上（门户）、limit_req（区按 $binary_remote_addr）、自己不许有 limit_conn；try_files 跳去的命名 location：
-//     proxy_request_buffering off、proxy_http_version 1.1、client_max_body_size、读超时 ≤ 15s、两个 limit_conn（按 IP 的键只给带请求体的：
+//     proxy_request_buffering off、proxy_http_version 1.1、client_max_body_size、读超时 ≤ 15s、proxy_send_timeout / proxy_read_timeout ≥ 60s、两个 limit_conn（按 IP 的键只给带请求体的：
 //     map $crm_has_body → "" / $binary_remote_addr；全站的键 $crm_has_body）、503 跳 BUSY。
 //   全文件（nginx.conf 和 http.conf 都查，第 4 轮 🔴1：以前只查 nginx.conf，http.conf 里写 proxy_request_buffering off 照样放行）：
 //     proxy_request_buffering off 只许出现在证件上传那个命名 location；不许 client_body_in_file_only、satisfy；两个文件顶层都不许 include；
@@ -378,6 +378,12 @@ export function checkNginx(siteText, httpText, dockerText = '', tlsText = '') {
       if (!one(up, 'proxy_pass')) problems.push(`${uw} 要 proxy_pass`);
       if (!(size(arg(up, 'client_max_body_size')) > 0)) problems.push(`${uw} 要写 client_max_body_size（分块上传在这里边收边判）`);
       timeout(up, uw, TIMEOUT_MAX);
+      // 客户与门户第 4 条（Amos 01-01 定上传总时限 300 秒，只在 crm-app 判）：往 crm-app 写两次之间、传完等回话的超时不许比默认的 60 秒短，
+      // 调短了慢网或加密大文件时 Nginx 会比 crm-app 先断（依据见遗留 客户与门户/零散.md"上传时限"一行）
+      for (const k of ['proxy_send_timeout', 'proxy_read_timeout']) {
+        const v = seconds(arg(up, k));
+        if (!(v >= 60)) problems.push(`${uw} 要写 ${k} 而且不少于 60s（上传总时长只在 crm-app 判，Nginx 不能先断）`);
+      }
       limits(up, uw, kycIpKeyOk);
     }
   }
