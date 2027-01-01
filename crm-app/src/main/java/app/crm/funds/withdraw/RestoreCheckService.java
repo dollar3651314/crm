@@ -136,7 +136,11 @@ public class RestoreCheckService {
           m.put("gateAt", wall(gate));
           m.put("canResend", !now.isBefore(gate));
           // #157 审查 🔴2：终态失败（退回钱包）同 refund() 的两道拦截，命中就在页上写原因
-          m.put("failedBlockedReason", payouts.topUpRefundBlock(rs.getBoolean("payout_mismatch"), rs.getLong("customer_id"), rs.getString("tx_no")));
+          // #327 审查 crm-review#57 🟡4：另回原因码和对账差异号，前端按码翻译（英文界面不显示后端中文）；failedBlockedReason 照旧是中文原话
+          WithdrawalPayoutService.RefundBlock block = payouts.topUpRefundBlockInfo(rs.getBoolean("payout_mismatch"), rs.getLong("customer_id"), rs.getString("tx_no"));
+          m.put("failedBlockedReason", block == null ? null : block.reason());
+          m.put("failedBlockedCode", block == null ? null : block.code());
+          m.put("failedBlockedDiff", block == null ? null : block.diff());
           return m;
         }, wArgs.toArray());
     List<Long> ids = withdrawals.stream().map(m -> (Long) m.get("id")).toList();

@@ -327,6 +327,8 @@ class TransferChildManualDbTest extends AccountTransferContractSupport {
     assertWallet(x.customer(), "1000.00", "0.00", "1000.00", "0.00");
     assertThat(mt5.balanceOf(x.b())).as("B 只加一次").isEqualByComparingTo("100.00");
     assertThat(jdbc.queryForObject("SELECT mt5_deal FROM fund_tx WHERE id = ?", String.class, x.child())).isEqualTo(onlySendTo(x.b()).ticket());
+    // #327 审查 crm-review#57 🟢2：后台"全部资金单"详情（transferFields 的 MT5 成交号那一格）确实回了 deal 号
+    assertThat(transfers.detail(finance(105L), x.child())).containsEntry("mt5Deal", onlySendTo(x.b()).ticket());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger WHERE fund_tx_id = ? AND kind = 'UNFREEZE'", Long.class, x.child())).isZero();
     assertThat(health.checkCustomer(x.customer()).mismatches()).isEmpty();
     assertThat(portalRow(x.customer())).containsEntry("status", "DONE").doesNotContainKey("checking");
