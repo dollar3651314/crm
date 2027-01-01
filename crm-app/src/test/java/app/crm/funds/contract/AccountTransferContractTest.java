@@ -128,11 +128,28 @@ class AccountTransferContractTest extends AccountTransferContractSupport {
   }
 
   @Test
-  @DisplayName("AC-06-54 第二段状态不明：父单处理中、钱包 1,100.00 冻结 100.00 可用 1,000.00，不重发；查到后父单完成、B 100、钱包 1,000.00 冻结 0")
+  @DisplayName("AC-06-54 第二段状态不明：父单处理中、钱包 1,100.00 冻结 100.00 可用 1,000.00，不重发；查到后父单完成、B 100、钱包 1,000.00 冻结 0；"
+      + "#337 审查 🟡2（crm-batch-b#1）：前面积压 200 张以上没人处理的待人工子单，也不挤掉这张状态不明子单")
   void ac0654SecondLegUnknownThenFound() {
     long c = customer("1000.00");
     long a = account(c, "500.00", "300.00");
     long b = account(c, "0.00", "0.00");
+    // #337 审查 🟡2：先造 201 张更早（id 更小）的待人工子单（没有对应成交，不会被改），以前合在一个 ORDER BY id LIMIT 200 里会把下面那张挤掉
+    String prefix = "TSTCM" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+    List<Object[]> backlog = new java.util.ArrayList<>();
+    for (int i = 0; i <= 200; i++) backlog.add(new Object[] {prefix + i, c, b});
+    jdbc.batchUpdate("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, login, leg, sent_at_utc, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_CHILD', 'MANUAL', ?, 1.00, ?, 2, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", backlog);
+    try {
+      secondLegUnknownThenFound(c, a, b);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE tx_no LIKE ? AND status = 'MANUAL'", Integer.class, prefix + "%"))
+          .as("待人工子单不动").isEqualTo(201);
+    } finally {
+      jdbc.update("DELETE FROM fund_tx WHERE tx_no LIKE ?", prefix + "%");
+    }
+  }
+
+  private void secondLegUnknownThenFound(long c, long a, long b) {
     int mark = ledger(c).size();
     mt5.next(b, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
 
