@@ -29,9 +29,10 @@ final class LeftoverRowsBaseline {
   /** 128 → 129：crm-transfer-child-manual#1 新类 TransferChildManualDbTest（主会话 2026-12-29 批准，依据 Amos 2026-12-24 授权） */
   /** 129 → 130：资金第 4 条新类 TransferDupPickTest（主会话 2027-01-01 批准，依据 Amos 2026-12-24 授权：复核通过结算写只增表 wallet_ledger，全类共用 1 个客户） */
   /** 130 → 131：crm-batch-b#1 资金 1 / 通知 1 第二步新类 NoticeInTxRebateDbTest（主会话 2027-01-01 依 Amos 2026-12-24 授权批准） */
-  static final int FROZEN_ENTRIES = 131;
+  /** 131 → 132：crm-batch-b#6（遗留 B7-4 ①）新类 TransferChildRestoreDbTest（主会话 2027-01-01 依 Amos 2026-12-24 授权批准：钱包动账写只增表 wallet_ledger，全类共用 1 个客户） */
+  static final int FROZEN_ENTRIES = 132;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
-  static final int FROZEN_TOTAL = 4879; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（#340，→ 4873）；资金第 4 条 TransferDupPickTest customer +1 主会话批准（#342，→ 4874）；crm-batch-b#1 通知第二步主会话 2027-01-01 依 Amos 12-24 授权批准新类 NoticeInTxRebateDbTest customer 5（→ 4879）
+  static final int FROZEN_TOTAL = 4880; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（#340，→ 4873）；资金第 4 条 TransferDupPickTest customer +1 主会话批准（#342，→ 4874）；crm-batch-b#1 通知第二步主会话 2027-01-01 依 Amos 12-24 授权批准新类 NoticeInTxRebateDbTest customer 5（→ 4879）；crm-batch-b#6 主会话 2027-01-01 依 Amos 12-24 授权批准新类 TransferChildRestoreDbTest customer 1（→ 4880）
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -129,6 +130,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.WithdrawalSuspendQdDbTest", "customer", 7, "staff", 5, "fund_tx", 13), // Amos 2026-12-24 批准（#200）：员工 4→5、资金单 10→13
       e("app.crm.funds.contract.WithdrawalSuspendTg1AcDbTest", "customer", 1, "staff", 1, "fund_tx", 1, ACTIVE, 1),
       e("app.crm.funds.internal.FundsHealthSnapshotDbTest", "customer", 1, "fund_tx", 2, ACTIVE, 1),
+      e("app.crm.funds.transfer.TransferChildRestoreDbTest", "customer", 1),
       e("app.crm.funds.transfer.TransferDbTest", "customer", 19, "fund_tx", 24, ACTIVE, 11),
       e("app.crm.ib.contract.ReviewScopeContractTest", "customer", 414),
       e("app.crm.kyc.internal.KycFileWriteFailsTest", "customer", 1),
