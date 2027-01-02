@@ -861,17 +861,6 @@ function CustomerDetailView({ me }: { me: Me | null }) {
             <h1>
               <Link to="/customers">{t('cust.title')}</Link> / {d ? `${d.name || d.customerNo} · ${t('cust.profile')}` : ''}
             </h1>
-            {/* 档案卡的关键属性一行（界面改版 PR1b，需求说明前端页第 4 节详情页 1）：编号、状态、认证、国家、来源、销售，都是详情接口现有的字段 */}
-            {d && (
-              <div className="cust-meta" data-testid="cust-meta">
-                <span className="mono">{d.customerNo}</span>
-                <CustomerStatus v={d.status} />
-                <Kyc v={d.kycVerifiedAt} />
-                <span className="cust-meta-i">{t('cust.col.country')} {d.countryCode || '—'}</span>
-                <span className="cust-meta-i">{t('cust.col.source')} {sourceText(t, d.refSource)}</span>
-                <span className="cust-meta-i">{t('cust.col.sales')} <SalesCell r={d} /></span>
-              </div>
-            )}
           </div>
         </div>
         {d && can(me, 'XS-02') && (
@@ -880,6 +869,18 @@ function CustomerDetailView({ me }: { me: Me | null }) {
           </Button>
         )}
       </PageHead>
+      {/* 档案卡的关键属性一行（界面改版 PR1b，需求说明前端页第 4 节详情页 1）：编号、状态、认证、国家、来源、销售，都是详情接口现有的字段。
+          放在贴顶的页头外面、跟着内容滚走：放进页头会让页头超过屏幕 1/6，PageHead 往上挪时标题被顶栏盖住（#363 CI customers.spec 红过） */}
+      {d && (
+        <div className="cust-meta" data-testid="cust-meta">
+          <span className="mono">{d.customerNo}</span>
+          <CustomerStatus v={d.status} />
+          <Kyc v={d.kycVerifiedAt} />
+          <span className="cust-meta-i">{t('cust.col.country')} {d.countryCode || '—'}</span>
+          <span className="cust-meta-i">{t('cust.col.source')} {sourceText(t, d.refSource)}</span>
+          <span className="cust-meta-i">{t('cust.col.sales')} <SalesCell r={d} /></span>
+        </div>
+      )}
       <div ref={doneRef} />
       {error && <Alert type="error" message={error.text} style={{ marginBottom: 12 }} action={<Button size="small" onClick={load}>{t('list.retry')}</Button>} />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}

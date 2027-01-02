@@ -104,6 +104,9 @@ test('客户档案：档案卡（头像、编号、状态、认证、关键属�
   expect(meta).toHaveTextContent('MY');
   expect(meta).toHaveTextContent('张三');
   expect(document.querySelector('.cust-head .avatar')).toHaveTextContent('林');
+  // 关键属性一行在贴顶页头外面（放进页头会超过屏幕 1/6、标题被顶栏盖住，#363 CI customers.spec 390 宽红过）；手机宽度页头不放大头像
+  expect(meta.closest('.page-head')).toBeNull();
+  expect(shellCss).toMatch(/@media \(max-width:860px\)\{\.cust-head \.avatar-lg\{display:none\}\}/);
   expect(screen.getByTestId('pstat-accounts')).toHaveTextContent('2');
   expect(screen.getByTestId('pstat-follow')).toHaveTextContent('1');
   expect(screen.getByTestId('pstat-tags')).toHaveTextContent('2');
