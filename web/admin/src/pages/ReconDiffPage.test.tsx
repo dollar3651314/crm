@@ -545,3 +545,24 @@ test('#327 审查 crm-review#57 🟡5：对账差异列表出错按"资金"口�
   renderAt('/funds/recon');
   expect(await screen.findByText('这张资金单的状态刚变了（可能被别人处理过），请刷新后再看', {}, LONG)).toBeInTheDocument();
 });
+
+// 第 7 批 B7-5：恢复后孤儿付款、孤儿成交（MT5 多加了钱）扣回都从主钱包扣、金额 = 差异上的 crm 金额
+test.each([
+  ['RESTORE_ORPHAN_PAYOUT', 'WD-900001', '300.00', 300],
+  ['RESTORE_ORPHAN_DEAL', '9000000123', '100.00', 100],
+])('B7-5 %s 发起扣回调账：主钱包（不是佣金钱包）、金额 = 差异上的 crm 金额', async (type, refNo, crmAmount, amount) => {
+  const user = userEvent.setup();
+  const row = { ...REVERSED, id: 51, type, refNo, crmAmount, party: type === 'RESTORE_ORPHAN_DEAL' ? 'MT5' : 'TOPUP' };
+  const api = loggedIn({ [URL]: () => page([row]), '/api/admin/funds/adjustments': () => json({ id: 1, txNo: 'ADJ-1' }) }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText(refNo, {}, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '发起扣回调账' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(new RegExp(`从客户 C8M3QZ7KD2X8 的主钱包扣回 ${crmAmount}`))).toBeInTheDocument();
+  await user.type(within(dialog).getByPlaceholderText('调账原因'), '恢复后孤儿扣回');
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
+    customerNo: 'C8M3QZ7KD2X8', walletKind: 'MAIN', direction: 'SUBTRACT', amount, source: 'CLAWBACK', reconDiffId: 51, reason: '恢复后孤儿扣回',
+  });
+});
