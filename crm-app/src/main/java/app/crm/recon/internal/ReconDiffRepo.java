@@ -237,7 +237,8 @@ class ReconDiffRepo implements ReconDiffs {
   public java.util.Set<Long> lockImporters(long diffId) {
     java.util.Set<Long> out = new java.util.HashSet<>();
     jdbc.query("SELECT d.diff_type, d.recorded_by, d.party_status_by FROM recon_diff d WHERE d.id=? FOR UPDATE OF d", rs -> {
-      if (!RESTORE_ORPHAN_PAYOUT.equals(rs.getString(1))) return;
+      // crm-batch-b#7（#355 审查 🟡2）：孤儿成交的记录人（比对的人，recorded_by）同样带回，扣回 / 补加调账审批要用
+      if (!RESTORE_ORPHAN_PAYOUT.equals(rs.getString(1)) && !RESTORE_ORPHAN_DEAL.equals(rs.getString(1))) return;
       Long a = rs.getObject(2, Long.class);
       Long b = rs.getObject(3, Long.class);
       if (a != null) out.add(a);

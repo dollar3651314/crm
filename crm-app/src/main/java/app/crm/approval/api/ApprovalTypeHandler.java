@@ -75,6 +75,14 @@ public interface ApprovalTypeHandler {
     return code;
   }
 
+  /**
+   * 管理员按 {@link #reviewerBlockedLocked} 本该被拦、因为是管理员才放行时，审计 after 里"管理员单人完成"的说明（crm-batch-b#7：管理员审自己导入 / 记下的差异的调账）；
+   * 不是这种情况回 null。审批事务里调（领取、通过、驳回），subject 同 {@link #reviewerBlockedLocked}，不普通读
+   */
+  default String adminAloneText(Reviewer r, Approval a, Object subject) {
+    return null;
+  }
+
   /** 驳回（原因已校验必填）：交回原流程。subject 是 {@link #lockSubject} 锁住时返回的那一份 */
   default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 

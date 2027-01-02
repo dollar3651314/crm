@@ -467,6 +467,95 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
         String.valueOf(d))).isEqualTo(1);
   }
 
+  // ---------------------------------------------------------------- 调账审批人不能是记录人（crm-batch-b#7，#355 审查 🟡2）
+
+  /** 审批单 id（调账单 → 审批单，按类型找） */
+  long approvalOf(long adj) {
+    return jdbc.queryForObject("SELECT id FROM approval WHERE type = 'ADJUSTMENT' AND ref_id = ?", Long.class, String.valueOf(adj));
+  }
+
+  /** 审批被拒前后核副作用：这位员工名下的审计条数、审批单状态 / 领取人、调账单状态、差异状态 */
+  List<Object> approvalSnap(Who by, long aid, long adj, long d) {
+    List<Object> out = new java.util.ArrayList<>();
+    out.add(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", by.id()));
+    out.add(String.valueOf(jdbc.queryForMap("SELECT status, claimed_by FROM approval WHERE id = ?", aid)));
+    out.add(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, adj));
+    out.add(diffStatus(d));
+    return out;
+  }
+
+  /** 列表里这张审批单对这位员工的 canAct / why */
+  String listWhy(Who by, long aid) throws Exception {
+    for (JsonNode it : getOk("/api/admin/approvals?tab=all", by).path("rows")) {
+      if (it.path("id").asLong() == aid) return it.path("canAct").asBoolean() + " " + it.path("why").asString("");
+    }
+    return "看不到";
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#7：比对记下孤儿成交的人（非管理员）不能审它的扣回调账——领取、通过、驳回都 409 IMPORTER_SELF（不改审批单、调账单、差异，不记审计），"
+      + "列表置灰；另一位同事能审")
+  void recorderCannotApproveAdjustment() throws Exception {
+    Who scanner = who("fn", "财务比对");
+    Who f1 = who("fn", "财务F1");
+    Who f2 = who("fn", "财务F2");
+    long c = customer("0");
+    long l = login(c);
+    restore();
+    refillDone(d1);
+    long deal = seen(d1, l, 2, "40.00", DocNo.mt5Comment(txNo(DocNo.Type.W2M, d1)));
+    scan(scanner);
+    long d = diffId(deal);
+    post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
+    long adj = body(adjust(f1, c, d, "SUBTRACT", "CLAWBACK", "40.00", "MAIN").andExpect(status().isOk())).get("id").asLong();
+    long aid = approvalOf(adj);
+
+    List<Object> s0 = approvalSnap(scanner, aid, adj, d);
+    post("/api/admin/approvals/" + aid + "/claim", scanner).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IMPORTER_SELF"))
+        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("导入或记下这条差异的人不能审")));
+    assertThat(approvalSnap(scanner, aid, adj, d)).as("领取被拒：什么都不改").isEqualTo(s0);
+    // 通过、驳回：假设记录人已经领着（例如领取后才比对记下），同一个判断再拦
+    jdbc.update("UPDATE approval SET status = 'CLAIMED', claimed_by = ?, claimed_by_name = ?, claimed_at = ? WHERE id = ?", scanner.id(), "财务比对",
+        Timestamp.valueOf(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)), aid);
+    List<Object> s1 = approvalSnap(scanner, aid, adj, d);
+    post("/api/admin/approvals/" + aid + "/approve", scanner).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
+    post("/api/admin/approvals/" + aid + "/reject", scanner, Map.of("reason", "自己记的自己驳")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
+    assertThat(approvalSnap(scanner, aid, adj, d)).as("通过、驳回被拒：什么都不改").isEqualTo(s1);
+    jdbc.update("UPDATE approval SET status = 'PENDING', claimed_by = NULL, claimed_by_name = NULL, claimed_at = NULL WHERE id = ?", aid);
+    assertThat(listWhy(scanner, aid)).isEqualTo("false IMPORTER_SELF");
+    assertThat(listWhy(f2, aid)).startsWith("true");
+
+    approve(adj, f2);
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, adj)).isEqualTo("APPROVED_WAITING");
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#7 / Amos 12-23：管理员（超管）自己比对记下的孤儿成交，别人发起的补加调账管理员能自己领取、通过，审计标管理员单人完成")
+  void adminRecorderApprovesAlone() throws Exception {
+    Who sa = who("sa", "超管");
+    Who f1 = who("fn", "财务F1");
+    long c = customer("0");
+    long l = login(c);
+    restore();
+    refillDone(d1);
+    long deal = seen(d1, l, 2, "-12.00", DocNo.mt5Comment(txNo(DocNo.Type.M2W, d1)));
+    scan(sa);
+    long d = diffId(deal);
+    post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
+    long adj = body(adjust(f1, c, d, "ADD", "ADD_BACK", "12.00", "MAIN").andExpect(status().isOk())).get("id").asLong();
+    long aid = approvalOf(adj);
+    assertThat(listWhy(sa, aid)).startsWith("true");
+    post("/api/admin/approvals/" + aid + "/claim", sa).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", sa).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, adj)).isEqualTo("APPROVED_WAITING");
+    for (String action : List.of("领取", "通过")) {
+      assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = ?"
+          + " AND CAST(after_json AS CHAR) LIKE '%审批的这张调账是从本人导入 / 记下的差异发起的%'", String.valueOf(aid), action))
+          .as(action + "的审计标管理员单人完成").isEqualTo(1);
+    }
+  }
+
   // ---------------------------------------------------------------- 日对账和孤儿成交只处理一次
 
   @Test

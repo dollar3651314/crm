@@ -390,6 +390,15 @@ public class ApprovalCenter {
   public static final String ADMIN_ALONE_KEY = "adminAlone";
   public static final String ADMIN_ALONE_TEXT = "管理员单人完成（自己发起、自己审）";
 
+  /** 同下，再加上类型自己的"管理员单人完成"说明（{@link ApprovalTypeHandler#adminAloneText}，crm-batch-b#7）；两种都有时合起来写 */
+  private static Map<String, Object> after(Reviewer r, Locked l, String status) {
+    Map<String, Object> base = after(r, l.a(), status);
+    String typeText = l.k().handler().adminAloneText(r, l.a(), l.subject());
+    if (typeText == null) return base;
+    Object own = base.get(ADMIN_ALONE_KEY);
+    return Map.of("status", status, ADMIN_ALONE_KEY, own == null ? typeText : own + "；" + typeText);
+  }
+
   private static Map<String, Object> after(Reviewer r, Approval a, String status) {
     if (!(adminAlone(r) && a.initiatedByStaff(r.staffId()))) return Map.of("status", status);
     return Map.of("status", status, ADMIN_ALONE_KEY, ADMIN_ALONE_TEXT);
@@ -487,7 +496,7 @@ public class ApprovalCenter {
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
     if (!repo.claim(id, r.staffId(), r.name(), now)) throw stateChanged();
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "领取", Map.of("status", a.status()),
-        after(r, a, Approval.CLAIMED), null, r.ip(), null, false));
+        after(r, l, Approval.CLAIMED), null, r.ip(), null, false));
     return true;
   }
 
@@ -699,7 +708,7 @@ public class ApprovalCenter {
       throw new BizException(409, "HANDLER_REJECTED", "不能通过：" + e.getMessage(), Map.<String, Object>of("why", e.code()));
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
-        after(r, a, Approval.APPROVED), null, r.ip(), why, false));
+        after(r, l, Approval.APPROVED), null, r.ip(), why, false));
     java.math.BigDecimal amount = l.k().handler().approvedAmount(a, l.subject());
     ApprovalFinished f = finished(l.k(), a, Approval.APPROVED, r.staffId(), null);
     events.publishEvent(amount == null ? f : new ApprovalFinished(f.approvalId(), f.no(), f.type(), f.typeNameZh(), f.typeNameEn(), f.typeNotifies(), f.result(),
@@ -740,7 +749,7 @@ public class ApprovalCenter {
     repo.insertStep(id, r.staffId(), r.name(), Approval.REJECTED, why, now);
     l.k().handler().onRejected(a, r, why, l.subject());
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "驳回", Map.of("status", Approval.CLAIMED),
-        after(r, a, Approval.REJECTED), null, r.ip(), why, false));
+        after(r, l, Approval.REJECTED), null, r.ip(), why, false));
     events.publishEvent(finished(l.k(), a, Approval.REJECTED, r.staffId(), why));
   }
 
