@@ -35,9 +35,9 @@ function repo(over = {}, { add = true } = {}) {
   return dir;
 }
 
-/** 跑脚本：{ code, out } */
-function run(dir) {
-  const r = spawnSync(process.execPath, [join(HERE, 'check-project-index.mjs')], { cwd: dir, encoding: 'utf8' });
+/** 跑脚本：{ code, out }；env 覆盖环境变量（HEAD_REF 默认清空，和 push 时的 CI 一样） */
+function run(dir, env = {}) {
+  const r = spawnSync(process.execPath, [join(HERE, 'check-project-index.mjs')], { cwd: dir, encoding: 'utf8', env: { ...process.env, HEAD_REF: '', ...env } });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
@@ -236,4 +236,31 @@ test('绕过：base 名字只是带 main（mainline、x/main-1）——照查', 
     assert.equal(r.code, 1, `${ref}\n${r.out}`);
     assert.match(r.out, /不再往后追加/, ref);
   }
+});
+
+test('PR 号占位符（crm-leftover#1，#359 审查 crm-review#97 🟢3）：push / 本机直接跑报错；PR 阶段（HEAD_REF 非空）只提醒、照样通过', () => {
+  const ph = '#' + 'PRNO';
+  const dir = repo({ '项目地图.md': `文件在《项目索引.md》\n- （${ph}）新约定` });
+  let r = run(dir);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /PR 号占位符还没换成真号（项目地图\.md:2）/);
+  r = run(dir, { HEAD_REF: 'claude/x' });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /提醒：PR 号占位符还没换成真号（项目地图\.md:2）——PR 阶段允许，合并前换掉/);
+  // 换成真号就过
+  assert.equal(run(repo({ '项目地图.md': '文件在《项目索引.md》\n- （#359）新约定' })).code, 0);
+});
+
+test('绕过：占位符换大小写、写在索引的小文件 / 别的 .md / 还没 git add 的 .md 里，都报；.md 以外（脚本里的说明）不管', () => {
+  for (const [f, c] of [['项目索引.md', '| `src/a.mjs` | 示例（#prno）|\n'], ['docs/x.md', '（#PrNo）'], ['项目索引/问题/y.md', '见 #PRNO']]) {
+    const over = { [f]: f === '项目索引.md' ? c : c };
+    if (f !== '项目索引.md') over['项目索引.md'] = `| \`src/a.mjs\` | 示例 |\n| \`${f}\` | 说明 |\n`;
+    const r = run(repo(over));
+    assert.equal(r.code, 1, `${f}：${r.out}`);
+    assert.match(r.out, new RegExp(`PR 号占位符还没换成真号（${f.replace(/\./g, '\\.')}:`), f);
+  }
+  const dir = repo({}, { add: false });
+  writeFileSync(join(dir, 'docs-new.md'), '#' + 'PRNO');
+  assert.match(run(dir).out, /PR 号占位符还没换成真号（docs-new\.md:1）/);
+  assert.equal(run(repo({ 'src/a.mjs': "export const X = '#PRNO';\n" })).code, 0, '.md 以外不管');
 });

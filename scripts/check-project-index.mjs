@@ -25,6 +25,7 @@
 //      发版 PR（--base-ref 是 main、环境变量 HEAD_REF 是 staging）跳过这一条并打印理由（crm-doc-split-review#1 🔴1：内容在合进 staging 时已经查过）；
 //      热修 PR（目标 main、来源不是 staging，Amos 2026-12-22 允许）照查、以 main 为基准（crm-doc-split#4）；HEAD_REF 在 CI 里是 github.head_ref，经 env 传；
 //      目标分支已有的行（按第一格认）不许变长（超过 max(原长, maxDesc) 报），"（#数字）"的个数不许变多——旧内容保留，可以删短
+//   ⑩ PR 号占位符："#" 紧跟 "PRNO" 出现在 .md 里：PR 阶段（环境变量 HEAD_REF 非空）只提醒，push 到 staging / main 的 CI 和本机直接跑算问题（crm-leftover#1）
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -159,6 +160,22 @@ for (const f of files) {
   if (allow.some((r) => r.test(f))) continue;
   const hit = FORBIDDEN.find((n) => (n.endsWith('/') ? `/${f}`.includes(`/${n}`) : f.includes(n)));
   if (hit) problems.push(`禁放文件：${f} 命中"${hit}"（内部资料不放进代码仓库；确实是代码要用的，写进配置 forbidden.allow）`);
+}
+
+// ⑩ PR 号占位符（crm-leftover#1，#359 审查 crm-review#97 🟢3：项目地图里"（#PRNO）"合进 staging 了没人拦）：
+//    .md 文件里出现 "#" 紧跟 "PRNO"（大小写不分）——PR 阶段（HEAD_REF 非空：CI 的 pull_request、pre-push-basic）只打印提醒，开了 PR 再换成真号；
+//    HEAD_REF 为空（push 到 staging / main 的 CI、直接在本机跑）算问题。push 时已经合进去了，这一条只能事后拦、让下一次 staging CI 红；
+//    合并前拦要靠合并队列（agents 仓库的 merge-queue，记在遗留 crm-leftover-1）
+const PR_PLACEHOLDER = /#PRNO/i;
+const placeholders = [];
+for (const f of files) {
+  if (!f.endsWith('.md')) continue;
+  read(f).split('\n').forEach((l, i) => { if (PR_PLACEHOLDER.test(l)) placeholders.push(`${f}:${i + 1}`); });
+}
+if (placeholders.length) {
+  const what = `PR 号占位符还没换成真号（${placeholders.join('、')}）`;
+  if (process.env.HEAD_REF) console.log(`提醒：${what}——PR 阶段允许，合并前换掉（合进 staging 后 push 的 CI 会红）`);
+  else problems.push(`${what}：换成 #<PR 号>`);
 }
 
 // ③ 写到的路径都存在

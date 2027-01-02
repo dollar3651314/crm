@@ -16,12 +16,13 @@
 //     网关源码、后台前端的登记 JSON 和 i18n、两个排版 e2e；#358 审查 🟢2）就跑；算不出改了哪些文件也判失败（🟢4）
 //     `mvn -B -ntp -f crm-app/pom.xml test -Dtest=app.crm.arch.*Test -Dsurefire.failIfNoSpecifiedTests=true -Djacoco.skip=true`，
 //     以结果为准（#358 审查 🟡1）：arch 目录下每个 *Test.java 在输出里都要有"Tests run: N>0, Failures: 0, Errors: 0 … in app.crm.arch.类名"，
-//     输出里有 <<< FAILURE! / <<< ERROR! / There are test failures / BUILD FAILURE 就判没过（failure.ignore 一类参数让 mvn 退出 0 时也拦得住）。
+//     mvn 自己打的行（[ERROR] / [INFO] 开头）里有 <<< FAILURE! / <<< ERROR! / There are test failures / BUILD FAILURE 就判没过（failure.ignore 一类参数让 mvn 退出 0 时也拦得住；
+//     被测代码打出来、不以这两个开头的行不算，#358 审查 crm-review#96 🟢1）。
 //     跑不了（没有 mvn / java、连不上库）或没过 → 打印"未跑 arch 包"/"arch 包没过"，退出码 1。
 //     确实不能跑时显式加 --skip-arch "<原因>"：打印"未跑 arch 包（--skip-arch：原因）"，不算失败；原因不能空（空 = 参数错、退出码 2）。
 //     库的连接照 crm-app 测试配置读环境变量 CRM_DB_URL（没设用 127.0.0.1:3306）；额外的 mvn 参数放环境变量 PRE_PUSH_MVN_ARGS（空格分隔，如 -o -DargLine=…），
 //     不许改测试范围（-Dtest、-DskipTests、-Dmaven.test.skip、-Dmaven.main.skip、-Dsurefire.failIfNoSpecifiedTests、-Dmaven.test.failure.ignore 等，
-//     -D 后带空格、--define 写法一样认；MAVEN_ARGS、MAVEN_OPTS 里也查；写了 = 参数错）。名单只是第一道，列不全的由上面的结果判定兜住。
+//     -D 后带空格、--define 写法一样认，单独一个 -D / --define 也拒；MAVEN_ARGS、MAVEN_OPTS、JAVA_TOOL_OPTIONS 里也查；写了 = 参数错）。名单只是第一道，列不全的由上面的结果判定兜住。
 //   --with-npm：也跑 npm ci / npm audit（要联网，默认跳过：本机 scripts/node_modules 已装好时不用重装）
 //   --list：只列要跑的步骤，不跑
 // 先在本机准备好：git fetch origin <base>；scripts/node_modules 装好（npm ci --prefix scripts --ignore-scripts）。
@@ -117,11 +118,15 @@ function words(text) {
 }
 
 /**
- * 不许出现在 PRE_PUSH_MVN_ARGS（以及 MAVEN_ARGS、MAVEN_OPTS）里的参数（会改测试范围、跳过编译、让失败不算失败）：按等号前的名字比，大小写照 Maven 原样。
+ * 不许出现在 PRE_PUSH_MVN_ARGS（以及 MAVEN_ARGS、MAVEN_OPTS、JAVA_TOOL_OPTIONS）里的参数（会改测试范围、跳过编译、让失败不算失败）：按等号前的名字比，大小写照 Maven 原样。
  * 这只是第一道：名单列不全（#358 审查 crm-review#95 🟡1），最后以结果为准（archProblems：每个类 Failures / Errors 为 0、没有失败标记）
  */
 export const FORBIDDEN_MVN = ['-Dtest', '-DskipTests', '-Dmaven.test.skip', '-Dsurefire.failIfNoSpecifiedTests', '-Dtest.failure.ignore',
-  '-Dmaven.test.failure.ignore', '-Dsurefire.skip', '-Dskip', '-Dit.test', '-Dmaven.main.skip', '-fae', '-fn', '--fail-never', '--fail-at-end'];
+  '-Dmaven.test.failure.ignore', '-Dsurefire.skip', '-Dskip', '-Dit.test', '-Dmaven.main.skip', '-fae', '-fn', '--fail-never', '--fail-at-end',
+  // #358 审查 crm-review#96 🟢2：失败不算失败、失败几次后跳过其余、按 JUnit 标签筛、按文件列出要跑 / 不跑的类
+  '-DtestFailureIgnore', '-Dsurefire.skipAfterFailureCount', '-Dgroups', '-DexcludedGroups', '-Dsurefire.excludesFile', '-Dsurefire.includesFile',
+  // 单独一个 -D / --define（后面没东西），看不出定义了什么，一样拒
+  '-D', '--define'];
 /** -D 后面带空格（-D x=1）、长写法（--define x=1、--define=x=1）都并成 -Dx=1 再比（#358 审查 crm-review#95 🟡1） */
 export function normalizeDefines(args) {
   const out = [];
@@ -135,10 +140,11 @@ export function normalizeDefines(args) {
 }
 const forbidden = (text) => normalizeDefines(words(text))
   .filter((a) => FORBIDDEN_MVN.some((f) => a === f || a.startsWith(`${f}=`) || (f.startsWith('-D') && a.startsWith(`${f}.`))));
-/** 额外 mvn 参数 → { args } 或 { error }（写了改测试范围的参数）；env 给了就连 MAVEN_ARGS、MAVEN_OPTS 一起查（Maven 自己会读这两个） */
+/** 额外 mvn 参数 → { args } 或 { error }（写了改测试范围的参数）；env 给了就连 MAVEN_ARGS、MAVEN_OPTS、JAVA_TOOL_OPTIONS 一起查（Maven / JVM 自己会读） */
 export function extraMvnArgs(text, env = {}) {
   const bad = [];
-  for (const [name, v] of [['PRE_PUSH_MVN_ARGS', text], ['MAVEN_ARGS', env.MAVEN_ARGS], ['MAVEN_OPTS', env.MAVEN_OPTS]]) {
+  // JAVA_TOOL_OPTIONS：JVM 启动时自己读，里面的 -Dxxx 一样进系统属性（#358 审查 crm-review#96 🟢2）
+  for (const [name, v] of [['PRE_PUSH_MVN_ARGS', text], ['MAVEN_ARGS', env.MAVEN_ARGS], ['MAVEN_OPTS', env.MAVEN_OPTS], ['JAVA_TOOL_OPTIONS', env.JAVA_TOOL_OPTIONS]]) {
     const b = forbidden(v);
     if (b.length) bad.push(`${name}：${b.join(' ')}`);
   }
@@ -189,6 +195,13 @@ export function archClassesRan(output) {
 
 /** 输出里出现就判没过的字样（failure.ignore 一类参数让 mvn 退出 0、BUILD SUCCESS 时也会打出来；#358 审查 crm-review#95 🟡1） */
 export const FAILURE_MARKS = ['<<< FAILURE!', '<<< ERROR!', 'There are test failures', 'BUILD FAILURE'];
+/**
+ * mvn 自己打的行：以 `[ERROR] ` 或 `[INFO] ` 开头（-B 批处理模式没有颜色码）。失败标记只在这些行里认——
+ * 被测代码打到输出里的一行（比如某个用例的日志、断言消息里正好带 BUILD FAILURE）不算（#358 审查 crm-review#96 🟢1）。
+ */
+export function mvnLines(output) {
+  return output.split('\n').filter((l) => l.startsWith('[ERROR] ') || l.startsWith('[INFO] '));
+}
 
 /**
  * 以结果为准判 arch 包（不只靠 mvn 退出码和参数禁用名单）：返回问题列表，空 = 通过。
@@ -201,7 +214,7 @@ export function archProblems(expected, output) {
   if (missing.length) problems.push(`输出里没有这些类：${missing.join('、')}`);
   const bad = expected.filter((c) => res.get(c)?.run > 0 && (res.get(c).failures !== 0 || res.get(c).errors !== 0)).sort();
   if (bad.length) problems.push(`这些类有失败 / 出错：${bad.join('、')}`);
-  const marks = FAILURE_MARKS.filter((m) => output.includes(m));
+  const marks = FAILURE_MARKS.filter((m) => mvnLines(output).some((l) => l.includes(m)));
   if (marks.length) problems.push(`输出里有失败标记：${marks.join('、')}`);
   return problems;
 }

@@ -62,6 +62,7 @@
 //   或用到了初始化表达式里调用过它们的变量（const opt = …，一层层别名都算；同名变量不分作用域，宁可多报）→ 报"改用 chooseOption(选项)"；
 //   没有放行名单：chooseOption 里点的是函数参数，本来就不在检查范围。取成员不调用（const c = opt.click）也报。
 //   拦不了（只能靠审查）：不经这两个函数拿的选项（page.getByTitle('财务', { exact: true }) 直接在页面上找，现在 3 处已手工改成 chooseOption）、
+//     用 page.mouse 按坐标点选项（先 boundingBox 再 page.mouse.click(x, y)，对象里没有选项；#359 审查 crm-review#97 🟢2）、
 //     键盘选（press('Enter')，不走鼠标、没有这个定时器，不算问题）、经函数参数传进来的选项、别的文件里造好再 import 的变量。
 // 用法：node scripts/check-e2e-text.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';

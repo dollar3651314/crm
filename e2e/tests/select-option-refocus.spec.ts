@@ -7,6 +7,8 @@ import { chooseOption, dropdownOption, expect, shownSelectDropdown, test } from 
 // 所以这里把那一刻做成确定的：页面脚本扣住"按下鼠标时登记的 0 毫秒定时器"，等焦点进了选择框以外的框才放行
 // （一旦开始扣，后登记的 0 毫秒定时器也排在它后面，符合 HTML 规范"同延时按登记先后"；兜底 2 秒放行——比"点完等一会儿"这类固定等待长，换成固定等待修不绿这条）。
 // 去掉 chooseOption 里等定时器那一步，这条用例稳定红（邮箱框是空的，字进了"居住国家"的搜索框）。
+// 边界（#359 审查 crm-review#97 🟢1）：2 秒兜底放行分不出"按顺序等到 rc-select 的定时器"和"干等很久"——
+//   chooseOption 要是改成固定等 2 秒以上，这条也会绿（等 500 毫秒会红）。"不许用固定等待"靠审查和 chooseOption 的写法守，这条用例管不到。
 
 test('选完下拉选项马上填下一个框：rc-select 拉回焦点晚到也不吞字', async ({ page }) => {
   await page.addInitScript(() => {
