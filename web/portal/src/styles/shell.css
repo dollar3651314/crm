@@ -40,6 +40,18 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .sticky-actions{display:flex;flex-direction:column;gap:6px;background:var(--s1)}
 .fix-count{color:var(--danger,#d4380d);font-size:13px}
 .home-kyc{margin:12px 0 16px}
+/* 现在最该做的事（界面改版 PR1b）：认证状态带按钮时放大成一张卡，按钮在右；窄屏按钮另起一行 */
+.home-kyc.home-todo{padding:16px 18px;border-radius:12px;border-color:var(--hero-border);background:var(--hero-bg);align-items:center}
+.home-kyc.home-todo .ant-alert-message{font-size:15px;font-weight:600;color:var(--text)}
+@media (max-width:520px){.home-kyc.home-todo{flex-wrap:wrap}.home-kyc.home-todo .ant-alert-action{margin-inline-start:0;margin-top:10px;width:100%}}
+/* 钱包卡：渐变蓝、白字（界面改版 PR1b）。按钮配色写死成实色：入金白底蓝字、出金半透明白边白字，悬停不变浅（对比度检查量悬停态） */
+.home-wallet.ant-card{background:linear-gradient(135deg,#2F62F0,#1A43B3);background-color:#1F4FD1;border-color:transparent;color:#fff}
+.home-wallet.ant-card .ant-card-head{color:#fff;border-bottom-color:rgba(255,255,255,.22)}
+.home-wallet .big-num{color:#fff}
+.home-wallet .ant-btn.ant-btn-primary,.home-wallet .ant-btn.ant-btn-primary:not(:disabled):hover,.home-wallet .ant-btn.ant-btn-primary:not(:disabled):active{background:#fff;color:#1A43B3;box-shadow:none}
+.home-wallet .ant-btn.ant-btn-default,.home-wallet .ant-btn.ant-btn-default:not(:disabled):hover,.home-wallet .ant-btn.ant-btn-default:not(:disabled):active{background:#1A43B3;border-color:rgba(255,255,255,.7);color:#fff}
+:root[data-theme="dark"] .home-wallet.ant-card{background:linear-gradient(135deg,#3D63D6,#1E3A8A);background-color:#2A4BB0}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .home-wallet.ant-card{background:linear-gradient(135deg,#3D63D6,#1E3A8A);background-color:#2A4BB0}}
 .home-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .big-num{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
 .kyc-page{max-width:720px}
@@ -181,7 +193,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 /* crm-proto-gap#1 第 2 项 消息：顶栏铃铛 + 红点数字、底部"消息"角标、消息列表（一条一行：新 / 标题 / 时间，下面正文） */
 .ptop .bell{position:relative;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;color:var(--text);flex:none}
 .ptop .bell:hover{background:var(--s2,rgba(0,0,0,.05))}
-.bell-badge,.tabbar a .tab-badge{position:absolute;top:2px;right:0;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#c62828;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;max-width:none;overflow:visible}
+.bell-badge,.tabbar a .tab-badge{position:absolute;top:2px;right:0;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--badge-bg);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;max-width:none;overflow:visible}
 .tabbar a{position:relative}
 .tabbar a .tab-badge{top:0;right:calc(50% - 22px)}
 .home-unread{margin:0 0 16px}

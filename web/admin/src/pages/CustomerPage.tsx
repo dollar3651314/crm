@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Alert, Button, Descriptions, Empty, Input, Modal, Result, Select, Skeleton, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -15,6 +15,7 @@ import { TransferCard } from './CustomerTransfers';
 import { PageHead } from '../components/PageHead';
 import { money } from './CommissionPage';
 import { useLatestRequest } from '../useLatestRequest';
+import { useCrumbTail } from '../components/TopCrumb';
 
 /**
  * 后台第 2 批：客户列表（L1）+ 客户档案（原型 v6 的 customers / customer 页；说明书 12、30、35）。
@@ -310,6 +311,14 @@ function useTagBatch(me: Me | null, tags: TagOption[], t: TFunction): BatchActio
  * 原型里的"今日新增""已入金"、国家 / 来源 / 上级 IB 筛选后端没有，这次不做（PR 里列了）。
  * 第 6 批 B6-9：注册时间筛选（LB-2，默认近 30 天，前端显式发 span）。
  */
+/** 顶栏全局搜索跳过来时网址里的筛选：有 q 才算；span 只认 all */
+export function topSearchFilters(search: string): Partial<Filters> | null {
+  const sp = new URLSearchParams(search);
+  const q = sp.get('q')?.trim();
+  if (!q) return null;
+  return sp.get('span') === 'all' ? { q, span: 'all' } : { q };
+}
+
 export function CustomerListPage() {
   const me = useMe();
   if (!can(me, 'KH-01')) return <NoPermission />;
@@ -364,6 +373,9 @@ function CustomerList({ me }: { me: Me | null }) {
       : []),
   ];
   const open = (r: CustomerRow) => navigate(`/customers/${r.id}`);
+  // 顶栏全局搜索带来的关键词（界面改版 PR1b）：/customers?q=…&span=all，只用带来的筛选；换了关键词列表重新挂载
+  const { search } = useLocation();
+  const fromTop = topSearchFilters(search);
   return (
     <>
       <PageHead className="ph">
@@ -373,6 +385,8 @@ function CustomerList({ me }: { me: Me | null }) {
       {salesInfo.dstFreeze && can(me, 'XS-04') && <DstHint />}
       <DataList<CustomerRow, Stats, Filters>
         id="customers"
+        key={fromTop ? search : 'customers'}
+        initial={fromTop ?? undefined}
         url={url}
         defaults={DEFAULTS}
         cleared={CLEARED}
@@ -735,6 +749,32 @@ function Mt5Changes({ list }: { list: Mt5Change[] }) {
  * B6-11a 加了登录记录（KH-08）、操作记录（KH-09）两块（`CustomerBlocks.tsx`）；B6-11c 加了划转 / 互转（KH-17，`CustomerTransfers.tsx`）；原型里的银行和钱包地址、备注，以及改客户整体的默认上级、禁用登录、重发 MT5 信息、改资料还没做（B6-11b 等）。
  * 不在数据范围内的客户后端回 404（并记一条"越权访问"审计，AC-31-02），这里写"无权查看或客户不存在"（不区分，免得探出客户存在）。
  */
+/**
+ * 档案卡下面一排关键数字（界面改版 PR1b，需求说明前端页第 4 节详情页 2：都来自现有接口）：MT5 账号数（有 KH-15 才有）、跟进记录、标签、注册、最后登录。
+ * 累计出金、MT5 净值要新接口，是 PR2 的事，这里不放（不放空框、不放假数）。
+ */
+function CustomerPStats({ d }: { d: CustomerDetail }) {
+  const { t } = useTranslation();
+  const day = (v: string | null | undefined) => (v ? at(v).slice(0, 10) : '—');
+  const items: { id: string; k: string; v: string | number }[] = [
+    ...(d.accounts ? [{ id: 'accounts', k: t('cust.col.mtAccounts'), v: d.accounts.length }] : []),
+    { id: 'follow', k: t('cust.follow'), v: d.followUps.length },
+    { id: 'tags', k: t('cust.tag'), v: d.tags.length },
+    { id: 'created', k: t('cust.col.created'), v: day(d.createdAt) },
+    { id: 'last-login', k: t('cust.col.lastLogin'), v: day(d.lastLoginAt) },
+  ];
+  return (
+    <div className="pstats" data-testid="cust-pstats">
+      {items.map((x) => (
+        <div className="kpi" key={x.id} data-testid={`pstat-${x.id}`}>
+          <div className="k">{x.k}</div>
+          <div className="v">{x.v}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CustomerDetailPage() {
   const me = useMe();
   if (!can(me, 'KH-01')) return <NoPermission />;
@@ -768,6 +808,8 @@ function CustomerDetailView({ me }: { me: Me | null }) {
       .catch((e: unknown) => { if (live()) setError({ code: e instanceof ApiError ? e.code : '', text: errorText(t, e) }); });
   }, [id, t, latest]);
   useEffect(load, [load]);
+  // 顶栏面包屑最后一段：客户姓名（没有姓名用客户号；界面改版 PR1b）
+  useCrumbTail(d ? d.name || d.customerNo : null);
   const logins = (d?.accounts ?? []).map((a) => a.login);
   const { owners, reload: reloadOwners } = useOwners(logins, ibView);
   const ibAcc = useIbAccounts(d?.ibId ?? null, ibView);
@@ -812,10 +854,26 @@ function CustomerDetailView({ me }: { me: Me | null }) {
   const isDefault = !!d && !!dp.v && dp.v.customerId === String(d.id);
   return (
     <>
-      <PageHead className="ph ph-row">
-        <h1>
-          <Link to="/customers">{t('cust.title')}</Link> / {d ? `${d.name || d.customerNo} · ${t('cust.profile')}` : ''}
-        </h1>
+      <PageHead className="ph ph-row cust-head">
+        <div className="cust-id">
+          {d && <span className="avatar avatar-lg" aria-hidden="true">{Array.from((d.name || d.customerNo).trim())[0] ?? ''}</span>}
+          <div className="cust-id-main">
+            <h1>
+              <Link to="/customers">{t('cust.title')}</Link> / {d ? `${d.name || d.customerNo} · ${t('cust.profile')}` : ''}
+            </h1>
+            {/* 档案卡的关键属性一行（界面改版 PR1b，需求说明前端页第 4 节详情页 1）：编号、状态、认证、国家、来源、销售，都是详情接口现有的字段 */}
+            {d && (
+              <div className="cust-meta" data-testid="cust-meta">
+                <span className="mono">{d.customerNo}</span>
+                <CustomerStatus v={d.status} />
+                <Kyc v={d.kycVerifiedAt} />
+                <span className="cust-meta-i">{t('cust.col.country')} {d.countryCode || '—'}</span>
+                <span className="cust-meta-i">{t('cust.col.source')} {sourceText(t, d.refSource)}</span>
+                <span className="cust-meta-i">{t('cust.col.sales')} <SalesCell r={d} /></span>
+              </div>
+            )}
+          </div>
+        </div>
         {d && can(me, 'XS-02') && (
           <Button type="primary" onClick={() => setModal('fu')} data-testid="fu-add">
             {t('cust.fuAdd')}
@@ -827,8 +885,10 @@ function CustomerDetailView({ me }: { me: Me | null }) {
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {!d && !error && <Skeleton active />}
       {d && can(me, 'KH-15') && <Mt5Changes list={d.mt5Changes ?? []} />}
+      {d && <CustomerPStats d={d} />}
       {d && (
-        <div className="cust-grid">
+        <div className="cust-cols">
+          <aside className="cust-side">
           <div className="card" data-testid="cust-overview">
             <h2>{t('cust.overview')}</h2>
             <Descriptions bordered size="small" column={1}>
@@ -880,10 +940,6 @@ function CustomerDetailView({ me }: { me: Me | null }) {
             )}
           </div>
 
-          {can(me, 'KH-02') && <KycCard me={me} customer={d} onChanged={finish} />}
-
-          {can(me, 'KH-06') && <AddressCard customerId={d.id} canBlock={can(me, 'KH-07')} />}
-
           <div className="card" data-testid="cust-tags">
             <h2>{t('cust.tag')}</h2>
             <div className="chips">
@@ -903,6 +959,26 @@ function CustomerDetailView({ me }: { me: Me | null }) {
             )}
             {tagErr && <p className="field-error" role="alert">{tagErr}</p>}
           </div>
+
+          <div className="card" data-testid="cust-follow">
+            <h2>{t('cust.follow')}</h2>
+            {d.followUps.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('cust.noFollow')} /> : (
+              <ul className="cust-fu">
+                {d.followUps.map((f) => (
+                  <li key={f.id} data-testid="fu-item">
+                    <div className="cust-fu-text">{f.content}</div>
+                    <div className="subtle">{f.staffName ?? '—'} · {at(f.createdAt)}</div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="hint">{t('cust.fuHint')}</p>
+          </div>
+          </aside>
+          <div className="cust-main">
+          {can(me, 'KH-02') && <KycCard me={me} customer={d} onChanged={finish} />}
+
+          {can(me, 'KH-06') && <AddressCard customerId={d.id} canBlock={can(me, 'KH-07')} />}
 
           {d.accounts && can(me, 'KH-15') && (
             <div className="card cust-wide" data-testid="cust-accounts">
@@ -975,25 +1051,12 @@ function CustomerDetailView({ me }: { me: Me | null }) {
             </div>
           )}
 
-          <div className="card cust-wide" data-testid="cust-follow">
-            <h2>{t('cust.follow')}</h2>
-            {d.followUps.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('cust.noFollow')} /> : (
-              <ul className="cust-fu">
-                {d.followUps.map((f) => (
-                  <li key={f.id} data-testid="fu-item">
-                    <div className="cust-fu-text">{f.content}</div>
-                    <div className="subtle">{f.staffName ?? '—'} · {at(f.createdAt)}</div>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="hint">{t('cust.fuHint')}</p>
-          </div>
           {can(me, 'KH-17') && <TransferCard customerId={d.id} canFunds={can(me, 'ZJ-01')} />}
           {can(me, 'KH-08') && <LoginLogCard customerId={d.id} />}
           {can(me, 'KH-09') && <ActivityCard customerId={d.id} />}
 
           {can(me, 'KH-10') && <NoteCard customerId={d.id} />}
+          </div>
         </div>
       )}
       {d && (
