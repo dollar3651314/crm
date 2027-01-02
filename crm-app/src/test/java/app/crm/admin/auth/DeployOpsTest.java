@@ -134,11 +134,11 @@ class DeployOpsTest extends AdminTestSupport {
         assertThat(row.get("reason")).isEqualTo("细节 " + c[0]);
         assertThat(String.valueOf(row.get("extra_json"))).contains("console-root").contains("atUtcOnServer").doesNotContain("evil");
       }
-      assertThat(jdbc.queryForObject(q, Long.class)).isEqualTo(before + 7);
+      assertThat(jdbc.queryForObject(q, Long.class)).isEqualTo(before + 8); // 上面 8 种命令各一条（crm-ops#1 加 prune-images）
       assertThat(openKeys()).allMatch(k -> k.startsWith("MON:MON_SERVER:server-cmd@")).isNotEmpty();
       post("/internal/ops/server-audit", Map.of("command", "restore", "operator", "Amos", "detail", "x", "atUtc", "2026-12-23T10:00:00"), ops.tokenForTests()).andExpect(status().isBadRequest());
       post("/internal/ops/server-audit", Map.of("command", "rollback", "operator", "Amos", "detail", "x", "atUtc", "2026-12-23T10:00:00"), null).andExpect(status().isNotFound());
-      assertThat(jdbc.queryForObject(q, Long.class)).as("被拒的不记").isEqualTo(before + 7);
+      assertThat(jdbc.queryForObject(q, Long.class)).as("被拒的不记").isEqualTo(before + 8);
     } finally {
       clean();
     }
