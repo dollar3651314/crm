@@ -60,14 +60,24 @@ test('全局搜索回车去客户列表：带关键词、时间"全部"（默认
   expect(topSearchFilters('?span=all')).toBeNull();
 });
 
-test('顶栏：客户页面包屑"客户"不重复分组；全局搜索输入客户号回车 → 列表按关键词、时间全部重新请求', async () => {
-  const byQ = '/api/admin/customers?size=10&span=all&q=C8M3QZ7KD2X6';
-  const f = loggedIn({ [LIST]: () => json(page([])), [byQ]: () => json(page([])), '/api/admin/customers/tags?size=50': () => json(page([])) }, OP);
+test('顶栏：客户页面包屑"客户"不重复分组；客户列表自己有搜索框，不再放全局搜索', async () => {
+  loggedIn({ [LIST]: () => json(page([])), '/api/admin/customers/tags?size=50': () => json(page([])) }, OP);
   renderAt('/customers');
   const crumbs = await screen.findByTestId('top-crumbs', {}, LONG);
   await waitFor(() => expect(within(crumbs).getByText('客户')).toHaveClass('crumb'), LONG);
   expect(crumbs.querySelector('.crumb-grp')).toBeNull();
-  const box = screen.getByTestId('top-search');
+  await screen.findByTestId('datalist', {}, LONG);
+  // 同名的"搜客户"框只有列表自己那一个（两个同名框 e2e 的 getByRole 分不清，#363 CI 红过）
+  expect(screen.getAllByRole('searchbox', { name: '搜客户号、邮箱、推广码（都要完整）或姓名开头' })).toHaveLength(1);
+  expect(screen.queryByTestId('top-search')).toBeNull();
+});
+
+test('全局搜索：在客户档案页输入客户号回车 → 去客户列表，按关键词、时间全部请求', async () => {
+  const byQ = '/api/admin/customers?size=10&span=all&q=C8M3QZ7KD2X6';
+  const f = loggedIn({ '/api/admin/customers/7': () => json(DETAIL), [byQ]: () => json(page([])), '/api/admin/customers/tags?size=50': () => json(page([])),
+    '/api/admin/ib/accounts/5100231/owner': () => json({ owner: null }), '/api/admin/ib/accounts/5100232/owner': () => json({ owner: null }) }, OP);
+  renderAt('/customers/7');
+  const box = await screen.findByTestId('top-search', {}, LONG);
   const user = setupUser();
   await user.type(box, 'C8M3QZ7KD2X6{Enter}');
   await waitFor(() => expect(f.mock.calls.some(([u]) => u === byQ)).toBe(true), LONG);

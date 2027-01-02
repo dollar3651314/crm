@@ -13,7 +13,8 @@ import { MENU, type MenuItem } from '../config/menu';
  * - 对象名由详情页用 useCrumbTail(名字) 报上来，离开页面时清掉。
  *
  * 全局搜索（1360 宽以下 CSS 藏起来，顶栏放不下）：只搜客户（现有客户列表接口 /api/admin/customers 的 q：客户号、邮箱、推广码要完整，姓名按开头），
- * 回车跳到客户列表并带上关键词、时间选"全部"（默认近 30 天会漏掉老客户）；看不到客户菜单（没有 KH-01）的人不显示。
+ * 回车跳到客户列表并带上关键词、时间选"全部"（默认近 30 天会漏掉老客户）；看不到客户菜单（没有 KH-01）的人不显示；
+ * 客户列表、分配销售、销售跟进页自己有同名搜索框，不放（AppLayout 的 ownSearch）。
  * 提示文字沿用客户列表搜索框的 cust.search（i18n 不新增）。手机宽度不显示（顶栏留给页名），去客户列表搜。
  */
 const TailContext = createContext<{ tail: string | null; setTail: (v: string | null) => void }>({ tail: null, setTail: () => {} });

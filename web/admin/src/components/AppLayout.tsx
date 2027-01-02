@@ -46,7 +46,9 @@ export function AppLayout() {
   const todoN = todos.data?.items.length;
   // 全局搜索只搜客户：看得到客户菜单的人才有（界面改版 PR1b）
   const customersItem = MENU_ITEMS.find((m) => m.key === 'customers');
-  const canSearch = !!me && !!customersItem && canSee(me, customersItem);
+  // 客户列表、分配销售、销售跟进页自己就有同一个"搜客户"框（同一个文字、同一个接口），这几页不再放全局搜索（两个同名搜索框 e2e 分不清，CI 抓到的）
+  const ownSearch = ['/customers', '/assign', '/follow'].includes(pathname);
+  const canSearch = !!me && !!customersItem && canSee(me, customersItem) && !ownSearch;
   // 页头、二级菜单贴在顶栏下方（crm-sticky-tabs#1）：顶栏实际高度写进 --top-h
   const topRef = useRef<HTMLElement>(null);
   useTopBarHeight(topRef);
