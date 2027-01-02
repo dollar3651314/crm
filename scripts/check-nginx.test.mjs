@@ -87,6 +87,11 @@ test('绕过：证件上传的超时、HTTP 1.1、连接数上限、限次', () 
   const kycTimeout = '  proxy_request_buffering off;\n  client_body_timeout 15s;\n';
   assert.match(site(kycTimeout, '  proxy_request_buffering off;\n'), /client_body_timeout/);
   assert.match(site(kycTimeout, '  proxy_request_buffering off;\n  client_body_timeout 60s;\n'), /client_body_timeout/);
+  // #353 审查 crm-review#87 🟢1：client_body_timeout 也有下限（不少于 5 秒），调太小慢网客户两次发包之间就被断
+  assert.match(site(kycTimeout, '  proxy_request_buffering off;\n  client_body_timeout 4s;\n'), /不少于 5s/);
+  assert.match(site(kycTimeout, '  proxy_request_buffering off;\n  client_body_timeout 0;\n'), /不少于 5s/);
+  assert.equal(site(kycTimeout, '  proxy_request_buffering off;\n  client_body_timeout 5s;\n'), '', '5 秒可以');
+  assert.match(siteIn('location /api/ {', '  client_body_timeout 10s;\n', '  client_body_timeout 1s;\n'), /不少于 5s/);
   assert.match(site('  proxy_http_version 1.1;\n', ''), /proxy_http_version 1\.1/);
   // 客户与门户第 4 条：往 crm-app 写、等回话的超时不许比 60 秒短、不许不写
   for (const k of ['proxy_send_timeout', 'proxy_read_timeout']) {
