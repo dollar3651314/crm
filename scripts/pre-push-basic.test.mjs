@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, chmodSync,
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { basicSteps, shouldRun, planSyncVitest, syncVitest } from './pre-push-basic.mjs';
+import { basicSteps, shouldRun, planSyncVitest, syncVitest, touchesMain, extraMvnArgs, archMissing, archDecision, dbHostPort, runArch } from './pre-push-basic.mjs';
+import { createServer } from 'node:net';
 
 const SAMPLE = `
 jobs:
@@ -198,3 +199,202 @@ test('--sync-vitest（#352 审查 🟢2、🟢3）：--merge 不是提交、--ba
     f.done();
   }
 });
+
+// ------------------------------------------------------------------ arch 包（crm-tools#4）
+
+test('碰没碰 crm-app/src/main：只认 main 目录；绕过：开头带 ./、反斜杠也认', () => {
+  assert.equal(touchesMain(['crm-app/src/main/java/app/crm/X.java']), true);
+  assert.equal(touchesMain(['crm-app/src/main/resources/db/migration/V1__a.sql']), true);
+  assert.equal(touchesMain(['crm-app/src/test/java/app/crm/XTest.java', 'web/admin/a.ts']), false);
+  assert.equal(touchesMain(['crm-app/src/mainline/x.java']), false, '目录名只是前缀相同不算');
+  assert.equal(touchesMain(['./crm-app/src/main/x.java']), true, '绕过：开头带 ./');
+  assert.equal(touchesMain(['crm-app\\src\\main\\x.java']), true, '绕过：Windows 反斜杠');
+});
+
+test('额外 mvn 参数不许改测试范围；绕过：-Dtest=、-DskipTests、-Dmaven.test.skip=true、失败不算失败的 -fn / -Dmaven.test.failure.ignore 都报', () => {
+  assert.deepEqual(extraMvnArgs('-o  -DargLine=-Dx=1').args, ['-o', '-DargLine=-Dx=1']);
+  assert.deepEqual(extraMvnArgs(undefined).args, []);
+  for (const bad of ['-Dtest=Foo', '-DskipTests', '-DskipTests=true', '-Dmaven.test.skip=true', '-fn', '--fail-never', '-Dmaven.test.failure.ignore=true',
+    '-Dsurefire.failIfNoSpecifiedTests=false', '-Dtest.failure.ignore=true']) {
+    assert.ok(extraMvnArgs(`-o ${bad}`).error, `绕过：${bad} 要报`);
+  }
+});
+
+const RUN = (n, c) => `[INFO] Tests run: ${n}, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.5 s -- in app.crm.arch.${c}\n`;
+test('核对每个 arch 类都真跑了；绕过：Tests run: 0 的不算、别处提到类名的不算、别的包同名类不算', () => {
+  assert.deepEqual(archMissing(['ATest', 'BTest'], RUN(2, 'ATest') + RUN(1, 'BTest')), []);
+  assert.deepEqual(archMissing(['ATest', 'BTest'], RUN(2, 'ATest')), ['BTest']);
+  assert.deepEqual(archMissing(['ATest'], RUN(0, 'ATest')), ['ATest'], '绕过：0 条不算跑过');
+  assert.deepEqual(archMissing(['ATest'], '[INFO] Running app.crm.arch.ATest\n'), ['ATest'], '绕过：只有 Running 没有结果不算');
+  assert.deepEqual(archMissing(['ATest'], RUN(3, 'ATest').replace('app.crm.arch.', 'app.crm.other.')), ['ATest'], '绕过：别的包的同名类不算');
+});
+
+test('arch 这一步的决定：没碰 main 不跑；碰了加 --skip-arch 写原因就不跑、不算失败；碰了又跑不了（没 mvn / 连不上库）算失败并说"未跑 arch 包"', () => {
+  const ok = { mvn: true, db: true, dbWhere: 'h:1' };
+  assert.equal(archDecision({ touched: false, skip: null, ready: ok }).action, 'none');
+  const s = archDecision({ touched: true, skip: '本机没有库', ready: ok });
+  assert.equal(s.action, 'skip');
+  assert.match(s.text, /未跑 arch 包（--skip-arch：本机没有库）/);
+  assert.equal(archDecision({ touched: true, skip: null, ready: ok }).action, 'run');
+  const c1 = archDecision({ touched: true, skip: null, ready: { mvn: false, db: true, dbWhere: 'h:1' } });
+  assert.equal(c1.action, 'cannot');
+  assert.match(c1.text, /^未跑 arch 包：找不到 mvn/);
+  const c2 = archDecision({ touched: true, skip: null, ready: { mvn: true, db: false, dbWhere: '127.0.0.1:3306' } });
+  assert.equal(c2.action, 'cannot');
+  assert.match(c2.text, /连不上库 127\.0\.0\.1:3306/);
+});
+
+test('库地址照测试配置：CRM_DB_URL 没设用 127.0.0.1:3306', () => {
+  assert.deepEqual(dbHostPort(undefined), { host: '127.0.0.1', port: 3306 });
+  assert.deepEqual(dbHostPort('jdbc:mysql://db.local:3472/crm_test?useSSL=false'), { host: 'db.local', port: 3472 });
+  assert.deepEqual(dbHostPort('jdbc:mysql://db.local/crm_test'), { host: 'db.local', port: 3306 });
+});
+
+/** 临时仓库：staging 上有 arch 目录两个类；feature 分支改 files；bin 下放假 mvn（打印 out、退出 code），没给 out 就不放 mvn */
+function archFixture({ files, out, code = 0 }) {
+  const dir = mkdtempSync(join(tmpdir(), 'pre-push-arch-'));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', env });
+  const put = (f, c) => {
+    mkdirSync(dirname(join(dir, f)), { recursive: true });
+    writeFileSync(join(dir, f), c);
+  };
+  git('init', '-q', '-b', 'staging');
+  put('crm-app/src/test/java/app/crm/arch/ATest.java', 'class ATest {}');
+  put('crm-app/src/test/java/app/crm/arch/BTest.java', 'class BTest {}');
+  put('crm-app/src/test/java/app/crm/arch/Helper.java', 'class Helper {}');
+  put('crm-app/src/main/java/X.java', 'class X {}');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  git('checkout', '-q', '-b', 'feature');
+  for (const f of files) put(f, `// ${Math.random()}`);
+  const bin = join(dir, '.bin');
+  mkdirSync(bin);
+  if (out != null) {
+    writeFileSync(join(bin, 'mvn'), `#!/bin/sh\nif [ "$1" = "-v" ]; then exit 0; fi\necho "$@" > "${join(dir, '.mvn-args')}"\ncat <<'EOF'\n${out}EOF\nexit ${code}\n`);
+    chmodSync(join(bin, 'mvn'), 0o755);
+  }
+  const server = createServer(() => {});
+  return {
+    dir,
+    bin,
+    env: (port, extra = {}) => ({ ...process.env, PATH: `${bin}:/usr/bin:/bin`, CRM_DB_URL: `jdbc:mysql://127.0.0.1:${port}/x`, ...extra }),
+    listen: () => new Promise((res) => server.listen(0, '127.0.0.1', () => res(server.address().port))),
+    close: () => new Promise((res) => server.close(() => res())),
+    args: () => (existsSync(join(dir, '.mvn-args')) ? readFileSync(join(dir, '.mvn-args'), 'utf8').trim() : null),
+    done: () => {
+      if (server.listening) server.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('runArch：碰了 main、mvn 跑完两个类都在 → 通过；mvn 用整包参数', async () => {
+  const f = archFixture({ files: ['crm-app/src/main/java/X.java'], out: RUN(2, 'ATest') + RUN(1, 'BTest') });
+  try {
+    const port = await f.listen();
+    const log = [];
+    assert.equal(runArch({ cwd: f.dir, base: 'staging', skip: null, log: (l) => log.push(l), env: f.env(port) }), 'ok');
+    assert.match(f.args(), /-Dtest=app\.crm\.arch\.\*Test/);
+    assert.match(f.args(), /-Dsurefire\.failIfNoSpecifiedTests=true/);
+    assert.ok(log.some((l) => l.startsWith('通过  arch 包')));
+  } finally {
+    f.done();
+  }
+});
+
+test('runArch：没提交的改动、没跟踪的新文件也算碰了 main', async () => {
+  const f = archFixture({ files: [], out: RUN(2, 'ATest') + RUN(1, 'BTest') });
+  try {
+    const port = await f.listen();
+    writeFileSync(join(f.dir, 'crm-app/src/main/java/New.java'), 'class New {}');
+    assert.equal(runArch({ cwd: f.dir, base: 'staging', skip: null, log: () => {}, env: f.env(port) }), 'ok');
+    assert.notEqual(f.args(), null, '跑了 mvn');
+  } finally {
+    f.done();
+  }
+});
+
+test('runArch：绕过——mvn 退出 0 但少跑了一个类 → 没过；mvn 退出非 0 → 没过', async () => {
+  const f = archFixture({ files: ['crm-app/src/main/java/X.java'], out: RUN(2, 'ATest') });
+  try {
+    const port = await f.listen();
+    const log = [];
+    assert.equal(runArch({ cwd: f.dir, base: 'staging', skip: null, log: (l) => log.push(l), env: f.env(port) }), 'fail');
+    assert.ok(log.some((l) => l.includes('输出里没有这些类：BTest')));
+  } finally {
+    f.done();
+  }
+  const g = archFixture({ files: ['crm-app/src/main/java/X.java'], out: RUN(2, 'ATest') + RUN(1, 'BTest'), code: 1 });
+  try {
+    const port = await g.listen();
+    assert.equal(runArch({ cwd: g.dir, base: 'staging', skip: null, log: () => {}, env: g.env(port) }), 'fail');
+  } finally {
+    g.done();
+  }
+});
+
+test('runArch：没有 mvn、连不上库 → 未跑 arch 包、算失败；加 --skip-arch 原因 → 不跑、不算失败；没碰 main → 不跑', async () => {
+  const f = archFixture({ files: ['crm-app/src/main/java/X.java'] });
+  try {
+    const port = await f.listen();
+    const log = [];
+    assert.equal(runArch({ cwd: f.dir, base: 'staging', skip: null, log: (l) => log.push(l), env: f.env(port) }), 'fail');
+    assert.ok(log.some((l) => l.startsWith('未跑 arch 包：找不到 mvn')));
+    const log2 = [];
+    assert.equal(runArch({ cwd: f.dir, base: 'staging', skip: '本机没有 JDK', log: (l) => log2.push(l), env: f.env(port) }), 'skip');
+    assert.ok(log2.some((l) => l.includes('未跑 arch 包（--skip-arch：本机没有 JDK）')));
+  } finally {
+    f.done();
+  }
+  const g = archFixture({ files: ['crm-app/src/main/java/X.java'], out: RUN(2, 'ATest') + RUN(1, 'BTest') });
+  try {
+    const port = await g.listen();
+    await g.close(); // 关掉监听：连不上库
+    const log = [];
+    assert.equal(runArch({ cwd: g.dir, base: 'staging', skip: null, log: (l) => log.push(l), env: g.env(port) }), 'fail');
+    assert.ok(log.some((l) => /^未跑 arch 包：.*连不上库/.test(l)));
+    assert.equal(g.args(), null, '连不上库就不跑 mvn');
+  } finally {
+    g.done();
+  }
+  const h = archFixture({ files: ['crm-app/src/test/java/app/crm/arch/ATest.java', 'web/admin/a.ts'], out: '' });
+  try {
+    const port = await h.listen();
+    assert.equal(runArch({ cwd: h.dir, base: 'staging', skip: null, log: () => {}, env: h.env(port) }), 'none');
+    assert.equal(h.args(), null);
+  } finally {
+    h.done();
+  }
+});
+
+test('runArch：PRE_PUSH_MVN_ARGS 改测试范围 → 参数错（抛出，main 回 2）', async () => {
+  const f = archFixture({ files: ['crm-app/src/main/java/X.java'], out: RUN(2, 'ATest') + RUN(1, 'BTest') });
+  try {
+    const port = await f.listen();
+    assert.throws(() => runArch({ cwd: f.dir, base: 'staging', skip: null, log: () => {}, env: f.env(port, { PRE_PUSH_MVN_ARGS: '-o -DskipTests' }) }), /不许改测试范围/);
+  } finally {
+    f.done();
+  }
+});
+
+test('--skip-arch 不写原因 → 参数错退出码 2（不跑任何步骤）', () => {
+  let code = 0;
+  try {
+    execFileSync(process.execPath, [fileURLToPathLocal('./pre-push-basic.mjs'), '--skip-arch'], { encoding: 'utf8', stdio: 'pipe' });
+  } catch (e) {
+    code = e.status;
+  }
+  assert.equal(code, 2);
+  let code2 = 0;
+  try {
+    execFileSync(process.execPath, [fileURLToPathLocal('./pre-push-basic.mjs'), '--skip-arch', '--list'], { encoding: 'utf8', stdio: 'pipe' });
+  } catch (e) {
+    code2 = e.status;
+  }
+  assert.equal(code2, 2, '原因位置写成别的参数也算没写');
+});
+
+function fileURLToPathLocal(rel) {
+  return new URL(rel, import.meta.url).pathname;
+}
