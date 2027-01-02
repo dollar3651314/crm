@@ -1,12 +1,16 @@
+import { theme } from 'antd';
 import adminThemeSrc from '../../admin/src/theme.ts?raw';
 import { buildAntdTheme } from './theme';
 
-// PR #28 复审：暗色主按钮的底是亮的品牌色 #2dd4bf，白字只有约 2.5:1；和后台一样用原型的深色字 #04201c（危险按钮同理）
-test('暗色主题：主按钮、危险按钮用深色字 #04201c；亮色主题不改按钮字色', () => {
+// PR #28 复审：暗色主按钮的底是亮的品牌色，白字不够；和后台一样用深色字（危险按钮同理）。
+// crm-ui-refresh#3（B 风格，Amos 2027-01-02）：品牌色 #6E95FF、深色字 #0A1633；亮色主题只加阴影和字重，不改按钮字色
+test('暗色主题：主按钮、危险按钮用深色字 #0A1633；亮色主题不改按钮字色', () => {
   const dark = buildAntdTheme('dark');
-  expect(dark.token?.colorPrimary).toBe('#2dd4bf');
-  expect(dark.components?.Button).toEqual({ primaryColor: '#04201c', dangerColor: '#04201c' });
-  expect(buildAntdTheme('light').components?.Button).toBeUndefined();
+  expect(dark.token?.colorPrimary).toBe('#6E95FF');
+  expect(dark.components?.Button).toMatchObject({ primaryColor: '#0A1633', dangerColor: '#0A1633' });
+  const lightButton = buildAntdTheme('light').components?.Button ?? {};
+  expect(lightButton).not.toHaveProperty('primaryColor');
+  expect(lightButton).not.toHaveProperty('dangerColor');
 });
 
 // 第 2 批交易账号页：门户也有状态标签，标签字色和后台同一组（e2e 对比度检查 ≥ 4.5:1）
@@ -38,6 +42,26 @@ test('亮色主按钮悬停色：白字 ≥ 4.5:1，和后台 theme.ts 同一个
   expect(hover).toMatch(/^#[0-9a-f]{6}$/);
   expect(ratioOnWhite(hover)).toBeGreaterThanOrEqual(4.5);
   expect(ratioOnWhite('#348c7f')).toBeLessThan(4.5);
-  expect(adminThemeSrc).toContain(`colorPrimaryHover: '${hover}'`);
+  // B 风格起后台写成 primaryHover: '<值>' 再赋给 colorPrimaryHover（两端同一份 theme.ts）
+  expect(adminThemeSrc).toContain(`primaryHover: '${hover}'`);
+  expect(adminThemeSrc).toContain('colorPrimaryHover: light.primaryHover');
   expect(buildAntdTheme('dark').token?.colorPrimaryHover).toBeUndefined();
+});
+
+// crm-ui-refresh#3：浅色成功提示条（门户首页"已认证"）的底要是浅底，antd 从 #067A55 自动推出的 #a8bab1 发灰；两端同一个值
+test('浅色成功提示底是浅绿 #E7F6EF（不用 antd 推出的灰绿），和后台 theme.ts 一致', () => {
+  const light = theme.getDesignToken(buildAntdTheme('light'));
+  expect(light.colorSuccessBg.toLowerCase()).toBe('#e7f6ef');
+  expect(adminThemeSrc).toContain('colorSuccessBg: lightTag.colorSuccessBg');
+  expect(theme.getDesignToken(buildAntdTheme('dark')).colorSuccessBg.toLowerCase()).not.toBe('#e7f6ef');
+});
+
+// crm-ui-refresh#3：浅色危险主按钮悬停色配白字也要 ≥ 4.5:1（antd 自动算的 #e65568 只有 3.58）；暗色是深色字，不指定
+test('浅色危险按钮悬停色：白字 ≥ 4.5:1，和后台 theme.ts 同一个值；暗色不指定', () => {
+  const hover = buildAntdTheme('light').token?.colorErrorHover as string;
+  expect(hover).toMatch(/^#[0-9A-Fa-f]{6}$/);
+  expect(ratioOnWhite(hover)).toBeGreaterThanOrEqual(4.5);
+  expect(ratioOnWhite('#e65568')).toBeLessThan(4.5);
+  expect(adminThemeSrc).toContain(`colorErrorHover: '${hover}'`);
+  expect(buildAntdTheme('dark').token?.colorErrorHover).toBeUndefined();
 });
