@@ -202,6 +202,56 @@ class ClockAlertsDbTest {
   }
 
   @Test
+  @DisplayName("#361 审查 🟡1：取样中断自动关之后再次中断 → 照报（新提醒、新邮件），不被上一条的 60 分钟挡住；人处理过的仍按 60 分钟不重发")
+  void 自动关后再次中断会报() {
+    sample(T0.minus(Duration.ofMinutes(11)), 2000);
+    alerts.check();
+    sample(T0.plusSeconds(60), 2000);
+    clock.set(T0.plusSeconds(60));
+    alerts.check();
+    assertThat(row(ClockAlerts.STALE)).containsEntry("status", "ACK");
+    // 10:01 的样本之后又断：10:11 正好 10 分钟不算旧，再过 1 毫秒旧了 → 报
+    clock.set(T0.plus(Duration.ofMinutes(11)));
+    alerts.check();
+    assertThat(clockAlerts()).hasSize(1);
+    clock.set(T0.plus(Duration.ofMinutes(11)).plusMillis(1));
+    assertThat(alerts.check().stale()).isTrue();
+    assertThat(clockAlerts()).extracting(m -> m.get("status")).containsExactly("ACK", "OPEN");
+    assertThat(mails()).hasSize(2);
+    assertThat(body(ClockAlerts.STALE)).contains("最近一条样本取于 2026-12-09T08:01");
+    // 这一条被人处理（ack_by 是员工号）后仍旧：60 分钟内不重发（原来的规则不变）
+    jdbc.update("UPDATE mt_alert SET status = 'ACK', ack_by = 7, ack_at = ? WHERE category = ? AND status = 'OPEN'", LocalDateTime.of(2026, 12, 9, 8, 12),
+        ClockAlerts.STALE);
+    clock.set(T0.plus(Duration.ofMinutes(30)));
+    alerts.check();
+    assertThat(clockAlerts()).hasSize(2);
+    assertThat(mails()).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("#361 审查 🟡1 防抖：偏差在 61 秒和 59 秒之间每分钟来回跳 → 自动关后 10 分钟内再出现不新发（正好 10 分钟也不发），过了 10 分钟条件还在才再发一条")
+  void 抖动不刷屏() {
+    long[] skews = {-61_000, -59_000, -61_000, -59_000, -61_000, -61_000, -61_000, -61_000, -61_000, -61_000, -61_000};
+    for (int m = 0; m < skews.length; m++) {
+      clock.set(T0.plus(Duration.ofMinutes(m)));
+      sample(clock.instant(), skews[m]);
+      alerts.check();
+    }
+    // 08:00 报、08:01 自动关、08:02 又超（防抖中）、08:03 又回来（没有待处理的，不用关）、08:04～08:10 一直超
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ?", Long.class, ClockAlerts.SKEW)).isEqualTo(1);
+    assertThat(row(ClockAlerts.SKEW)).containsEntry("status", "ACK").containsEntry("ack_at", LocalDateTime.of(2026, 12, 9, 8, 1));
+    clock.set(T0.plus(Duration.ofMinutes(11)));
+    sample(clock.instant(), -61_000);
+    alerts.check();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ?", Long.class, ClockAlerts.SKEW)).as("08:11 正好是自动关后 10 分钟：还在防抖").isEqualTo(1);
+    clock.set(T0.plus(Duration.ofMinutes(11)).plusMillis(1));
+    alerts.check();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ?", Long.class, ClockAlerts.SKEW)).isEqualTo(2);
+    assertThat(row(ClockAlerts.SKEW)).containsEntry("status", "OPEN");
+    assertThat(mails()).as("一共两封偏差信").filteredOn(t -> t.contains("偏差超过 60 秒")).hasSize(2);
+  }
+
+  @Test
   @DisplayName("crm-ops#2 取样中断时最后两条样本跳变（算佣停着）：正文写算佣现在是暂停的和原因，不写\"算佣不暂停\"；偏差太大同理")
   void 取样中断且算佣停着() {
     sample(T0.minus(Duration.ofMinutes(13)), 1_000);

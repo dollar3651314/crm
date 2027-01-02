@@ -39,8 +39,16 @@ class ClockAlerts {
   static final String STALE = "CLOCK_STALE";
   static final String SKEW = "CLOCK_SKEW";
   static final String JUMP = "CLOCK_JUMP";
-  /** 同一类提醒处理掉之后，多久内不再发 */
+  /** 同一类提醒被人处理掉之后，多久内不再发（从那条的创建时刻算） */
   static final long REPEAT_MINUTES = 60;
+  /**
+   * 系统自动关的（条件消失，{@link #resolve}）不算进上面的 60 分钟，改按自动关的时刻防抖这么久（crm-ops#2，#361 审查 🟡1：原来自动关后 60 分钟内再出同样的问题不报）。
+   * 取 10 分钟：等于"取样中断"的判定时长 {@link ClockHealth#STALE_AFTER}——自动关说明刚取到样本，再次"10 分钟没样本"最早也在 10 分钟后，所以二次中断一分钟都不会被压；
+   * 偏差 / 突变在两个值之间来回跳时，同一类最多约 10 分钟一条（一封信），不刷屏，而条件一直在的话最多晚 10 分钟报出来。
+   */
+  static final long FLAP_MINUTES = 10;
+  /** 系统自动关的那条：{@link #resolve} 写的（人处理的 ack_by 是员工号） */
+  private static final String AUTO_CLOSED = "(status = 'ACK' AND ack_by IS NULL AND ack_at IS NOT NULL)";
 
   private final ClockHealth health;
   private final JdbcTemplate jdbc;
@@ -112,11 +120,14 @@ class ClockAlerts {
     return n > 0;
   }
 
-  /** 同类有没处理的、或 REPEAT_MINUTES 内发过的就不发；发了返回 true */
+  /**
+   * 不发的情况：同类有没处理的；被人处理过的那条创建在 REPEAT_MINUTES 内；系统自动关（ACK、ack_by 空、ack_at 非空）的那条在 FLAP_MINUTES 内自动关。发了返回 true
+   */
   boolean raise(String level, String category, String titleZh, String titleEn, String bodyZh, String bodyEn) {
     LocalDateTime now = ClockConfig.utc(clock);
-    Long recent = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ? AND (status = 'OPEN' OR created_at >= ?)", Long.class, category,
-        now.minusMinutes(REPEAT_MINUTES));
+    Long recent = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ? AND (status = 'OPEN'"
+        + " OR (" + AUTO_CLOSED + " AND ack_at >= ?)"
+        + " OR (NOT " + AUTO_CLOSED + " AND created_at >= ?))", Long.class, category, now.minusMinutes(FLAP_MINUTES), now.minusMinutes(REPEAT_MINUTES));
     if (recent != null && recent > 0) return false;
     // crm-proto-gap-2 新 15：记下发给"MT5 异常"那一类，没确认时每天再提醒（KeyedAlerts.remindUnacked）
     jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, mail_route) VALUES (?,?,?,?,?,?,?,?,?)", level, category,
