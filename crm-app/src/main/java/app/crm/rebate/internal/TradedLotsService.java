@@ -30,10 +30,14 @@ class TradedLotsService implements TradedLots {
 
   @Override
   public Map<Long, String> thisMonth(Collection<Long> logins) {
+    LocalDate today = ServerTime.serverDay(clock.instant());
+    return between(logins, today.withDayOfMonth(1), today);
+  }
+
+  @Override
+  public Map<Long, String> between(Collection<Long> logins, LocalDate first, LocalDate today) {
     Map<Long, String> out = new HashMap<>();
     if (logins == null || logins.isEmpty()) return out;
-    LocalDate today = ServerTime.serverDay(clock.instant());
-    LocalDate first = today.withDayOfMonth(1);
     List<Long> all = logins.stream().distinct().toList();
     for (int i = 0; i < all.size(); i += BATCH) {
       List<Long> part = all.subList(i, Math.min(all.size(), i + BATCH));

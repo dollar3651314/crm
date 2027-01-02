@@ -33,6 +33,12 @@ const CHILD = {
 beforeEach(async () => { await i18n.changeLanguage('zh-CN'); clearListState(); });
 afterEach(() => vi.unstubAllGlobals());
 
+/** review 🟢1：金额列带 num（右对齐、等宽数字）；列表里显示这个金额的格子都要有 */
+function amountCellsAreNum(text: string) {
+  const tds = screen.getAllByText(text).map((e) => e.closest('td')).filter((x): x is HTMLTableCellElement => !!x);
+  expect(tds.length).toBeGreaterThanOrEqual(1);
+  for (const td of tds) expect(td).toHaveClass('num');
+}
 test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点详情取单张并显示', async () => {
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW], total: 1, size: 20, next: null, stats: {} }),
@@ -47,6 +53,7 @@ test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点
   expect(screen.getByText('钱包 → MT5')).toBeInTheDocument();
   expect(screen.getAllByText('20.00').length).toBeGreaterThanOrEqual(1);
   expect(screen.getByText('待人工')).toBeInTheDocument();
+  amountCellsAreNum('20.00');
   await waitFor(() => expect(screen.getByText('详情')).toBeInTheDocument());
 });
 test('crm-transfer-child-manual#1 互转子单 MANUAL 行也有标完成 / 标失败（以前 B3-6 没有）；标失败的提醒写明第二段钱仍冻结、等日对账；提交发到这张子单', async () => {
@@ -109,6 +116,7 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
   expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
   expect(screen.getByText('100.00')).toBeInTheDocument();
+  amountCellsAreNum('100.00');
   expect(screen.getByText('付款中')).toBeInTheDocument();
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
@@ -266,6 +274,7 @@ test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮
   expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
   expect(screen.getAllByText('20.00').length).toBeGreaterThanOrEqual(1);
   expect(screen.getByText('加钱')).toBeInTheDocument();
+  amountCellsAreNum('20.00');
   expect(screen.getByText('待审批')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '发起调账' })).toBeInTheDocument();
   const details = screen.getAllByText('详情');

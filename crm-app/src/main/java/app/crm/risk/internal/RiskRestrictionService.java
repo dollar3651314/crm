@@ -71,6 +71,12 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   @Override
+  public List<Active> activeOf(long customerId) {
+    return jdbc.query("SELECT type, reason, added_at_utc FROM restriction WHERE customer_id=? AND status='ACTIVE' ORDER BY added_at_utc DESC, id DESC",
+        (rs, i) -> new Active(rs.getString(1), app.crm.common.text.WalletMask.mask(rs.getString(2)), rs.getTimestamp(3).toLocalDateTime()), customerId);
+  }
+
+  @Override
   public boolean active(long customerId, String type) {
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
         Integer.class, customerId, type);

@@ -16,6 +16,12 @@ public interface Restrictions {
    */
   String RESTORE_DIFF = "RESTORE_DIFF";
 
+  /** 一条生效中的限制（界面改版 PR2 客户档案"风险与限制"卡）：类型、原因（已打码）、加的时刻（UTC） */
+  record Active(String type, String reason, java.time.LocalDateTime addedAtUtc) {}
+
+  /** 这个客户所有生效中的限制，按加的时刻倒序；没有是空列表。走 idx_restriction_customer (customer_id, type, status, id) */
+  java.util.List<Active> activeOf(long customerId);
+
   /** 这个客户这一种限制现在有没有生效中的。 */
   boolean active(long customerId, String type);
 

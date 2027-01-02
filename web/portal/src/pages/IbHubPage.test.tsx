@@ -86,3 +86,54 @@ test('英文：IB 入口页和底部"IB"', async () => {
   expect(screen.getByTestId('ib-hub-invite')).toHaveTextContent('Referral links and codes to share');
   await waitFor(() => expect(tabTexts()[3]).toBe('IB'));
 });
+
+// 界面改版 PR2（需求说明后端展示项第 3 节）：IB 首页概览——近 14 天每日佣金折线和合计、名下交易账号、本月入金（净入金、几个客户）、本月手数较上月同期、本月佣金
+const OVERVIEW = {
+  monthCommission: '587.40',
+  daily: Array.from({ length: 14 }, (_, i) => ({ serverDay: `2027-01-${String(i + 7).padStart(2, '0')}`, amount: i === 13 ? '20.00' : '10.00' })),
+  sum14: '150.00',
+  monthDeposit: '28000.00',
+  depositCustomers: 4,
+  lots: '143.40',
+  lotsPrev: '121.53',
+  lotsChangePct: '18.0',
+  accountCount: 6,
+  snapshotAt: '14:30:05',
+};
+
+test('界面改版 PR2 IB 首页概览：四张数字卡、14 天折线（最后一天最高）和合计、截至时刻；入口照旧在下面', async () => {
+  const calls = backend({ ...ME, isIb: true }, { 'GET /api/portal/ib/overview': { body: OVERVIEW } });
+  renderAt('/ib');
+  const ov = await screen.findByTestId('ib-overview');
+  await waitFor(() => expect(within(ov).getByTestId('ib-ov-accounts')).toHaveTextContent('名下交易账号6含经下级 IB 的'));
+  expect(within(ov).getByTestId('ib-ov-deposit')).toHaveTextContent('本月入金28,000.00USDT · 净入金，4 个客户');
+  expect(within(ov).getByTestId('ib-ov-lots')).toHaveTextContent('本月手数143.40较上月同期 ▲ 18.0%');
+  expect(within(ov).getByTestId('ib-ov-lots-chg')).toHaveClass('pos');
+  expect(within(ov).getByTestId('ib-ov-commission')).toHaveTextContent('本月佣金587.40USDT · 已结算 + 待结算');
+  const trend = within(ov).getByTestId('ib-ov-trend');
+  expect(trend).toHaveTextContent('01-07 ~ 01-20');
+  expect(trend).toHaveTextContent('合计 150.00');
+  const d = trend.querySelector('path')?.getAttribute('d') ?? '';
+  expect(d.split('L')).toHaveLength(14);
+  expect(d.endsWith('L100.00,4.00')).toBe(true);
+  expect(ov).toHaveTextContent('截至 14:30（服务器时间）');
+  expect(screen.getByTestId('ib-hub-commission')).toBeInTheDocument();
+  expect(ov.compareDocumentPosition(screen.getByTestId('ib-hub-commission')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(calls.filter((c) => c.path === '/api/portal/ib/overview')).toHaveLength(1);
+});
+
+test('界面改版 PR2 IB 首页概览：上月同期 0 写"—"、负的净入金标红；取不到写"加载失败，点刷新重试"和"—"，点刷新再取', async () => {
+  let fail = true;
+  backend({ ...ME, isIb: true }, {
+    'GET /api/portal/ib/overview': () => (fail ? { status: 500, body: { code: 'INTERNAL' } } : { body: { ...OVERVIEW, lotsChangePct: null, monthDeposit: '-50.00' } }),
+  });
+  renderAt('/ib');
+  const ov = await screen.findByTestId('ib-overview');
+  await waitFor(() => expect(ov).toHaveTextContent('加载失败，点刷新重试'));
+  expect(within(ov).getByTestId('ib-ov-commission')).toHaveTextContent('本月佣金—');
+  fail = false;
+  await userEvent.click(within(ov).getByTestId('ib-ov-refresh'));
+  await waitFor(() => expect(within(ov).getByTestId('ib-ov-lots')).toHaveTextContent('较上月同期 —'));
+  expect(within(ov).getByTestId('ib-ov-deposit').querySelector('b')).toHaveClass('neg');
+  expect(within(ov).getByTestId('ib-ov-deposit')).toHaveTextContent('-50.00');
+});

@@ -73,6 +73,9 @@ public class PortalAccountsController {
       o.put("status", a.get("status"));
       o.put("openedAt", a.get("openedAt"));
       o.put("equity", l == null ? null : l.equity());
+      // 界面改版 PR2（后端展示项第 3 节，Q6）：浮动盈亏 = 净值 − 余额 − 信用，三项同一时刻从 MT5 取；净值或余额取不到 → null（页面"—"）。
+      // 余额用 MT5 实时回的，不拿同步快照顶（快照和净值不是同一时刻，相减会出假盈亏）
+      o.put("floatingPl", unsynced || l == null ? null : app.crm.common.metrics.DisplayMetrics.floatingPl(l.equity(), l.balance(), l.credit()));
       o.put("positions", l == null ? null : l.positions());
       o.put("liveAt", l == null ? null : l.at());
       return o;

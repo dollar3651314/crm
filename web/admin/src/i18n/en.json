@@ -281,6 +281,7 @@
     "ROLE_IN_USE_other": "First move {{count}} staff members to another role.",
     "BAD_PAGE": "Invalid paging (10, 20 or 50 per page only)",
     "BAD_RANGE": "Invalid date range: the start cannot be after the end",
+    "BAD_SPAN": "Invalid period: choose today, last 7 days or this month",
     "RANGE_TOO_LONG": "The date range can be at most 12 months. Please shorten it.",
     "BAD_KEYWORD": "Search text must be 2 to 50 characters",
     "BAD_FILTER": "Invalid filter. Refresh the page and try again.",
@@ -740,7 +741,62 @@
     "chartTip": "{{day}}: deposits {{d}} · withdrawals {{w}} · net {{n}} (USDT)",
     "chartTapHint": "Tap a day on the chart to see its deposits, withdrawals and net",
     "unitUsd": "USDT",
-    "unitPeople": "people"
+    "unitPeople": "people",
+    "refresh": "Refresh",
+    "dashRetry": "Failed to load. Click Refresh to try again",
+    "spanAria": "Dashboard period",
+    "spanBtn": {
+      "today": "Today",
+      "7d": "7 days",
+      "month": "This month"
+    },
+    "spanWord": {
+      "today": "today",
+      "7d": "last 7 days",
+      "month": "this month"
+    },
+    "cardT": {
+      "deposit": "Deposits, {{s}}",
+      "withdrawal": "Withdrawals, {{s}}",
+      "netDeposit": "Net deposits, {{s}}",
+      "registrations": "New registrations, {{s}}",
+      "rebate": "Rebates, {{s}}"
+    },
+    "vs": {
+      "today": "vs yesterday",
+      "7d": "vs previous 7 days",
+      "month": "vs same period last month"
+    },
+    "rebateNote": "Includes pending; paid to the commission wallet at 00:20",
+    "scopeOwn": "your customers only",
+    "chartTitle30": "Deposits / withdrawals, last {{n}} days",
+    "chartAria30": "Line chart of deposits and withdrawals over the last {{n}} days",
+    "sumDeposit": "{{n}}-day deposits",
+    "sumWithdrawal": "{{n}}-day withdrawals",
+    "sumNet": "{{n}}-day net",
+    "sumFirst": "First deposits",
+    "topIbTitle": "Top 5 IBs this month",
+    "topIbNote": "By each IB's own-layer commission this month (incl. pending and frozen), USDT",
+    "topIbEmpty": "No rebates this month yet",
+    "mixTitle": "Pending approvals by type",
+    "mixNote": "Approvals you can claim; the total matches the Approvals badge",
+    "mixGo": "Go to approvals",
+    "mixEmpty": "No approvals waiting to be claimed",
+    "mixAria": "{{n}} pending approvals by type",
+    "rangeHint": "{{from}} ~ {{to}} (server days)",
+    "rangeDay": "{{d}} (server day)",
+    "none": {
+      "today": "No {{what}} today yet",
+      "7d": "No {{what}} in the last 7 days yet",
+      "month": "No {{what}} this month yet"
+    },
+    "what": {
+      "deposit": "deposits",
+      "withdrawal": "withdrawals",
+      "netDeposit": "net deposits",
+      "registrations": "registrations",
+      "rebate": "rebates"
+    }
   },
   "list": {
     "range": "Date range",
@@ -1379,7 +1435,21 @@
       "NOT_FOUND": "No such code",
       "IB_DISABLED": "IB inactive or disabled"
     },
-    "cannotSee": "Not visible to your role: {{list}}"
+    "cannotSee": "Not visible to your role: {{list}}",
+    "kpiVerifiedRate": "Verification rate {{v}}",
+    "sum": {
+      "withdrawTotal": "Total withdrawn",
+      "equity": "MT5 equity",
+      "live": "Fetched from MT5 when the page opened",
+      "missing": "{{n}} account(s) could not be fetched",
+      "noAccount": "No trading accounts yet",
+      "failed": "Failed to load. Click Refresh to try again",
+      "riskTitle": "Risks and restrictions",
+      "noRisk": "No risks or restrictions",
+      "restriction": "{{type}} (since {{since}}, server time)",
+      "debt": "Wallet debt {{v}} USDT",
+      "pending": "{{n}} withdrawal(s) pending approval, {{v}} USDT in total"
+    }
   },
   "asg": {
     "sub": "Customers with a parent go to the IB's salesperson; organic ones follow the country rules, the rest go to the pool. Changes take effect at the moment you confirm.",

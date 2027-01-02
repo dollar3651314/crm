@@ -11,4 +11,7 @@ import java.util.Map;
 public interface TradedLots {
   /** 这些账号本月的手数（两位小数的字符串）；没成交的账号不在结果里（调用方按 "0.00" 显示） */
   Map<Long, String> thisMonth(Collection<Long> logins);
+
+  /** 同上，任意一段服务器日（含两头；界面改版 PR2 门户 IB 首页"较上月同期"用） */
+  Map<Long, String> between(Collection<Long> logins, java.time.LocalDate from, java.time.LocalDate to);
 }

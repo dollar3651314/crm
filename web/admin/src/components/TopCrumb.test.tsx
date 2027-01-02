@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
-import { ME, json, loggedIn } from '../testsupport/api';
+import { ME, apiError, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
 import { groupOf, searchTarget } from './TopCrumb';
@@ -137,4 +137,94 @@ test('列表页：搜索框 ≥ 196px、下拉 ≥ 122px；表单页最宽 720px
   expect(px('.filters .f-sel', 'min-width')).toBeGreaterThanOrEqual(122);
   expect(px('.role-form', 'max-width')).toBe(720);
   expect(shellCss).toMatch(/\.ant-table-cell\.num\{text-align:right\}/);
+});
+
+test('顶栏（review 🟢4）：分配销售、销售跟进页自己有同名"搜客户"框，也不放全局搜索（名单少了哪一页这里就红）；别的页照常有', async () => {
+  const SALES = { ...ME, name: '销售主管M', perms: ['KH-01', 'XS-02', 'XS-04'], dataScope: 'ALL' };
+  for (const path of ['/assign', '/follow']) {
+    loggedIn({}, SALES);
+    const r = renderAt(path);
+    await screen.findByTestId('top-crumbs', {}, LONG);
+    await waitFor(() => expect(screen.getAllByRole('searchbox', { name: '搜客户号、邮箱、推广码（都要完整）或姓名开头' })).toHaveLength(1), LONG);
+    expect(screen.queryByTestId('top-search')).toBeNull();
+    r.unmount();
+    vi.unstubAllGlobals();
+  }
+  loggedIn({}, SALES);
+  renderAt('/home');
+  await screen.findByTestId('top-crumbs', {}, LONG);
+  expect(await screen.findByTestId('top-search', {}, LONG)).toBeInTheDocument();
+});
+
+const SUMMARY = '/api/admin/customers/7/summary';
+const OWNERS = { '/api/admin/ib/accounts/5100231/owner': () => json({ owner: null }), '/api/admin/ib/accounts/5100232/owner': () => json({ owner: null }) };
+
+test('界面改版 PR2 客户档案：关键数字加累计出金、MT5 净值（有账号没取到写几个）；右栏风险与限制（限制红、欠款 / 出金审批中橙，原因照原文防反转）；档案主体先出、summary 单独取', async () => {
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    ...OWNERS,
+    [SUMMARY]: () => json({
+      withdrawTotal: '12345.60',
+      mt5: { count: 2, missing: 1, equity: '980.00' },
+      risks: [
+        { kind: 'RESTRICTION', type: 'WITHDRAWAL', reason: '疑似‮套利', since: '2026-12-10 09:00:00' },
+        { kind: 'DEBT', amount: '12.00' },
+        { kind: 'WITHDRAW_PENDING', count: 2, amount: '300.00' },
+      ],
+    }),
+  }, OP);
+  renderAt('/customers/7');
+  expect(await screen.findByTestId('pstat-withdraw-total', {}, LONG)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId('pstat-withdraw-total')).toHaveTextContent('累计出金12,345.60'), LONG);
+  expect(screen.getByTestId('pstat-mt5-equity')).toHaveTextContent('MT5 净值980.00有 1 个账号没取到');
+  const risk = within(document.querySelector('.cust-side') as HTMLElement).getByTestId('cust-risk');
+  const items = within(risk).getAllByTestId('risk-item');
+  expect(items.map((x) => x.className)).toEqual(['bad', 'warn', 'warn']);
+  expect(items[0]).toHaveTextContent('限制出金（2026-12-10 09:00:00 起，服务器时间）');
+  expect(items[0].querySelector('bdi')).not.toBeNull();
+  expect(items[1]).toHaveTextContent('钱包欠款 12.00 USDT');
+  expect(items[2]).toHaveTextContent('出金审批中 2 笔，共 300.00 USDT');
+  expect(f.mock.calls.filter(([u]) => u === SUMMARY)).toHaveLength(1);
+});
+
+test('界面改版 PR2 客户档案：没有 KH-15 不出 MT5 净值格；有 KH-15 没账号写"还没有交易账号"；没有风险写"没有风险或限制"；summary 取不到写"—"和"加载失败，点刷新重试"，点刷新再取', async () => {
+  loggedIn({ '/api/admin/customers/7': () => json({ ...DETAIL, accounts: undefined }), [SUMMARY]: () => json({ withdrawTotal: '0.00', risks: [] }) }, { ...OP, perms: ['KH-01'] });
+  const r = renderAt('/customers/7');
+  await waitFor(() => expect(screen.getByTestId('pstat-withdraw-total')).toHaveTextContent('累计出金0.00'), LONG);
+  expect(screen.queryByTestId('pstat-mt5-equity')).toBeNull();
+  expect(screen.getByTestId('cust-risk-none')).toHaveTextContent('没有风险或限制');
+  r.unmount();
+  vi.unstubAllGlobals();
+  loggedIn({ '/api/admin/customers/7': () => json({ ...DETAIL, accounts: [] }), [SUMMARY]: () => json({ withdrawTotal: '0.00', mt5: { count: 0, missing: 0, equity: '0.00' }, risks: [] }) }, OP);
+  const r2 = renderAt('/customers/7');
+  await waitFor(() => expect(screen.getByTestId('pstat-mt5-equity')).toHaveTextContent('MT5 净值0.00还没有交易账号'), LONG);
+  r2.unmount();
+  vi.unstubAllGlobals();
+  let fail = true;
+  loggedIn({ '/api/admin/customers/7': () => json(DETAIL), ...OWNERS, [SUMMARY]: () => (fail ? apiError(500, 'INTERNAL', 'x') : json({ withdrawTotal: '5.00', risks: [] })) }, OP);
+  renderAt('/customers/7');
+  await waitFor(() => expect(screen.getByTestId('pstat-withdraw-total')).toHaveTextContent('累计出金—加载失败，点刷新重试'), LONG);
+  expect(screen.getByTestId('cust-risk')).toHaveTextContent('加载失败，点刷新重试');
+  fail = false;
+  await setupUser().click(screen.getByTestId('cust-risk-retry'));
+  await waitFor(() => expect(screen.getByTestId('pstat-withdraw-total')).toHaveTextContent('累计出金5.00'), LONG);
+  expect(screen.getByTestId('cust-risk-none')).toBeInTheDocument();
+});
+
+test('界面改版 PR2 客户列表：已认证卡下面写认证通过率（后端给的一位小数）；总数 0 时"—"；旧后端不给就不写', async () => {
+  const r = loggedIn({ [LIST]: () => json({ ...page([]), stats: { verified: 1, verifiedRate: '33.3' } }), '/api/admin/customers/tags?size=50': () => json(page([])) }, OP);
+  void r;
+  const v = renderAt('/customers');
+  await waitFor(() => expect(screen.getByTestId('kpi-verified')).toHaveTextContent('已认证1认证通过率 33.3%'), LONG);
+  v.unmount();
+  vi.unstubAllGlobals();
+  loggedIn({ [LIST]: () => json({ ...page([]), stats: { verified: 0, verifiedRate: null } }), '/api/admin/customers/tags?size=50': () => json(page([])) }, OP);
+  const v2 = renderAt('/customers');
+  await waitFor(() => expect(screen.getByTestId('kpi-verified')).toHaveTextContent(/认证通过率 —$/), LONG);
+  v2.unmount();
+  vi.unstubAllGlobals();
+  loggedIn({ [LIST]: () => json(page([])), '/api/admin/customers/tags?size=50': () => json(page([])) }, OP);
+  renderAt('/customers');
+  await waitFor(() => expect(screen.getByTestId('kpi-verified')).toHaveTextContent('已认证0'), LONG);
+  expect(screen.getByTestId('kpi-verified')).not.toHaveTextContent('认证通过率');
 });

@@ -110,6 +110,26 @@ public class DailyReportService implements DailyReports {
     return new Recent(page.items(), String.valueOf(page.stats().get("asOf")));
   }
 
+  @Override
+  public Recent range(AdminContext ctx, LocalDate from, LocalDate to) {
+    if (from == null || to == null || from.isAfter(to) || from.plusDays(MAX_RANGE_DAYS - 1L).isBefore(to)) {
+      throw new IllegalArgumentException("看板一次只算 1～" + MAX_RANGE_DAYS + " 天");
+    }
+    DayRange range = DayRange.of(null, from.toString(), to.toString(), clock);
+    Map<LocalDate, Bucket> buckets = buckets(range, ctx);
+    LocalDate today = ServerTime.serverDay(clock.instant());
+    List<DailyReportRow> rows = new ArrayList<>();
+    for (LocalDate day = to; !day.isBefore(from); day = day.minusDays(1)) {
+      Bucket b = buckets.get(day);
+      BigDecimal dep = b == null ? ZERO : b.deposit;
+      BigDecimal wd = b == null ? ZERO : b.withdraw;
+      rows.add(new DailyReportRow(day.toString(), day.equals(today), b == null ? 0 : b.registrations, b == null ? 0 : b.kycApproved,
+          b == null ? 0 : b.firstDeposits, money(dep), money(wd), money(dep.subtract(wd)), money(b == null ? ZERO : b.lots),
+          money(b == null ? ZERO : b.commission)));
+    }
+    return new Recent(rows, ServerTime.toWall(clock.instant()).toLocalTime().format(WALL_TIME));
+  }
+
   private Map<LocalDate, Bucket> buckets(DayRange range, AdminContext ctx) {
     Map<LocalDate, Bucket> buckets = new LinkedHashMap<>();
     for (LocalDate d = range.to(); !d.isBefore(range.from()); d = d.minusDays(1)) {

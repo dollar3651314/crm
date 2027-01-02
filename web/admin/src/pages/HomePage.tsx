@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Skeleton } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -8,6 +8,7 @@ import { Bidi } from '../safeText';
 import { APPROVAL_VIEW_PERM, APPROVALS_CHANGED_EVENT } from './ApprovalPage';
 import { HOME_REFRESH_EVENT, hoursLeft, refreshHome, safeLink, useTodos, type Todo } from './homeTodos';
 import { PageHead } from '../components/PageHead';
+import { ApprovalMixCard, Change, SPANS, TopIbCard, type ApprovalSlice, type Span, type TopIb } from './HomeInsights';
 
 /**
  * 待领取的审批单数（能审的类型、不是自己发起的；后端 /api/admin/approvals/badge），菜单"审批中心"的角标。没有 SP-01 或取不到时是 undefined。
@@ -86,6 +87,10 @@ interface DashCard {
   sum7?: string | null;
   /** 注册卡：近 7 天认证数 */
   kyc7?: string | null;
+  /** 界面改版 PR2：所选时间段（span）的数、上一段的数、变化百分比（上一段 0 → null） */
+  cur?: string | null;
+  prev?: string | null;
+  changePct?: string | null;
 }
 
 interface DashDay {
@@ -93,6 +98,8 @@ interface DashDay {
   deposit: string;
   withdrawal: string;
   netDeposit: string;
+  /** 近 30 天趋势才有：当天首次入金人数 */
+  firstDeposits?: number;
 }
 
 interface Dashboard {
@@ -100,7 +107,19 @@ interface Dashboard {
   snapshotAt: string | null;
   cards: DashCard[];
   days?: DashDay[];
+  /** 以下界面改版 PR2 新增（没有就不显示那一块） */
+  span?: Span;
+  range?: { from: string; to: string };
+  trend?: DashDay[];
+  trendSum?: { deposit: string; withdrawal: string; netDeposit: string; firstDeposits: number };
+  rebate?: { today: string; cur: string; prev: string; changePct: string | null };
+  topIb?: TopIb[];
+  approvalMix?: ApprovalSlice[];
+  approvalTotal?: number;
 }
+
+/** 有数而且是 0（"0.00"、"0"）：卡片下面写"今天还没有 ×××"（需求说明后端展示项 0.7）；null / 取不到不算 */
+const isZero = (v: string | null | undefined) => v !== null && v !== undefined && v !== '' && Number(v) === 0;
 
 /** 金额千分位两位小数（"-1234.5" → "-1,234.50"）；不是数字原样给 */
 export function money(v: string | null | undefined): string {
@@ -121,7 +140,7 @@ export function chartMax(days: DashDay[]): number {
  * 每天一个透明的悬停区，title 写当天入金、出金、净入金。手机宽度日期隔一个显示一个（.alt 藏起来，7 天时留 4 个，不挤在一起）。
  * 手机上没有悬停、SVG 的 title 也不弹（crm-regression-fix-b#1 第 7 项）：点按某天选中它，图下方的提示条（aria-live）写当天的数字，再点一次取消。
  */
-function DashChart({ days }: { days: DashDay[] }) {
+function DashChart({ days, sum }: { days: DashDay[]; sum?: Dashboard['trendSum'] }) {
   const { t } = useTranslation();
   const [pick, setPick] = useState<string | null>(null);
   if (days.length < 2) return null;
@@ -134,11 +153,14 @@ function DashChart({ days }: { days: DashDay[] }) {
   const line = (k: 'deposit' | 'withdrawal') => days.map((d, i) => `${i ? 'L' : 'M'}${X(i).toFixed(2)},${Y(d[k]).toFixed(2)}`).join('');
   const ticks = [0, 1, 2, 3, 4, 5].map((i) => (mx * i) / 5);
   const tick = (v: number) => (v ? `${v / 1000}k` : '0');
+  // 近 30 天：日期每 5 天标一个（最后一天总标），不挤在一起；7 天照旧每天标
+  const many = days.length > 10;
+  const skip = (i: number) => many && i !== n1 && (n1 - i) % 5 !== 0;
   return (
     <div className="card chart-card" data-testid="dash-chart">
       <div className="card-h">
         <div>
-          <h2>{t('home.chartTitle')}</h2>
+          <h2>{many ? t('home.chartTitle30', { n: days.length }) : t('home.chartTitle')}</h2>
           <div className="subtle">{t('home.chartNote')}</div>
         </div>
         <div className="legend">
@@ -146,12 +168,20 @@ function DashChart({ days }: { days: DashDay[] }) {
           <span><i className="sw s2" />{t('home.chartWithdrawal')}</span>
         </div>
       </div>
+      {sum && (
+        <div className="chart-sum" data-testid="dash-trend-sum">
+          <div><span className="subtle">{t('home.sumDeposit', { n: days.length })}</span><b className="num">{money(sum.deposit)}</b></div>
+          <div><span className="subtle">{t('home.sumWithdrawal', { n: days.length })}</span><b className="num">{money(sum.withdrawal)}</b></div>
+          <div><span className="subtle">{t('home.sumNet', { n: days.length })}</span><b className={`num ${Number(sum.netDeposit) < 0 ? 'neg' : 'pos'}`}>{money(sum.netDeposit)}</b></div>
+          <div><span className="subtle">{t('home.sumFirst')}</span><b className="num">{Number(sum.firstDeposits).toLocaleString('en-US')}</b></div>
+        </div>
+      )}
       <div className="chart">
         <div className="plot">
           {ticks.map((v) => (
             <span className="yl" key={`y${v}`} style={{ top: `${(100 - (100 * v) / mx).toFixed(2)}%` }}>{tick(v)}</span>
           ))}
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={t('home.chartAria')}>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={many ? t('home.chartAria30', { n: days.length }) : t('home.chartAria')}>
             {ticks.map((v) => {
               const y = (100 - (100 * v) / mx).toFixed(2);
               return <line className="gl" key={`g${v}`} x1="0" x2="100" y1={y} y2={y} />;
@@ -175,7 +205,7 @@ function DashChart({ days }: { days: DashDay[] }) {
             <span key={`p${d.serverDay}`}>
               <i className="dot d1" style={{ left: `${X(i).toFixed(2)}%`, top: `${Y(d.deposit).toFixed(2)}%` }} />
               <i className="dot d2" style={{ left: `${X(i).toFixed(2)}%`, top: `${Y(d.withdrawal).toFixed(2)}%` }} />
-              <span className={`xl${i === n1 ? ' end' : i ? '' : ' start'}${i % 2 && i !== n1 ? ' alt' : ''}`} style={{ left: `${X(i).toFixed(2)}%` }}>{d.serverDay.slice(5)}</span>
+              <span className={`xl${i === n1 ? ' end' : i ? '' : ' start'}${many ? (skip(i) ? ' skip' : '') : i % 2 && i !== n1 ? ' alt' : ''}`} style={{ left: `${X(i).toFixed(2)}%` }}>{d.serverDay.slice(5)}</span>
             </span>
           ))}
         </div>
@@ -212,20 +242,42 @@ function Spark({ days, k }: { days: DashDay[]; k: string }) {
   );
 }
 
+/**
+ * 界面改版 PR2（《改版需求说明-后端展示项》第 1 节）：右上角"今天 / 近 7 天 / 本月"切换（卡片的数和变化百分比跟着变，图固定近 30 天）、刷新按钮；
+ * 首页开着时跟着外壳每分钟一次的 HOME_REFRESH_EVENT 重取（页面藏在后台时不取；刚取过 5 秒内不重取，避免打开首页时取两遍）。
+ * 今日返佣卡、Top 5 IB、待审批分布只在后端给了这些字段时出现（旧后端、e2e 假数据仍是 4 张卡）。
+ */
 function DashboardFrame() {
   const { t, i18n } = useTranslation();
+  const me = useMe();
   const zh = i18n.language.startsWith('zh');
   const [d, setD] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
+  const [span, setSpan] = useState<Span>('today');
+  const [tick, setTick] = useState(0);
+  const last = useRef(0);
   useEffect(() => {
     let live = true;
-    api<Dashboard>('/api/admin/home/dashboard')
-      .then((x) => live && setD(x))
+    last.current = Date.now();
+    api<Dashboard>(span === 'today' ? '/api/admin/home/dashboard' : `/api/admin/home/dashboard?span=${span}`)
+      .then((x) => {
+        if (!live) return;
+        setD(x);
+        setError('');
+      })
       .catch((e: unknown) => live && setError(errorText(t, e)));
     return () => {
       live = false;
     };
-  }, [t]);
+  }, [t, span, tick]);
+  useEffect(() => {
+    const on = () => {
+      if (document.hidden || Date.now() - last.current < 5000) return;
+      setTick((x) => x + 1);
+    };
+    window.addEventListener(HOME_REFRESH_EVENT, on);
+    return () => window.removeEventListener(HOME_REFRESH_EVENT, on);
+  }, []);
   const people = (key: string) => key === 'registrations';
   const unit = (key: string) => (people(key) ? t('home.unitPeople') : t('home.unitUsd'));
   const num = (c: DashCard, v: string | null | undefined) => (v === null || v === undefined ? '—' : people(c.key) ? Number(v).toLocaleString('en-US') : money(v));
@@ -234,6 +286,12 @@ function DashboardFrame() {
     if (c.sum7 === undefined || c.sum7 === null) return '';
     return c.kyc7 !== undefined && c.kyc7 !== null ? t('home.dash7Kyc', { v: num(c, c.sum7), k: Number(c.kyc7).toLocaleString('en-US') }) : t('home.dash7', { v: num(c, c.sum7) });
   };
+  // 后端认得时间段（给了 span）才用"近 7 天入金"这类标题和所选时间段的数；否则照旧今天
+  const spanned = d?.span !== undefined;
+  const title = (c: DashCard) => (spanned && span !== 'today' ? t(`home.cardT.${c.key}`, { s: t(`home.spanWord.${span}`) }) : zh ? c.titleZh : c.titleEn);
+  const value = (c: DashCard) => (spanned && span !== 'today' && c.cur !== undefined ? c.cur : c.value);
+  const ownOnly = !me?.superAdmin && me?.dataScope !== 'ALL';
+  const chartDays = d?.trend && d.trend.length >= 2 ? d.trend : d?.days;
   return (
     <section className="dash" aria-label={t('home.dash')} data-testid="home-dash">
       <div className="dash-h">
@@ -242,25 +300,60 @@ function DashboardFrame() {
           {d?.ready && d.snapshotAt ? `${t('home.dashAsOf', { at: d.snapshotAt })} · ` : ''}
           {t('home.dashNote')}
         </span>
+        <span className="dash-tools">
+          {spanned && d?.range && (
+            <span className="subtle" data-testid="range-hint">{d.range.from === d.range.to ? t('home.rangeDay', { d: d.range.from }) : t('home.rangeHint', { from: d.range.from, to: d.range.to })}</span>
+          )}
+          {(spanned || span !== 'today') && (
+            <span className="seg" role="group" aria-label={t('home.spanAria')}>
+              {SPANS.map((s) => (
+                <button type="button" key={s} className={s === span ? 'on' : ''} aria-pressed={s === span} data-testid={`dash-span-${s}`} onClick={() => setSpan(s)}>
+                  {t(`home.spanBtn.${s}`)}
+                </button>
+              ))}
+            </span>
+          )}
+          <Button size="small" onClick={() => setTick((x) => x + 1)} data-testid="dash-refresh">{t('home.refresh')}</Button>
+        </span>
       </div>
       {error ? (
-        <Alert type="error" showIcon message={`${t('home.dashFailed')}：${error}`} />
+        <Alert type="error" showIcon message={`${t('home.dashFailed')}：${error}`} description={t('home.dashRetry')} data-testid="dash-error" />
       ) : (
         <>
-          <div className="kpis">
+          <div className={`kpis${d?.rebate ? ' five' : ''}`}>
             {(d?.cards ?? []).map((c) => (
               <div className="kpi" key={c.key} data-testid={`dash-${c.key}`}>
-                <div className="k">{zh ? c.titleZh : c.titleEn}</div>
+                <div className="k">{title(c)}</div>
                 <div className="v">
-                  {d?.ready ? num(c, c.value) : '—'}
+                  {d?.ready ? num(c, value(c)) : '—'}
                   <small>{unit(c.key)}</small>
                 </div>
+                {d?.ready && <Change pct={c.changePct} span={span} testId={`dash-${c.key}-chg`} />}
+                {spanned && d?.ready && isZero(value(c)) && <div className="d" data-testid={`dash-${c.key}-none`}>{t(`home.none.${span}`, { what: t(`home.what.${c.key}`) })}</div>}
                 <div className="d" data-testid={`dash-${c.key}-7d`}>{sub(c)}</div>
                 {d?.ready && d.days && <Spark days={d.days} k={c.key} />}
               </div>
             ))}
+            {d?.rebate && (
+              <div className="kpi" key="rebate" data-testid="dash-rebate">
+                <div className="k">{t('home.cardT.rebate', { s: t(`home.spanWord.${span}`) })}</div>
+                <div className="v">
+                  {money(span === 'today' ? d.rebate.today : d.rebate.cur)}
+                  <small>{t('home.unitUsd')}</small>
+                </div>
+                <Change pct={d.rebate.changePct} span={span} testId="dash-rebate-chg" />
+                {isZero(span === 'today' ? d.rebate.today : d.rebate.cur) && <div className="d" data-testid="dash-rebate-none">{t(`home.none.${span}`, { what: t('home.what.rebate') })}</div>}
+                <div className="d">{t('home.rebateNote')}{ownOnly ? ` · ${t('home.scopeOwn')}` : ''}</div>
+              </div>
+            )}
           </div>
-          {d?.ready && d.days && <DashChart days={d.days} />}
+          {d?.ready && chartDays && <DashChart days={chartDays} sum={d.trend && d.trend.length >= 2 ? d.trendSum : undefined} />}
+          {(d?.topIb || d?.approvalMix) && (
+            <div className="ins-grid">
+              {d.topIb && <TopIbCard rows={d.topIb} />}
+              {d.approvalMix && <ApprovalMixCard rows={d.approvalMix} total={d.approvalTotal ?? 0} />}
+            </div>
+          )}
         </>
       )}
     </section>

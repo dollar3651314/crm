@@ -1155,6 +1155,27 @@ public class ApprovalCenter {
     return repo.claimableCount(reviewable(r).keySet(), r.staffId());
   }
 
+  /** 一种审批类型能领的张数（界面改版 PR2 看板"待审批分布"） */
+  public record TypeCount(String type, String zh, String en, long n) {}
+
+  /** 按类型数 {@link #badge} 那批单（同一批：各类型加起来 = badge）；张数 0 的类型不列 */
+  public List<TypeCount> claimableByType(Reviewer r) {
+    Map<String, TypeRow> types = reviewable(r);
+    Map<String, Long> n = new LinkedHashMap<>();
+    if (!r.scope().seesAll()) {
+      for (Approval a : scoped(r, repo.claimableRows(types.keySet(), r.staffId()))) n.merge(a.type(), 1L, Long::sum);
+    } else {
+      n.putAll(repo.claimableCountByType(types.keySet(), r.staffId()));
+    }
+    List<TypeCount> out = new ArrayList<>();
+    for (Map.Entry<String, Long> e : n.entrySet()) {
+      TypeRow t = types.get(e.getKey());
+      if (t != null && e.getValue() > 0) out.add(new TypeCount(t.type(), t.nameZh(), t.nameEn(), e.getValue()));
+    }
+    out.sort(java.util.Comparator.comparingLong(TypeCount::n).reversed().thenComparing(TypeCount::type));
+    return out;
+  }
+
   /** 首页待办的审批那一条（第 1 批 D4-b）：能领的单数（和 {@link #badge} 同一批单）、其中最早的截止时刻（UTC，没有可领的单时是 null） */
   public record ClaimableSummary(long count, LocalDateTime earliestDeadlineUtc) {}
 

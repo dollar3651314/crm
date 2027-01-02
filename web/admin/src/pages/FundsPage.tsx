@@ -251,7 +251,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
     { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: WdRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
     { title: t('funds.chain'), dataIndex: 'chain', key: 'chain' },
     { title: t('funds.address'), key: 'address', render: (_: unknown, r: WdRow) => <span title={r.address}>{mask(r.address)}</span> },
-    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
+    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount', className: 'num' },
     { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: WdRow) => (
         <Space size={4} wrap>
           <Tag>{t(`funds.wdStatus.${r.status}`, { defaultValue: r.status })}</Tag>
@@ -441,7 +441,7 @@ function Adjustments({ canView }: { canView: boolean }) {
     { title: t('funds.adjWallet'), key: 'wallet', render: (_: unknown, r: AdjRow) => t(`funds.adjWalletKind.${r.walletKind ?? 'MAIN'}`) },
     { title: t('funds.adjDirection'), key: 'dir', width: 64, render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
     { title: t('funds.adjSource'), key: 'src', render: (_: unknown, r: AdjRow) => t(`funds.adjSrc.${r.source}`, { defaultValue: r.source }) },
-    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
+    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount', className: 'num' },
     { title: t('funds.adjActual'), key: 'actual', render: (_: unknown, r: AdjRow) => r.actualAmount ?? '—' },
     { title: t('funds.adjDebt'), key: 'debt', render: (_: unknown, r: AdjRow) => r.debtAmount ?? '—' },
     { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: AdjRow) => <Tag>{t(`funds.adjStatus.${r.status}`, { defaultValue: r.status })}</Tag> },
@@ -784,7 +784,7 @@ function Funds({ canView }: { canView: boolean }) {
   const cols = [
     { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: Row) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
     { title: t('funds.typeLabel'), key: 'type', render: (_: unknown, r: Row) => t(`funds.type.${r.type}`, { defaultValue: r.type }) },
-    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
+    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount', className: 'num' },
     { title: t('funds.login'), dataIndex: 'login', key: 'login' },
     { title: t('funds.toLogin'), key: 'toLogin', render: (_: unknown, r: Row) => r.toLogin ?? '—' },
     { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: Row) => <Tag>{t(`funds.status.${r.status}`, { defaultValue: r.status })}</Tag> },
