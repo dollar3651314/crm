@@ -275,6 +275,10 @@ function archFixture({ files, out, code = 0 }) {
   if (out != null) {
     writeFileSync(join(bin, 'mvn'), `#!/bin/sh\nif [ "$1" = "-v" ]; then exit 0; fi\necho "$@" > "${join(dir, '.mvn-args')}"\ncat <<'EOF'\n${out}EOF\nexit ${code}\n`);
     chmodSync(join(bin, 'mvn'), 0o755);
+  } else {
+    // 没给输出 = 模拟"没有 mvn"：放一个什么都失败的 mvn 挡在最前面（CI 机器的 /usr/bin 里有真 mvn，不能靠 PATH 里找不到）
+    writeFileSync(join(bin, 'mvn'), `#!/bin/sh\necho "$@" > "${join(dir, '.mvn-args')}"\nexit 127\n`);
+    chmodSync(join(bin, 'mvn'), 0o755);
   }
   const server = createServer(() => {});
   return {
@@ -343,6 +347,7 @@ test('runArch：没有 mvn、连不上库 → 未跑 arch 包、算失败；加 
     const log = [];
     assert.equal(runArch({ cwd: f.dir, base: 'staging', skip: null, log: (l) => log.push(l), env: f.env(port) }), 'fail');
     assert.ok(log.some((l) => l.startsWith('未跑 arch 包：找不到 mvn')));
+    assert.equal(f.args(), '-v', '只试了 mvn -v，没有真跑');
     const log2 = [];
     assert.equal(runArch({ cwd: f.dir, base: 'staging', skip: '本机没有 JDK', log: (l) => log2.push(l), env: f.env(port) }), 'skip');
     assert.ok(log2.some((l) => l.includes('未跑 arch 包（--skip-arch：本机没有 JDK）')));
