@@ -474,6 +474,14 @@ test('update：读不到解析后的配置（compose config 失败或输出不�
   }
 });
 
+/** crm-ops#1：每个服务都有容器日志上限（json-file，每份 20 MB、最多 5 份），不会把磁盘撑满 */
+function assertLogLimits(svcs, where) {
+  for (const [name, svc] of Object.entries(svcs)) {
+    assert.equal(svc.logging?.driver, 'json-file', `${where} ${name} 要有 logging.driver: json-file`);
+    assert.equal(String(svc.logging?.options?.['max-size']), '20m', `${where} ${name} 的日志每份上限 max-size 要是 20m`);
+    assert.equal(String(svc.logging?.options?.['max-file']), '5', `${where} ${name} 的日志最多份数 max-file 要是 5`);
+  }
+}
 test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 966 MB），crm-app、mt-gateway、web 有健康检查、web 等 crm-app 健康、web 被杀后自己起来', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
@@ -489,6 +497,7 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   const r = update(home, d);
   assert.equal(r.status, 0, r.stdout);
   const svcs = JSON.parse(cfg.stdout).services;
+  assertLogLimits(svcs, 'compose.yml');
   for (const [name, port, path] of [['crm-app', 8080, '/api/ping'], ['mt-gateway', 8090, '/actuator/health']]) {
     const hc = svcs[name].healthcheck.test.join(' ');
     assert.match(hc, new RegExp(`^CMD bash -c exec 3<>/dev/tcp/127\\.0\\.0\\.1/${port} `), name);
@@ -2191,6 +2200,7 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   const v = spawnSync('bash', ['-c', 'source "$1"; check_resolved 0 production', '_', CRM], { input: cfg.stdout, encoding: 'utf8' });
   assert.equal(v.stdout.trim(), 'OK 合计 918 MB');
   const svcs = JSON.parse(cfg.stdout).services;
+  assertLogLimits(svcs, 'compose.prod.yml');
   assert.deepEqual(Object.keys(svcs).sort(), ['crm-app', 'mt-gateway', 'mysql', 'redis', 'web']);
   assert.equal(svcs['crm-app'].environment.SPRING_PROFILES_ACTIVE, 'prod');
   assert.equal(svcs['mt-gateway'].environment.SPRING_PROFILES_ACTIVE, 'prod');
@@ -7028,4 +7038,174 @@ test('crm-batch-b#1 crm restore 没配备份公钥（测试环境）：删表前
   assert.match(r2.stdout, /✗ 没有恢复：备份之后的审计导出没成功，库没动/);
   assert.ok(!d2.mysqlIn().some((x) => x.includes('restore.sql')), '没导入、没写暂停状态');
   assert.deepEqual(readdirSync(join(h2, 'backups')), [], '不留半截文件');
+});
+
+// ---- crm-ops#1：清理本项目的旧镜像（prune_old_images、crm prune-images）----
+/**
+ * 清镜像专用的假 docker（node 写的，状态在 state.json）：images [{ id, tags, digests }]、containers [{ id, image }]；
+ * 认 image ls -q / image inspect（按镜像号、标签、digest 找）/ ps -aq / container inspect / image rm（被容器用着、还挂着别的仓库的标签 → 像真 docker 一样拒绝）；
+ * opts.failPs 让 docker ps 失败、opts.failInspect 让 docker container inspect 失败；每次调用记进 calls。
+ */
+function pruneDocker(state, opts = {}) {
+  const bin = tmp('crm-prune-bin-');
+  writeFileSync(join(bin, 'state.json'), JSON.stringify(state));
+  writeFileSync(join(bin, 'docker'), `#!/usr/bin/env node
+const fs = require('fs'); const p = ${JSON.stringify(bin)} + '/state.json';
+const a = process.argv.slice(2); fs.appendFileSync(${JSON.stringify(bin)} + '/calls', a.join(' ') + '\\n');
+const st = JSON.parse(fs.readFileSync(p, 'utf8'));
+const repoOf = (r) => { let x = r.split('@')[0]; const i = x.lastIndexOf('/'); const j = x.lastIndexOf(':'); return j > i ? x.slice(0, j) : x; };
+const find = (ref) => st.images.find((m) => m.id === ref || m.tags.includes(ref) || m.digests.includes(ref));
+const out = (s) => process.stdout.write(s);
+const k = a.join(' ');
+if (k === 'image ls -q --no-trunc') { out(st.images.map((m) => m.id + '\\n').join('')); process.exit(0); }
+if (a[0] === 'image' && a[1] === 'inspect' && a[2] === '-f') {
+  const refs = a.slice(4); let bad = 0;
+  for (const r of refs) { const m = find(r); if (!m) { bad = 1; continue; }
+    out(a[3] === '{{.Id}}' ? m.id + '\\n' : m.id + '|' + m.tags.map((t) => t + ' ').join('') + m.digests.map((t) => t + ' ').join('') + '\\n'); }
+  process.exit(bad);
+}
+if (k === 'ps -aq --no-trunc') { if (${opts.failPs ? 'true' : 'false'}) process.exit(1); out(st.containers.map((c) => c.id + '\\n').join('')); process.exit(0); }
+if (a[0] === 'container' && a[1] === 'inspect' && ${opts.failInspect ? 'true' : 'false'}) process.exit(1);
+if (a[0] === 'container' && a[1] === 'inspect') { for (const id of a.slice(4)) { const c = st.containers.find((x) => x.id === id); if (!c) process.exit(1); out(c.image + '\\n'); } process.exit(0); }
+if (a[0] === 'image' && a[1] === 'rm') {
+  const m = find(a[a.length - 1]); if (!m) process.exit(1);
+  if (st.containers.some((c) => c.image === m.id)) { process.stderr.write('conflict: image is being used\\n'); process.exit(1); }
+  if (!a.includes('-f') && new Set([...m.tags, ...m.digests].map(repoOf)).size > 1) { process.stderr.write('conflict: referenced in multiple repositories\\n'); process.exit(1); }
+  st.images = st.images.filter((x) => x !== m); fs.writeFileSync(p, JSON.stringify(st)); process.exit(0);
+}
+process.exit(0);
+`);
+  chmodSync(join(bin, 'docker'), 0o755);
+  return {
+    bin,
+    calls: () => (existsSync(join(bin, 'calls')) ? readFileSync(join(bin, 'calls'), 'utf8') : ''),
+    ids: () => JSON.parse(readFileSync(join(bin, 'state.json'), 'utf8')).images.map((m) => m.id).sort(),
+  };
+}
+const R = 'ghcr.io/dollar3651314';
+const pid = (n) => `sha256:${String(n).padStart(64, '0')}`;
+const pdig = (repo, n) => `${R}/${repo}@sha256:${String(n).padStart(64, 'a')}`;
+/** 测试服的样子：crm-app 有 v0（停着的容器在用）、v1（最旧、没人用）、v2（上一版）、v3（现在，:staging、在跑）；别的仓库、第三方、名字只是开头一样的仓库、挂着两个仓库标签的 */
+function pruneFixture() {
+  const images = [
+    { id: pid(100), tags: [], digests: [pdig('crm-app', 100)] }, // v0：停着的容器在用
+    { id: pid(101), tags: [], digests: [pdig('crm-app', 101)] }, // v1：最旧，删
+    { id: pid(102), tags: [], digests: [pdig('crm-app', 102)] }, // v2：上一版，留
+    { id: pid(103), tags: [`${R}/crm-app:staging`], digests: [pdig('crm-app', 103)] }, // v3：现在
+    { id: pid(201), tags: [], digests: [pdig('crm-web', 201)] }, // web 旧的，删
+    { id: pid(203), tags: [`${R}/crm-web:staging`], digests: [pdig('crm-web', 203)] }, // web 现在
+    { id: pid(301), tags: ['ghcr.io/other/crm-app:staging'], digests: ['ghcr.io/other/crm-app@sha256:' + 'b'.repeat(64)] }, // 别的仓库
+    { id: pid(302), tags: ['mysql:8.4.13'], digests: ['mysql@sha256:' + 'c'.repeat(64)] }, // 第三方
+    { id: pid(303), tags: [`${R}/crm-app-tools:1`], digests: [] }, // 名字只是开头一样
+    { id: pid(304), tags: [`${R}/crm-app:old`, 'ghcr.io/other/keep:1'], digests: [] }, // 还挂着别的仓库的标签
+  ];
+  const containers = [{ id: 'c-run-app', image: pid(103) }, { id: 'c-run-web', image: pid(203) }, { id: 'c-stopped', image: pid(100) }];
+  return { images, containers };
+}
+function pruneHome(releases) {
+  const home = homeWithEnv({ CRM_APP_IMAGE: `${R}/crm-app:staging`, CRM_WEB_IMAGE: `${R}/crm-web:staging`, CRM_GATEWAY_IMAGE: `${R}/crm-mt-gateway:staging`, CRM_MT5_SIM_IMAGE: `${R}/crm-mt5-sim:staging` });
+  if (releases !== undefined) writeFileSync(join(home, '.releases'), releases.map((r) => `2027-01-01T00:00:00\tabc1234\tV90\t${r}\n`).join(''));
+  return home;
+}
+const REL_PREV = `crm-app=${pdig('crm-app', 102)} web=${pdig('crm-web', 201).replace('201', '202')}`;
+const REL_CUR = `crm-app=${pdig('crm-app', 103)} web=${pdig('crm-web', 203)}`;
+const prune = (home, d, args = '') =>
+  spawnSync('bash', ['-c', `source "$1"; CRM_HOME="$2"; prune_old_images ${args}`, '_', CRM, home], { encoding: 'utf8', env: { ...process.env, PATH: `${d.bin}:${process.env.PATH}` } });
+
+test('crm-ops#1 清旧镜像：留现在的和上一版、删更旧的；容器在用的不删（停着的也算）；别的仓库、第三方、名字开头一样的仓库不删；挂着别的仓库标签的删不掉就跳过；删前删后打印剩余空间', () => {
+  const home = pruneHome([`crm-app=${pdig('crm-app', 101)} web=${pdig('crm-web', 201)}`, REL_PREV, REL_CUR, REL_CUR]);
+  const d = pruneDocker(pruneFixture());
+  const r = prune(home, d);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(d.ids(), [100, 102, 103, 203, 301, 302, 303, 304].map(pid).sort(), r.stdout);
+  assert.match(r.stdout, /清理本项目旧镜像：3 个.*删之前 .* 所在磁盘剩余 \S+/);
+  assert.match(r.stdout, /删掉 2 个，1 个删不掉（在用或还挂着别的标签，跳过）；删之后剩余 \S+/);
+  const rm = d.calls().split('\n').filter((l) => l.startsWith('image rm'));
+  assert.deepEqual(rm.sort(), [101, 201, 304].map((n) => `image rm ${pid(n)}`).sort(), '只对这三个调 image rm');
+  for (const l of d.calls().split('\n')) assert.doesNotMatch(l, /prune|volume|system|\s-f\s*$|--force/, `不用 prune、不碰卷、不加 -f：${l}`);
+});
+
+test('crm-ops#1 清旧镜像：发布记录里没有上一版（只有一版 / 没有记录）→ 一个都不删，只提醒；没东西可删时不出声', () => {
+  for (const rel of [[REL_CUR, REL_CUR], undefined]) {
+    const d = pruneDocker(pruneFixture());
+    const r = prune(pruneHome(rel), d);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(d.ids().length, 10, `${rel ? '只有一版' : '没有记录'}：一个都不删`);
+    assert.match(r.stdout, /发布记录里没有上一版（回滚要用），这次不删/);
+  }
+  const clean = pruneFixture();
+  clean.images = clean.images.filter((m) => ![101, 201, 304].includes(Number(m.id.slice(-3))));
+  const d = pruneDocker(clean);
+  const r = prune(pruneHome([REL_PREV, REL_CUR]), d);
+  assert.equal(r.stdout, '', '每分钟都跑，没东西删时不打印');
+  assert.equal(d.calls().split('\n').filter((l) => l.startsWith('image rm')).length, 0);
+});
+
+test('crm-ops#1 清旧镜像：读不到容器在用的镜像（docker container inspect 失败）→ 一个都不删（#356 审查 crm-review#92 🟢3）', () => {
+  const d = pruneDocker(pruneFixture(), { failInspect: true });
+  const r = prune(pruneHome([REL_PREV, REL_CUR]), d);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /读不到容器在用的镜像，这次不清理旧镜像/);
+  assert.equal(d.ids().length, 10);
+  assert.equal(d.calls().split('\n').filter((l) => l.startsWith('image rm')).length, 0);
+});
+
+test('crm-ops#1 crm prune-images --confirm 要经办人、记审计（#356 审查 crm-review#92 🟡2）：没 --operator / 不在名单 → 退出码 1、不删、不记审计；Amos → 删了、队列里有一条 prune-images 审计', () => {
+  for (const [args, why, fake] of [
+    [['prune-images', '--confirm'], /--operator 必填/, sys()],
+    [['prune-images', '--operator', 'Bob', '--confirm'], /--operator 和允许名单/, sys()],
+    [['prune-images', '--operator', 'Amos', '--confirm'], /登录名 bob 不在允许名单里/, sys({ luid: '1001', logs: { 70: accepted('bob', FP_BOB) } })],
+  ]) {
+    const home = pruneHome([REL_PREV, REL_CUR]);
+    const d = pruneDocker(pruneFixture());
+    const r = crm(args, fake, d, { CRM_HOME: home });
+    assert.equal(r.status, 1, `${args.join(' ')}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, why);
+    assert.equal(d.ids().length, 10, '一个都没删');
+    assert.equal(d.calls().split('\n').filter((l) => l.startsWith('image rm')).length, 0);
+    const files = readdirSync(home).filter((f) => f === '.ops-queue' || f.startsWith('.ops-pend.'));
+    const lines = files.flatMap((f) => readFileSync(join(home, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    assert.equal(lines.filter((x) => x.path === '/internal/ops/server-audit').length, 0, '没记服务器命令审计');
+  }
+  const home = pruneHome([REL_PREV, REL_CUR]);
+  const d = pruneDocker(pruneFixture());
+  const r = crm(['prune-images', '--operator', 'Amos', '--confirm'], sys(), d, { CRM_HOME: home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(d.ids(), [100, 102, 103, 203, 301, 302, 303, 304].map(pid).sort());
+  const audit = readFileSync(join(home, '.ops-queue'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.path === '/internal/ops/server-audit');
+  assert.equal(audit.length, 1, '队列里有一条服务器命令审计');
+  const body = audit[0].body;
+  assert.equal(body.command, 'prune-images');
+  assert.equal(body.operator, 'Amos');
+  assert.match(body.detail, /删掉 2 个、1 个删不掉；删之前剩余 \S+，删之后剩余 \S+/);
+});
+
+test('crm-ops#1 清旧镜像：读不到容器列表 → 不删；只列出（crm prune-images 不带 --confirm）→ 不删', () => {
+  const home = pruneHome([REL_PREV, REL_CUR]);
+  const d = pruneDocker(pruneFixture(), { failPs: true });
+  const r = prune(home, d);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /读不到容器列表，这次不清理旧镜像/);
+  assert.equal(d.ids().length, 10);
+  const d2 = pruneDocker(pruneFixture());
+  const r2 = prune(home, d2, '1 1');
+  assert.match(r2.stdout, /要删 sha256:00000000000/);
+  assert.match(r2.stdout, /确认就加 --confirm 再执行一次/);
+  assert.equal(d2.ids().length, 10);
+});
+
+test('crm-ops#1 update：健康检查通过、记下这一版之后调 prune_old_images，失败也不影响 update 的结果；prune-images 要 root', () => {
+  const src = readFileSync(CRM, 'utf8');
+  const body = src.slice(src.indexOf('\ncmd_update() {'), src.indexOf('\n}\n', src.indexOf('\ncmd_update() {')));
+  const a = body.indexOf('record_release "${svcs[@]}"'), b = body.indexOf('prune_old_images || true');
+  assert.ok(a > 0 && b > a, 'update 里记下这一版之后调 prune_old_images || true');
+  assert.ok(body.indexOf('say "更新完成，健康检查通过"') < b, '健康检查通过之后才清');
+  // update 整条跑一遍：清镜像这一步 docker image rm 失败，update 照样退出码 0
+  const home = homeWithEnv({});
+  const d = fakeDocker('crm-crm-app-1\n', resolved(), { fail: 'image rm' });
+  assert.equal(update(home, d).status, 0);
+  const d2 = fakeDocker('crm-crm-app-1\n');
+  const r = asRoot(['prune-images'], { CRM_HOME: home, PATH: `${d2.bin}:${process.env.PATH}` }, 'return 1');
+  assert.equal(r.status, 2);
+  assert.equal(d2.calls(), '', '不是 root（只列出也要 root）：一次 docker 都没调');
 });

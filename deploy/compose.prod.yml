@@ -16,6 +16,12 @@ name: crm
 services:
   mysql:
     image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       MYSQL_DATABASE: crm
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
@@ -65,6 +71,12 @@ services:
       retries: 30
   mt-gateway:
     image: ${CRM_GATEWAY_IMAGE:-crm-mt-gateway:local}
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       JAVA_TOOL_OPTIONS: ${CRM_JVM_GATEWAY:--Xms32m -Xmx64m -XX:MaxMetaspaceSize=52m -XX:ReservedCodeCacheSize=28m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       # 生产编排写死 prod（不读 .env 的 CRM_PROFILE）：mt-gateway 的 ProductionGuard 照生产查 MT5 地址和 Manager 账号
@@ -88,6 +100,12 @@ services:
     restart: unless-stopped
   redis:
     image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "3mb", "--maxmemory-policy", "noeviction", "--io-threads", "1", "--databases", "1"]
     restart: on-failure
     mem_limit: ${CRM_MEM_REDIS:-10m}
@@ -100,6 +118,12 @@ services:
       retries: 20
   crm-app:
     image: ${CRM_APP_IMAGE:-crm-app:local}
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       JAVA_TOOL_OPTIONS: ${CRM_JVM_APP:--Xms64m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       # 生产编排写死 prod（同 mt-gateway）：crm-app 的 ProductionGuard 照生产查（支付 topup、邮件 smtp、不指向模拟器、Cookie 带 Secure……）
@@ -170,6 +194,12 @@ services:
     networks: [crm-net]
   web:
     image: ${CRM_WEB_IMAGE:-crm-web:local}
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     ports:
       - "${CRM_WEB_PORT:-127.0.0.1:8081}:80"
     depends_on:

@@ -10,10 +10,10 @@ const AS_OP = `as_operator() { sudo bash -c 'source /opt/crm/crm; check_operator
 const TTY = `crm_tty() {\n  local out=$1; shift\n  sudo python3 -I - "$out" "$@" <<'PY'\nscript = 'source /opt/crm/crm; main "$@"'\nprint("restore")\nPY\n}\n`;
 const calls = (src) => directCalls(src, SUBS).map((c) => `${c.via} ${c.sub}`);
 
-test('真仓库通过；从 deploy/crm 自动取到的拿锁子命令是 backup、restore、rollback、update、update-compose（crm-a-batch#3#7 加）', () => {
+test('真仓库通过；从 deploy/crm 自动取到的拿锁子命令是 backup、prune-images（crm-ops#1 加）、restore、rollback、update、update-compose（crm-a-batch#3#7 加）', () => {
   const { subs, problems } = checkRepo(process.cwd());
   assert.deepEqual(problems, []);
-  assert.deepEqual(subs, ['backup', 'restore', 'rollback', 'update', 'update-compose']);
+  assert.deepEqual(subs, ['backup', 'prune-images', 'restore', 'rollback', 'update', 'update-compose']);
 });
 
 test('拿锁子命令跟着 deploy/crm 变：新函数经一层调用拿锁 → 它的子命令自动进来；注释里提到 deploy_lock 不算', () => {

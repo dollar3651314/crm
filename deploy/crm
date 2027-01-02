@@ -27,6 +27,9 @@
 #                             本机改过的（和装的时候那一版不一样）不覆盖，要 --overwrite-local；执行人核对同 rollback；不带 --confirm 只打印计划。不会自动替换。
 #                             crm-compose-gate#5：镜像里的编排只认这版工具写死的 sha256（KNOWN_COMPOSE_TEST / _PROD），不等就拒、不显示内容；标签限量取（360 KB / 解压 256 KB）；
 #                             差别输出前把控制字符换成 \x..。编排改了以后先 crm tool-verify 换工具，再 update-compose
+#   crm prune-images [--operator <姓名> --confirm]
+#                             清本项目的旧镜像（crm-ops#1）：只看 .env 镜像变量的仓库，留下任何容器在用的、.env 标签指的、发布记录里最新一版和上一版，其余 docker image rm（不加 -f）；
+#                             不碰第三方和别的仓库的镜像、数据卷、备份；crm update 每次换完自动清一次，这个命令给健康检查不过时救急。不带 --confirm 只列出（root）；--confirm 要 --operator（执行人核对同 rollback），删完记服务器命令审计
 #   crm tool-verify <40 位提交号>
 #                             核实新版工具（crm-compose-gate#5）：向 GitHub 核实提交在受信分支上（生产只认 main，测试服 staging 或 main；compare 结果只认 behind / identical），
 #                             按这个提交下载 deploy/crm 和《项目地图》，sha256 等于项目地图里记的才打印 sudo install 命令。root；只读、不自动替换；离线或核不上就拒（退出码 1），只打印人工核对步骤
@@ -1113,6 +1116,8 @@ cmd_update() {
   disk_check
   # 第 8 批 B8-1：记下这一版（回滚用）、把攒着的告警和审计报进去（R9）、读恢复状态（R4，B7-1 ②）
   record_release "${svcs[@]}" || say "提醒：没记下这一版的镜像（回滚时只能指定提交号）"
+  # crm-ops#1：换完、记下这一版之后清本项目的旧镜像（只留在用的、最新一版和上一版）；失败不影响这次 update
+  prune_old_images || true
   ops_flush || true
   restore_pending_notice || true
 }
@@ -2688,7 +2693,7 @@ TOOL_REPO=dollar3651314/crm
 # 工具版本号（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：只增不减，安全相关的改动（门禁、校验、tool-verify 本身）加 1。
 # tool-verify 拒绝换成读不到这一行的工具（这一行加进来之前的都是）和版本号比本机小的工具：受信分支上的旧提交也不能把有漏洞的旧工具装回去。
 # 这一行必须正好一行、顶格、只有数字（tool-verify 按 ^TOOL_SERIAL=[0-9]{1,9}$ 读下载的那份）
-TOOL_SERIAL=4
+TOOL_SERIAL=5
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
@@ -2805,8 +2810,8 @@ except Exception:
 # crm-compose-gate#5（#305 方案第 4 轮 B 第 4 节）：镜像标签可能被攻破镜像的人写，换进来的编排只认这版工具里写死的 sha256（同一提交的
 # deploy/compose.yml、deploy/compose.prod.yml；scripts/paste-block.test.mjs 核两者一致，改编排不改这里 CI 就红）。标签里的 .sha256 只当提示。
 # 编排改了以后的顺序：先 crm tool-verify 换工具（新值跟着进来），再 crm update-compose
-KNOWN_COMPOSE_TEST=9c5e6a50fd17ac2604e033f76d29d8598f3c6443ceb19b87c63632c757194ab0
-KNOWN_COMPOSE_PROD=b429543c8bcf054375bda806a3fe234d66cc4493c5caf16e8cacdfeeebb7b8d6
+KNOWN_COMPOSE_TEST=78d000274cc73d08e189511fda05fd2dc3045c067aa72f343ccdaee05ab9a788
+KNOWN_COMPOSE_PROD=dd599d5e140680ab34343d4ed960755b9e2f3cdc06908d5cf8a59ce439ea9a64
 COMPOSE_TAG_TEST=app.crm.deploy-compose
 COMPOSE_TAG_PROD=app.crm.deploy-compose-prod
 known_compose() { if [ "$(deploy_mode)" = production ]; then printf '%s' "$KNOWN_COMPOSE_PROD"; else printf '%s' "$KNOWN_COMPOSE_TEST"; fi; }
@@ -3076,6 +3081,89 @@ record_release() {
   # 只留最近 30 版
   if [ "$(wc -l < "$(releases_path)")" -gt 30 ]; then tail -n 30 "$(releases_path)" > "$(releases_path).tmp" && mv -f "$(releases_path).tmp" "$(releases_path)"; fi
   say "已记下这一版（版本 $rev，库迁移到 V$fly）：回滚用 sudo crm rollback --operator <姓名>"
+}
+
+# ---- 清理本项目的旧镜像（crm-ops#1）----
+# 测试服 2027-01 磁盘 40G 用到 39G：crm update 每次 staging 合并都拉一份新的 :staging，换下来的旧镜像（没了标签，只剩仓库 digest）从不清理。
+# 每次 update 换完、健康检查通过、记下这一版之后清一次（不记审计）；也可以手工 sudo crm prune-images [--operator <姓名> --confirm]（update 健康检查不过时救急，真删记审计）。
+# 只看 .env 里本项目镜像变量（image_vars）所在的仓库，留下：
+#   ① 任何容器在用的（docker ps -a，不分项目、不分状态）；② .env 里的标签现在指的那个；③ 发布记录（.releases）里最新一版和上一版（crm rollback 默认回上一版）。
+# 这些仓库里其余的镜像逐个 docker image rm（不加 -f：被容器用着的、还挂着别的仓库标签的，docker 自己拒绝，照样跳过）。
+# 不碰 mysql、redis 等第三方镜像和别的仓库的镜像，不删数据卷、不删备份，不用 docker system prune / image prune / volume prune。
+# 发布记录里没有上一版就一个都不删（不知道回滚要哪个）；读不到容器、读不到镜像也不删。删之前、删之后打印剩余空间；
+# 删失败只提醒，不影响 update 的结果（调用处 || true）。回滚到比上一版更早的版本：镜像已删，要能从镜像仓库按 digest 重新拉。
+image_repo() { local r="${1%%@*}"; case "${r##*/}" in *:*) r="${r%:*}" ;; esac; printf '%s' "$r"; }
+image_id_of() { { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; } | sed -n 1p; }
+disk_avail() { { df -hP "$CRM_HOME" 2>/dev/null || true; } | awk 'NR == 2 { print $4 }'; }
+# $1 = 1 只列出、不删（crm prune-images 不带 --confirm）；$2 = 1 没东西删时也说一声（手工执行时）
+prune_old_images() {
+  local dry="${1:-0}" loud="${2:-0}" repos=() keep=() v val id line cur="" prev="" pair cids all r w mine cand=() n=0 bad=0
+  for v in $(image_vars); do
+    val="$(env_value "$v")"; [ -n "$val" ] || continue
+    repos+=("$(image_repo "$val")")
+    id="$(image_id_of "$val")"; if [ -n "$id" ]; then keep+=("$id"); fi
+  done
+  if [ "${#repos[@]}" = 0 ]; then if [ "$loud" = 1 ]; then say ".env 里没有本项目的镜像地址，不清理"; fi; return 0; fi
+  # 候选：挂着这些仓库的标签或 digest 的镜像
+  all="$(docker image ls -q --no-trunc 2>/dev/null)" || { say "提醒：读不到本机镜像列表，这次不清理旧镜像"; return 0; }
+  [ -n "$all" ] || return 0
+  while IFS='|' read -r id w; do
+    [ -n "$id" ] || continue
+    mine=0
+    for r in $w; do for v in "${repos[@]}"; do if [ "$(image_repo "$r")" = "$v" ]; then mine=1; fi; done; done
+    if [ "$mine" = 1 ]; then cand+=("$id"); fi
+  done < <(docker image inspect -f '{{.Id}}|{{range .RepoTags}}{{.}} {{end}}{{range .RepoDigests}}{{.}} {{end}}' $all 2>/dev/null || true)
+  # 发布记录：从新到旧，最新一版 + 第一条和它不一样的（上一版）
+  if [ -s "$(releases_path)" ]; then
+    while IFS= read -r line; do
+      line="$(cut -f4 <<< "$line")"; [ -n "$line" ] || continue
+      if [ -z "$cur" ]; then cur=$line; elif [ "$line" != "$cur" ]; then prev=$line; break; fi
+    done < <(tac "$(releases_path)")
+  fi
+  for pair in $cur $prev; do id="$(image_id_of "${pair#*=}")"; if [ -n "$id" ]; then keep+=("$id"); fi; done
+  # 任何容器在用的（读不到就不删）
+  cids="$(docker ps -aq --no-trunc 2>/dev/null)" || { say "提醒：读不到容器列表，这次不清理旧镜像"; return 0; }
+  if [ -n "$cids" ]; then
+    w="$(docker container inspect -f '{{.Image}}' $cids 2>/dev/null)" || { say "提醒：读不到容器在用的镜像，这次不清理旧镜像"; return 0; }
+    for id in $w; do keep+=("$id"); done
+  fi
+  local del=() c k skip
+  for c in "${cand[@]}"; do
+    skip=0; for k in "${keep[@]}"; do if [ "$c" = "$k" ]; then skip=1; fi; done
+    if [ "$skip" = 0 ]; then del+=("$c"); fi
+  done
+  if [ "${#del[@]}" = 0 ]; then if [ "$loud" = 1 ]; then say "没有可删的旧镜像（本项目 ${#cand[@]} 个镜像都在用或是最新一版、上一版）"; fi; return 0; fi
+  if [ -z "$prev" ]; then say "提醒：本项目有 ${#del[@]} 个旧镜像，但发布记录里没有上一版（回滚要用），这次不删"; return 0; fi
+  say "清理本项目旧镜像：${#del[@]} 个（留下在用的、最新一版和上一版；仓库 ${repos[*]}）；删之前 $CRM_HOME 所在磁盘剩余 $(disk_avail)"
+  if [ "$dry" = 1 ]; then for c in "${del[@]}"; do say "  要删 ${c:0:19}"; done; say "确认就加 --confirm 再执行一次"; return 0; fi
+  PRUNE_BEFORE="$(disk_avail)"
+  for c in "${del[@]}"; do
+    if docker image rm "$c" >/dev/null 2>&1; then n=$((n + 1)); else bad=$((bad + 1)); fi
+  done
+  local more=""; [ "$bad" = 0 ] || more="，$bad 个删不掉（在用或还挂着别的标签，跳过）"
+  PRUNE_RAN=1; PRUNE_N=$n; PRUNE_BAD=$bad; PRUNE_AFTER="$(disk_avail)"
+  say "删掉 $n 个${more}；删之后剩余 $PRUNE_AFTER"
+  return 0
+}
+cmd_prune_images() {
+  local confirm=0 op=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --confirm) confirm=1; shift ;;
+      --operator) op="${2:-}"; shift 2 || true ;;
+      *) say "用法：sudo crm prune-images [--operator <姓名> --confirm]（不带 --confirm 只列出要删哪些）"; exit 2 ;;
+    esac
+  done
+  pin_crm_home prune-images
+  # 真删要经办人（#356 审查 crm-review#92 🟡2）：执行人核对同 rollback，删完记服务器命令审计；只列出只要 root
+  if [ "$confirm" = 1 ]; then check_operator prune-images "$op"; else is_root || { say "要用 root 运行（sudo crm prune-images）"; exit 2; }; fi
+  guard_paths
+  deploy_lock || { say "部署锁被占（crm update / rollback / restore 正在执行），稍后再执行"; exit 1; }
+  PRUNE_RAN=0
+  prune_old_images "$((1 - confirm))" 1
+  if [ "$confirm" = 1 ] && [ "$PRUNE_RAN" = 1 ]; then
+    server_audit prune-images "$op" "清理本项目旧镜像：删掉 $PRUNE_N 个、$PRUNE_BAD 个删不掉；删之前剩余 $PRUNE_BEFORE，删之后剩余 $PRUNE_AFTER"
+  fi
 }
 
 # ---- crm rollback（技术方案 13.2 回滚①）----
@@ -4937,6 +5025,7 @@ main() {
     setup) shift; cmd_setup "$@" ;;
     rollback) shift; cmd_rollback "$@" ;;
     update-compose) shift; cmd_update_compose "$@" ;;
+    prune-images) shift; cmd_prune_images "$@" ;;
     tool-verify) shift; cmd_tool_verify "$@" ;;
     operators) shift; cmd_operators "$@" ;;
     harden-check) shift; cmd_harden_check "$@" ;;
