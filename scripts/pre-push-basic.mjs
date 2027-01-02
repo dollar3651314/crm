@@ -364,13 +364,19 @@ function main(argv) {
     console.error(`参数错：${e.message}`);
     return 2;
   }
-  if (arch === 'fail') failed.push('arch 包（改了 crm-app/src/main 要本机整包跑 app.crm.arch，crm-tools#4）');
+  return finish({ failed, arch, list });
+}
+
+export const ARCH_FAILED = 'arch 包（改了 crm-app/src/main 要本机整包跑 app.crm.arch，crm-tools#4）';
+/** 收尾：basic 没过的步骤 + arch 包这一步（'ok' | 'fail' | 'skip' | 'none'）→ 退出码；arch 没跑 / 没过也算一步没过 */
+export function finish({ failed, arch, list = false, log = console.log }) {
+  const all = arch === 'fail' ? [...failed, ARCH_FAILED] : failed;
   if (list) return 0;
-  if (failed.length) {
-    console.log(`\n${failed.length} 步没过：\n${failed.map((n) => `  - ${n}`).join('\n')}`);
+  if (all.length) {
+    log(`\n${all.length} 步没过：\n${all.map((n) => `  - ${n}`).join('\n')}`);
     return 1;
   }
-  console.log(`\nbasic 全部通过（uses: 步骤和 gitleaks 以 CI 为准）${arch === 'ok' ? '；arch 包通过' : arch === 'skip' ? '；arch 包未跑（--skip-arch）' : ''}`);
+  log(`\nbasic 全部通过（uses: 步骤和 gitleaks 以 CI 为准）${arch === 'ok' ? '；arch 包通过' : arch === 'skip' ? '；arch 包未跑（--skip-arch）' : ''}`);
   return 0;
 }
 

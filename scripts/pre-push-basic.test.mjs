@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, chmodSync,
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { basicSteps, shouldRun, planSyncVitest, syncVitest, touchesMain, extraMvnArgs, archMissing, archDecision, dbHostPort, runArch } from './pre-push-basic.mjs';
+import { basicSteps, shouldRun, planSyncVitest, syncVitest, touchesMain, extraMvnArgs, archMissing, archDecision, dbHostPort, runArch, finish, ARCH_FAILED } from './pre-push-basic.mjs';
 import { createServer } from 'node:net';
 
 const SAMPLE = `
@@ -400,3 +400,19 @@ test('--skip-arch 不写原因 → 参数错退出码 2（不跑任何步骤）'
 function fileURLToPathLocal(rel) {
   return new URL(rel, import.meta.url).pathname;
 }
+
+test('收尾：arch 包没跑 / 没过算一步没过、退出码 1（basic 全过也一样）；通过、--skip-arch、没碰 main 都是 0，总结里写明', () => {
+  const logs = [];
+  const log = (t) => logs.push(t);
+  assert.equal(finish({ failed: [], arch: 'fail', log }), 1);
+  assert.match(logs.at(-1), /1 步没过/);
+  assert.ok(logs.at(-1).includes(ARCH_FAILED));
+  assert.equal(finish({ failed: ['x'], arch: 'fail', log }), 1);
+  assert.match(logs.at(-1), /2 步没过/);
+  assert.equal(finish({ failed: [], arch: 'ok', log }), 0);
+  assert.match(logs.at(-1), /arch 包通过/);
+  assert.equal(finish({ failed: [], arch: 'skip', log }), 0);
+  assert.match(logs.at(-1), /arch 包未跑（--skip-arch）/);
+  assert.equal(finish({ failed: [], arch: 'none', log }), 0);
+  assert.equal(finish({ failed: [], arch: 'fail', list: true, log }), 0, '--list 只列不判');
+});
