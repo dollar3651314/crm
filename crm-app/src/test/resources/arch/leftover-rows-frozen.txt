@@ -127,7 +127,7 @@ app.crm.rebate.contract.CommissionCalcContractTest customer=54
 app.crm.rebate.contract.CommissionCustomerLockTest customer=6 staff=1
 app.crm.rebate.contract.CommissionEdgesTest customer=76
 app.crm.rebate.contract.CommissionFreezeDbTest customer=61 staff=22 fund_tx=57
-app.crm.rebate.contract.CommissionMainPathTest customer=12
+app.crm.rebate.contract.CommissionMainPathTest customer=18
 app.crm.rebate.contract.CommissionRule15DbTest customer=4
 app.crm.rebate.contract.CommissionWithdrawalDbTest customer=156 staff=44 fund_tx=94 fund_tx_active=9
 app.crm.rebate.contract.IbApplyMainPathTest customer=68 staff=21

@@ -19,7 +19,7 @@ class JobRunsRebateTest {
   final JobRuns runs = new JobRuns(clock);
 
   @Test
-  @DisplayName("算佣：登记名字和间隔；跑成（含时钟暂停、别的实例在跑）记一次，抛异常不记")
+  @DisplayName("算佣：登记名字和间隔；跑成（含别的实例在跑）记一次，抛异常不记；crm-ops#2：时钟暂停不算跑成，记下挡住的原因")
   void calc() {
     CommissionCalcOps ops = mock(CommissionCalcOps.class);
     CommissionCalcJob job = new CommissionCalcJob(ops, runs, 300_000L, 60_000L);
@@ -32,8 +32,18 @@ class JobRunsRebateTest {
       org.mockito.Mockito.reset(ops);
       when(ops.runRound()).thenReturn(new CommissionCalcOps.Round(o, 0, 0));
       clock.set(clock.instant().plusSeconds(60));
+      java.util.Optional<Instant> okBefore = runs.lastOk("COMMISSION_CALC");
       job.run();
-      assertThat(runs.lastOk("COMMISSION_CALC")).as(o.name()).contains(clock.instant());
+      if (o == CommissionCalcOps.Outcome.PAUSED_CLOCK) {
+        assertThat(runs.lastOk("COMMISSION_CALC")).as("crm-ops#2：时钟暂停这一轮什么都没做，不算跑成").isEqualTo(okBefore);
+        assertThat(runs.lastBlocked("COMMISSION_CALC")).as("记下挡住的时刻和原因").hasValueSatisfying(b -> {
+          assertThat(b.at()).isEqualTo(clock.instant());
+          assertThat(b.zh()).contains("时钟告警暂停了算佣").contains("游标不动").contains("接着补算");
+          assertThat(b.en()).contains("clock alert has paused commission calculation");
+        });
+      } else {
+        assertThat(runs.lastOk("COMMISSION_CALC")).as(o.name()).contains(clock.instant());
+      }
     }
   }
 

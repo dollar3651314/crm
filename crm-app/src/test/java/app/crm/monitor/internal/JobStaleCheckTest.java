@@ -100,6 +100,33 @@ class JobStaleCheckTest {
   }
 
   @Test
+  @DisplayName("crm-ops#2 被挡住（例如算佣遇时钟告警暂停）不算跑成：15 分钟后报，正文照挡住的原因写；挡住早于最近一轮开始（那一轮出错）按每轮出错写；跑成一轮就关")
+  void blocked() {
+    Instant ok = T0.plus(Duration.ofMinutes(2));
+    clock.set(ok);
+    runs.ok("WITHDRAW_PAYOUT_QUERY");
+    for (int m = 5; m <= 15; m += 5) {
+      clock.set(ok.plus(Duration.ofMinutes(m)));
+      runs.begin("WITHDRAW_PAYOUT_QUERY");
+      runs.blocked("WITHDRAW_PAYOUT_QUERY", "时钟告警挡住了", "blocked by the clock");
+    }
+    assertThat(at(ok.plus(Duration.ofMinutes(15)))).as("正好 15 分钟不报").containsExactly("off MON_JOB_STALE WITHDRAW_PAYOUT_QUERY");
+    assertThat(at(ok.plus(Duration.ofMinutes(15)).plusSeconds(1))).containsExactly("on MON_JOB_STALE WITHDRAW_PAYOUT_QUERY");
+    assertThat(texts.get(0).bodyZh()).contains("每一轮都被挡住、什么都没做：时钟告警挡住了").doesNotContain("每一轮都出错").doesNotContain("卡住");
+    assertThat(texts.get(0).bodyEn()).contains("Every run is blocked and does nothing: blocked by the clock");
+    // 下一轮开始了、没被挡住而是出错（blocked 早于这次开始）→ 不再说被挡住
+    texts.clear();
+    clock.set(ok.plus(Duration.ofMinutes(20)));
+    runs.begin("WITHDRAW_PAYOUT_QUERY");
+    at(ok.plus(Duration.ofMinutes(21)));
+    assertThat(texts.get(0).bodyZh()).contains("多半是每一轮都出错").doesNotContain("被挡住");
+    // 跑成一轮就关
+    clock.set(ok.plus(Duration.ofMinutes(25)));
+    runs.ok("WITHDRAW_PAYOUT_QUERY");
+    assertThat(at(ok.plus(Duration.ofMinutes(26)))).containsExactly("off MON_JOB_STALE WITHDRAW_PAYOUT_QUERY");
+  }
+
+  @Test
   @DisplayName("跑成过：从最近一次跑成算 15 分钟；跑成一轮就关；之后又 15 分钟没跑成再报，正文写最近一次跑成的时刻")
   void fromLastOk() {
     Instant ok = T0.plus(Duration.ofMinutes(2));

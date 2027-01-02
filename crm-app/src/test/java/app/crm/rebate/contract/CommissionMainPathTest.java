@@ -94,4 +94,45 @@ class CommissionMainPathTest extends CommissionCalcContractSupport {
     assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
     assertThat(ds).allSatisfy(d -> assertThat(amounts(d.deal())).containsExactly(is(w.a, "1.00"), is(w.b, "3.00"), is(w.c, "6.00")));
   }
+
+  @Test
+  @DisplayName("crm-ops#2 时钟挡住 40 分钟后补算：挡住期间每轮 PAUSED_CLOCK、不拉、游标不动；恢复后一轮从游标 − 10 分钟补拉，挡住期间的成交一笔不漏、每笔只一组明细；"
+      + "挡住前算过的不重复；离现在不到 2 分钟的留给下一轮")
+  void clockPauseBackfill() {
+    java.util.function.Supplier<java.time.LocalDateTime> cursor = () -> jdbc.queryForObject("SELECT pulled_to_mt5_utc FROM pull_cursor WHERE stream = 'DEAL'",
+        java.time.LocalDateTime.class);
+    var before = out(w.budi, now.minusSeconds(240), w.eur, 10_000);
+    assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
+    assertThat(amounts(before.deal())).containsExactly(is(w.a, "1.00"), is(w.b, "3.00"), is(w.c, "6.00"));
+    java.time.LocalDateTime cursorAtPause = cursor.get();
+    // 挡住：最近两条样本相差 39 秒（> 30 秒）
+    clockSample(1_000);
+    clockSample(40_000);
+    List<CommissionCalcMt5Fake.Deal> during = List.of(out(w.budi, now.plusSeconds(60), w.eur, 10_000), out(w.budi, now.plus(java.time.Duration.ofMinutes(10)), w.eur, 10_000),
+        out(w.budi, now.plus(java.time.Duration.ofMinutes(25)), w.eur, 10_000), out(w.budi, now.plus(java.time.Duration.ofMinutes(37)), w.eur, 10_000));
+    var tooNew = out(w.budi, now.plus(java.time.Duration.ofMinutes(39)), w.eur, 10_000);
+    for (int m : new int[] {5, 15, 30}) {
+      clock.set(now.plus(java.time.Duration.ofMinutes(m)));
+      int calls = mt5.batchCalls();
+      assertThat(ops.runRound().outcome()).as("第 %d 分钟", m).isEqualTo(Outcome.PAUSED_CLOCK);
+      assertThat(mt5.batchCalls()).as("挡住时不拉").isEqualTo(calls);
+      assertThat(cursor.get()).as("挡住时游标不动").isEqualTo(cursorAtPause);
+    }
+    assertThat(during).allSatisfy(d -> assertThat(ops.stateOf(d.deal())).as("挡住时不入库").isEmpty());
+    // 恢复：再来一条和上一条一致的样本（相差 0.5 秒、偏差在 60 秒内）
+    clock.set(now.plus(java.time.Duration.ofMinutes(40)));
+    clockSample(40_500);
+    assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
+    assertThat(during).allSatisfy(d -> assertThat(amounts(d.deal())).as("deal %d 补算", d.deal()).containsExactly(is(w.a, "1.00"), is(w.b, "3.00"), is(w.c, "6.00")));
+    assertThat(ops.itemsOf(tooNew.deal())).as("MT5 现在 = crm 现在 + 40.5 秒，窗口终点 = 它 − 2 分钟，39 分的这笔还没到").isEmpty();
+    assertThat(amounts(before.deal())).as("挡住前算过的不重复").containsExactly(is(w.a, "1.00"), is(w.b, "3.00"), is(w.c, "6.00"));
+    clock.set(now.plus(java.time.Duration.ofMinutes(45)));
+    assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
+    assertThat(amounts(tooNew.deal())).containsExactly(is(w.a, "1.00"), is(w.b, "3.00"), is(w.c, "6.00"));
+    List<Long> all = new java.util.ArrayList<>(List.of(before.deal(), tooNew.deal()));
+    during.forEach(d -> all.add(d.deal()));
+    for (long deal : all) {
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM commission_item WHERE deal = ?", Integer.class, deal)).as("deal %d 只一组明细（3 人）", deal).isEqualTo(3);
+    }
+  }
 }
