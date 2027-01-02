@@ -73,7 +73,8 @@ export async function shownDialog(page: Page) {
  * 这段时间点选项 Playwright 判"不稳定"要重试；**重试时它换着用 4 种滚动对齐（不滚 / end / center / start）把元素滚进视口**，
  * 第 3 次重试用 inline: 'start'，页面能横滑时（IB 列表 390 宽表格把整页撑到 927）整页被横着滚 16 像素，之后量到的坐标全偏，
  * 偶发与否看重试了几次（本机 30 次 3 次）。动画放完 rc-motion 会去掉这些类，这里等的是这个状态，不是固定时长。
- * 只有一个下拉开着时用（`toHaveCount(1)` 也等前一个下拉的收起动画放完）；选项用 `dropdownOption(下拉, 文字)` 或 `下拉.getByTitle(…, { exact: true })`。
+ * 只有一个下拉开着时用（`toHaveCount(1)` 也等前一个下拉的收起动画放完）；选项用 `dropdownOption(下拉, 文字)` 或 `下拉.getByTitle(…, { exact: true })`，
+ * 点选项用下面的 `chooseOption(选项)`。
  * 机器检查：`scripts/check-e2e-text.mjs` 第三条规则——e2e 里字符串写 `ant-select-dropdown` / `ant-select-item` 一律报，只放行这里两个函数。
  */
 export async function shownSelectDropdown(page: Page) {
@@ -87,6 +88,21 @@ export async function shownSelectDropdown(page: Page) {
 /** `shownSelectDropdown` 拿到的下拉里的选项（hasText 语义同 Playwright：字符串是子串、不分大小写，要精确就传正则） */
 export function dropdownOption(dropdown: Locator, hasText: string | RegExp) {
   return dropdown.locator('.ant-select-item-option', { hasText });
+}
+
+/**
+ * 点 antd Select 下拉里的一个选项，并等 rc-select 把"焦点拉回选择框"那一步做完，再交给用例填下一个框（crm-e2e#1）。
+ * 起因：portal-kyc-ui 第二步 step-agree 偶发找不到（#178、#356 两次），失败时"居住地址"是空的、别的字段都在。
+ * rc-select 14.16.8 在下拉里按下鼠标时登记一个 0 毫秒定时器（BaseSelect onInternalMouseDown）：焦点不在下拉里就把焦点拉回选择框。
+ * CI 上这个定时器可能排到 Playwright 下一步 fill 的"聚焦"和"输入"之间（浏览器输入任务优先于定时器），
+ * 字就打进了选择框的搜索框，下一个框一聚焦搜索字被清掉，看起来就是"那个框没填上"。本机扣住这个定时器能 10/10 复现同样的页面。
+ * 做法：点完后在页面里登记一个 0 毫秒定时器并等它执行——HTML 规范规定同一页面、延时相同的定时器按登记先后执行，
+ * 它执行时 rc-select 那个一定已经执行过；等的是这个顺序，不是固定时长。
+ * 机器检查：`scripts/check-e2e-text.mjs` 第四条规则——对 dropdownOption(…) / shownSelectDropdown(…) 拿到的选项直接 .click() 一律报。
+ */
+export async function chooseOption(option: Locator) {
+  await option.click();
+  await option.page().evaluate(() => new Promise<void>((resolve) => setTimeout(resolve)));
 }
 
 /**

@@ -1,4 +1,4 @@
-import { dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
+import { chooseOption, dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, sql } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -77,7 +77,7 @@ test('AC-01-01 IB 推广链接主流程（真界面，经 Nginx）：IB 的推�
   const country = guest.getByRole('combobox', { name: '居住国家' });
   await country.click();
   await country.fill('泰国');
-  await dropdownOption(await shownSelectDropdown(guest), '泰国').first().click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(guest), '泰国').first());
   await sendRegisterCode(guest, email);
   await guest.getByLabel('验证码').fill(await codeFor(email));
   await guest.getByLabel('密码', { exact: true }).fill(E2E_PASSWORD);

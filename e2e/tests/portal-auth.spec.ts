@@ -1,4 +1,4 @@
-import { dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
+import { chooseOption, dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
 import { mailsTo, resetRateLimits, seedStaff, sql } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -44,7 +44,7 @@ async function pickCountry(page: Page, name: string) {
   const sel = page.getByRole('combobox', { name: '居住国家' });
   await sel.click();
   await sel.fill(name);
-  await dropdownOption(await shownSelectDropdown(page), name).first().click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), name).first());
 }
 
 test.beforeEach(() => resetRateLimits());

@@ -1,4 +1,4 @@
-import { expect, shownDialog, test, type Page } from '../support/fixtures';
+import { chooseOption, expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, base32, mailsTo, nextStep, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 
 // 员工页和接受邀请（第 1 批 C）：真的经 Nginx → crm-app → MySQL / Redis，邀请信真的发到 mt5-sim 的假邮箱，
@@ -34,7 +34,7 @@ test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进
   await dialog.getByLabel('邮箱').fill(sa.email.toUpperCase());
   await dialog.getByLabel('姓名').fill('E2E 新财务');
   await dialog.getByRole('combobox', { name: '角色' }).click();
-  await page.getByTitle('财务', { exact: true }).click();
+  await chooseOption(page.getByTitle('财务', { exact: true }));
   await dialog.getByLabel('原因（必填，写进审计）').fill('e2e 入职');
   await dialog.getByRole('checkbox').check();
   await dialog.getByRole('button', { name: /发\s*邀\s*请/ }).click();

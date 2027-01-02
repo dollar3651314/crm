@@ -1,4 +1,4 @@
-import { dropdownOption, expect, type Page, sendRegisterCode, shownDialog, shownSelectDropdown, test } from '../support/fixtures';
+import { chooseOption, dropdownOption, expect, type Page, sendRegisterCode, shownDialog, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { pdf, png } from '../support/kycFiles';
 import { randomBytes } from 'node:crypto';
@@ -29,7 +29,7 @@ async function pick(page: Page, label: string, name: string) {
   const sel = page.getByRole('combobox', { name: label });
   await sel.click();
   await sel.fill(name);
-  await dropdownOption(await shownSelectDropdown(page), name).first().click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), name).first());
 }
 
 async function adminLogin(page: Page, s: Staff) {
@@ -125,7 +125,7 @@ test('AC-02-01 AC-02-02 整条主流程（真界面）：注册 → 登录 → �
   await admin.getByRole('button', { name: /^驳\s?回$/ }).click();
   await admin.getByTestId('reject-items').getByRole('checkbox', { name: '自拍' }).check();
   await admin.getByRole('combobox', { name: '自拍的原因' }).click();
-  await dropdownOption(await shownSelectDropdown(admin), '看不清').click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(admin), '看不清'));
   await admin.getByRole('button', { name: '确认驳回' }).click();
   await expect(admin.getByTestId('done')).toHaveText('已驳回');
 

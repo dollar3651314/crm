@@ -1,4 +1,4 @@
-import { dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
+import { chooseOption, dropdownOption, expect, type Page, sendRegisterCode, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -68,7 +68,7 @@ test('新 13 注册时填了无效推广码：客户照常注册、不提示；�
   const sel = portal.getByRole('combobox', { name: '居住国家' });
   await sel.click();
   await sel.fill('泰国');
-  await dropdownOption(await shownSelectDropdown(portal), '泰国').first().click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(portal), '泰国').first());
   await sendRegisterCode(portal, eUi);
   await portal.getByLabel('验证码').fill(await codeFor(eUi));
   await portal.getByLabel('密码', { exact: true }).fill(PASSWORD);
@@ -102,7 +102,7 @@ test('新 13 注册时填了无效推广码：客户照常注册、不提示；�
   const rows = table.locator('tbody tr.ant-table-row');
   await expect(rows).toHaveCount(3);
   await page.getByRole('combobox', { name: '无效推广码' }).click();
-  await dropdownOption(await shownSelectDropdown(page), '只看注册时带了无效推广码的').click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), '只看注册时带了无效推广码的'));
   await expect(rows).toHaveCount(2);
   await expect(table.getByRole('link', { name: `${name}丙`, exact: true })).toHaveCount(0);
   // 列表总数（接口回的 total）= 明细行数
