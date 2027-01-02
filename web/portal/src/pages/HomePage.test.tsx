@@ -61,3 +61,20 @@ test('已认证、有账号：写个数（不算已停用的）和"看账号"', 
   expect(await screen.findByTestId('home-mt5-go')).toHaveTextContent('看账号');
   expect(screen.getByTestId('home-mt5')).toHaveTextContent('2 个 MT5 账号');
 });
+
+// 界面改版 PR1b（#362 审查 🟡1）：认证状态带要做的事时就是"现在最该做的事"卡（.home-todo），已认证没事可做时是普通的一条；钱包卡是渐变蓝那张（.home-wallet）
+test('没认证：认证状态是"现在最该做的事"卡（一张卡一个按钮）；钱包卡用渐变蓝样式', async () => {
+  backend({ body: { status: 'NONE', canEdit: true } }, { body: { accounts: [], orders: [], paused: false } });
+  renderHome();
+  const kyc = await screen.findByTestId('kyc-state');
+  expect(kyc).toHaveClass('home-todo');
+  expect(kyc.querySelectorAll('button')).toHaveLength(1);
+  expect(screen.getByTestId('wallet').closest('.ant-card')).toHaveClass('home-wallet');
+});
+
+test('已认证：认证状态不是待办卡', async () => {
+  backend({ body: { status: 'APPROVED', canEdit: false } }, { body: { accounts: [], orders: [], paused: false } });
+  renderHome();
+  const kyc = await screen.findByTestId('kyc-state');
+  expect(kyc).not.toHaveClass('home-todo');
+});

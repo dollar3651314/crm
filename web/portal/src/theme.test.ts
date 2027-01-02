@@ -1,5 +1,7 @@
 import { theme } from 'antd';
 import adminThemeSrc from '../../admin/src/theme.ts?raw';
+import portalThemeSrc from './theme.ts?raw';
+import portalShellCss from './styles/shell.css?raw';
 import { buildAntdTheme } from './theme';
 
 // PR #28 复审：暗色主按钮的底是亮的品牌色，白字不够；和后台一样用深色字（危险按钮同理）。
@@ -52,6 +54,8 @@ test('亮色主按钮悬停色：白字 ≥ 4.5:1，和后台 theme.ts 同一个
 test('浅色成功提示底是浅绿 #E7F6EF（不用 antd 推出的灰绿），和后台 theme.ts 一致', () => {
   const light = theme.getDesignToken(buildAntdTheme('light'));
   expect(light.colorSuccessBg.toLowerCase()).toBe('#e7f6ef');
+  // #362 审查 🟢3：提示条边框也核对（以前改成别的值测试照样过）
+  expect(light.colorSuccessBorder.toLowerCase()).toBe('#a6dcc4');
   expect(adminThemeSrc).toContain('colorSuccessBg: lightTag.colorSuccessBg');
   expect(theme.getDesignToken(buildAntdTheme('dark')).colorSuccessBg.toLowerCase()).not.toBe('#e7f6ef');
 });
@@ -64,4 +68,16 @@ test('浅色危险按钮悬停色：白字 ≥ 4.5:1，和后台 theme.ts 同一
   expect(ratioOnWhite('#e65568')).toBeLessThan(4.5);
   expect(adminThemeSrc).toContain(`colorErrorHover: '${hover}'`);
   expect(buildAntdTheme('dark').token?.colorErrorHover).toBeUndefined();
+});
+
+// #362 审查 🟢5：两端 theme.ts 是同一份（产品的 theme-B.ts + 研发补的 3 处），整份文件逐字相同，改一端忘了另一端就红
+test('门户 theme.ts 和后台 web/admin/src/theme.ts 整份文件相同', () => {
+  expect(portalThemeSrc.length).toBeGreaterThan(1000);
+  expect(portalThemeSrc).toBe(adminThemeSrc);
+});
+
+// #362 审查 🟢4：门户角标（铃铛、底部导航）用 --badge-bg，不写死颜色
+test('门户角标底色用 --badge-bg', () => {
+  const rule = portalShellCss.match(/\.bell-badge,\.tabbar a \.tab-badge\{[^}]*\}/)?.[0] ?? '';
+  expect(rule).toContain('background:var(--badge-bg)');
 });

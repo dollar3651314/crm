@@ -190,6 +190,28 @@ function DashChart({ days }: { days: DashDay[] }) {
  * 4 张卡是今天的入金、出金、净入金、新注册，下面一行"近 7 天"合计（注册卡另带近 7 天认证数）；再下面近 7 天入金 / 出金折线图。
  * 数字和"日报"页同一口径、同一数据范围。原型右边"需要关注的资金单"这次没做（见项目索引第 9 节）。
  */
+/** 统计卡里的迷你趋势（界面改版 PR1b，需求说明前端页第 4 节看板 2"迷你趋势单独一行"）：用看板接口现有的近 7 天每日数；新注册没有每日数，不画（说明行照旧） */
+export const SPARK_KEYS: Record<string, keyof Omit<DashDay, 'serverDay'>> = { deposit: 'deposit', withdrawal: 'withdrawal', netDeposit: 'netDeposit' };
+
+export function sparkPath(vals: number[]): string {
+  if (vals.length < 2) return '';
+  const lo = Math.min(...vals);
+  const hi = Math.max(...vals);
+  const span = hi - lo || 1;
+  return vals.map((v, i) => `${i ? 'L' : 'M'}${((100 * i) / (vals.length - 1)).toFixed(2)},${(26 - (24 * (v - lo)) / span).toFixed(2)}`).join('');
+}
+
+function Spark({ days, k }: { days: DashDay[]; k: string }) {
+  const f = SPARK_KEYS[k];
+  if (!f || days.length < 2) return null;
+  const d = sparkPath(days.map((x) => Number(x[f]) || 0));
+  return (
+    <svg className={`spark spark-${k}`} viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true" data-testid={`dash-${k}-spark`}>
+      <path d={d} />
+    </svg>
+  );
+}
+
 function DashboardFrame() {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith('zh');
@@ -234,6 +256,7 @@ function DashboardFrame() {
                   <small>{unit(c.key)}</small>
                 </div>
                 <div className="d" data-testid={`dash-${c.key}-7d`}>{sub(c)}</div>
+                {d?.ready && d.days && <Spark days={d.days} k={c.key} />}
               </div>
             ))}
           </div>

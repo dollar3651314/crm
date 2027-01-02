@@ -44,6 +44,8 @@ function Mt5Card({ approved }: { approved: boolean }) {
   );
 }
 
+/** 界面改版 PR1b（需求说明前端页第 4 节门户首页）：认证状态那条有要做的事（去认证 / 去修改 / 看进度）时就是"现在最该做的事"——一张卡一个按钮（.home-todo）；
+ * 钱包卡渐变蓝、白字（.home-wallet）。文字都是原来的 i18n。问候语要新文字，这次没加（PR 正文写明）。 */
 /** 首页（未认证各态，方案 3.5、界面清单 P14）：读 /me + GET /api/portal/kyc；MT5 卡片已认证后去开户 / 看账号（B16）；
  * 钱包卡下面有“入金 / 出金”两个按钮（原型首页钱包卡，crm-funds-list#1 F；没认证点进去各页自己给认证引导） */
 export function HomePage() {
@@ -78,7 +80,7 @@ export function HomePage() {
         message={t(`home.kyc_${s}`, { supportEmail: SUPPORT_EMAIL })}
         action={action}
         data-testid="kyc-state"
-        className="home-kyc"
+        className={action ? 'home-kyc home-todo' : 'home-kyc'}
       />
       {unread > 0 && (
         <Alert
@@ -91,7 +93,7 @@ export function HomePage() {
         />
       )}
       <div className="home-cards">
-        <Card size="small" title={t('home.wallet')}>
+        <Card size="small" title={t('home.wallet')} className="home-wallet">
           <div className="big-num" data-testid="wallet">
             {String(me.mainBalance)}
           </div>

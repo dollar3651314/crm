@@ -5,7 +5,8 @@ import { BellOutlined, ExperimentOutlined, LogoutOutlined, MailOutlined, MenuOut
 import { useTranslation } from 'react-i18next';
 import { adminName } from '../config/names';
 import { useNarrow } from '../hooks';
-import { MENU_ITEMS, visibleMenu } from '../config/menu';
+import { MENU_ITEMS, canSee, visibleMenu } from '../config/menu';
+import { CrumbProvider, TopCrumb, TopSearch } from './TopCrumb';
 import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
 import { Prefs } from './Prefs';
@@ -22,7 +23,7 @@ import { useTopBarHeight } from './PageHead';
 
 /**
  * 后台外壳（照 Trading web/admin 的 AppLayout 结构，外观照原型 v6）：左侧深色菜单（分组、当前页高亮、角标），
- * 顶栏（手机上的菜单按钮、当前页名、服务器时区标记、通知铃铛和未读数、语言、主题；手机宽度下语言、主题在侧栏底部），右边是页面。
+ * 顶栏（手机上的菜单按钮、面包屑（components/TopCrumb.tsx）、全局搜索（只搜客户，手机宽度不显示）、服务器时区标记、通知铃铛和未读数、语言、主题；手机宽度下语言、主题在侧栏底部），右边是页面。
  * 顶栏右边是登录的员工名和"退出"（第 1 批 B）。铃铛的未读数是自己的站内信未读条数（第 1 批 D3a，每分钟重取；点进通知中心）；审批中心的角标是待领取的单数（第 1 批 D2）。
  * 首页待办的角标是待办件数（原型菜单"首页待办"右边的红数字；第 1 批 D4-b）：待办在这里取一次，经 TodoProvider 给首页，角标和首页列表是同一次请求的结果，
  * 每分钟一次、打开首页时、审批或提醒邮箱改了以后一起重取（审批中心的角标也跟着同一时刻重取）。
@@ -43,6 +44,11 @@ export function AppLayout() {
   const approvalsN = useApprovalBadge();
   const todos = useTodoLoader(!!me, true);
   const todoN = todos.data?.items.length;
+  // 全局搜索只搜客户：看得到客户菜单的人才有（界面改版 PR1b）
+  const customersItem = MENU_ITEMS.find((m) => m.key === 'customers');
+  // 客户列表、分配销售、销售跟进页自己就有同一个"搜客户"框（同一个文字、同一个接口），这几页不再放全局搜索（两个同名搜索框 e2e 分不清，CI 抓到的）
+  const ownSearch = ['/customers', '/assign', '/follow'].includes(pathname);
+  const canSearch = !!me && !!customersItem && canSee(me, customersItem) && !ownSearch;
   // 页头、二级菜单贴在顶栏下方（crm-sticky-tabs#1）：顶栏实际高度写进 --top-h
   const topRef = useRef<HTMLElement>(null);
   useTopBarHeight(topRef);
@@ -60,6 +66,7 @@ export function AppLayout() {
   // 登录的员工名 + 退出：宽屏在顶栏右边，手机宽度和语言、主题一起挪到侧栏底部（顶栏留给页名）
   const meBox = me && (
     <span className="me">
+      <span className="avatar" aria-hidden="true">{Array.from(me.name.trim())[0] ?? ''}</span>
       <span data-testid="me-name">{me.name}</span>
       {me.testAdmin && <Tag color="orange">{t('shell.testAdmin')}</Tag>}
       {/* 超管看得到当前跑的版本（提交号前 8 位），测试经理验收时核对测试服是哪个版本（crm-regression-fix-b） */}
@@ -75,6 +82,7 @@ export function AppLayout() {
   );
   return (
     <TodoProvider value={todos}>
+    <CrumbProvider>
     <div className={`app${open ? ' side-open' : ''}`}>
       <nav className="side" aria-label={t('shell.mainMenu')}>
         <div className="brand">
@@ -123,7 +131,8 @@ export function AppLayout() {
       <div style={{ minWidth: 0 }}>
         <header className="topbar" ref={topRef}>
           <Button className="menu-btn" size="small" icon={<MenuOutlined />} aria-label={t('shell.openMenu')} onClick={() => setOpen(!open)} />
-          <div className="crumb">{current ? t(`menu.${current.key}`) : onNotices ? t('notices.title') : onSimMail ? t('simMail.menu') : onSimConsole ? t('simCon.menu') : ''}</div>
+          <TopCrumb current={current} page={current ? t(`menu.${current.key}`) : onNotices ? t('notices.title') : onSimMail ? t('simMail.menu') : onSimConsole ? t('simCon.menu') : ''} />
+          {!narrow && canSearch && <TopSearch />}
           <ServerTimeTag />
           <Link className={`bell${onNotices ? ' on' : ''}`} to="/notices" aria-label={t('shell.notices', { n: unread })} data-testid="bell"
             aria-current={onNotices ? 'page' : undefined}>
@@ -155,6 +164,7 @@ export function AppLayout() {
         </main>
       </div>
     </div>
+    </CrumbProvider>
     </TodoProvider>
   );
 }
