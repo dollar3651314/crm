@@ -30,9 +30,10 @@ final class LeftoverRowsBaseline {
   /** 129 → 130：资金第 4 条新类 TransferDupPickTest（主会话 2027-01-01 批准，依据 Amos 2026-12-24 授权：复核通过结算写只增表 wallet_ledger，全类共用 1 个客户） */
   /** 130 → 131：crm-batch-b#1 资金 1 / 通知 1 第二步新类 NoticeInTxRebateDbTest（主会话 2027-01-01 依 Amos 2026-12-24 授权批准） */
   /** 131 → 132：crm-batch-b#6（遗留 B7-4 ①）新类 TransferChildRestoreDbTest（主会话 2027-01-01 依 Amos 2026-12-24 授权批准：钱包动账写只增表 wallet_ledger，全类共用 1 个客户） */
-  static final int FROZEN_ENTRIES = 132;
+  /** 132 → 133：B7-5 ② 新类 RestoreOrphanDealTest（真扣一次钱，客户有只增的钱包流水删不掉；主会话依 Amos 12-24 授权批准） */
+  static final int FROZEN_ENTRIES = 133;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
-  static final int FROZEN_TOTAL = 4880; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（#340，→ 4873）；资金第 4 条 TransferDupPickTest customer +1 主会话批准（#342，→ 4874）；crm-batch-b#1 通知第二步主会话 2027-01-01 依 Amos 12-24 授权批准新类 NoticeInTxRebateDbTest customer 5（→ 4879）；crm-batch-b#6 主会话 2027-01-01 依 Amos 12-24 授权批准新类 TransferChildRestoreDbTest customer 1（→ 4880）
+  static final int FROZEN_TOTAL = 4881; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）；crm-transfer-child-manual#1 主会话批准 +8（→ 4869）；crm-a-batch#2 主会话批准 +3（→ 4872）；crm-batch-b#1 #337 复审 🟡1 主会话批准 TransferChildManualDbTest customer +1（#340，→ 4873）；资金第 4 条 TransferDupPickTest customer +1 主会话批准（#342，→ 4874）；crm-batch-b#1 通知第二步主会话 2027-01-01 依 Amos 12-24 授权批准新类 NoticeInTxRebateDbTest customer 5（→ 4879）；crm-batch-b#6 主会话 2027-01-01 依 Amos 12-24 授权批准新类 TransferChildRestoreDbTest customer 1（→ 4880）；B7-5 ② 主会话依 Amos 12-24 授权批准新类 RestoreOrphanDealTest customer 1（→ 4881）
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -73,6 +74,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.admin.auth.Reset2faTest", "staff", 16),
       e("app.crm.admin.auth.RestoreCheckTest", "customer", 19, "staff", 19, "fund_tx", 21),
       e("app.crm.admin.auth.RestoreGateAdminHttpTest", "customer", 1, "staff", 1),
+      e("app.crm.admin.auth.RestoreOrphanDealTest", "customer", 1),
       e("app.crm.admin.auth.RestoreOrphanTest", "customer", 19, "staff", 50, "fund_tx", 22, ACTIVE, 3),
       e("app.crm.admin.auth.RestoreStateTest", "staff", 2),
       e("app.crm.admin.auth.RoleAdminTest", "staff", 30),

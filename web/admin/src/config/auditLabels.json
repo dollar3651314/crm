@@ -59,6 +59,7 @@
     "恢复自动更新": { "zh": "恢复自动更新", "en": "Resume automatic updates" },
     "恢复后关闭业务开关": { "zh": "恢复后关闭业务开关", "en": "Switches off after restore" },
     "恢复后资金单转换": { "zh": "恢复后资金单转换", "en": "Funding orders converted after restore" },
+    "比对恢复后 MT5 成交": { "zh": "比对恢复后 MT5 成交", "en": "Compare MT5 deals after restore" },
     "恢复数据确认": { "zh": "恢复数据确认", "en": "Restore confirmed" },
     "恢复确认后转人工": { "zh": "恢复确认后转人工", "en": "Sent to manual after restore confirm" },
     "核对结论": { "zh": "核对结论（★）", "en": "★ Restore check verdict" },

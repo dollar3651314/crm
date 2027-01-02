@@ -144,7 +144,7 @@ public class AdjustmentService implements AdjustmentOps {
     }
     Customers.Customer customer = customers.get(customerId);
     if (!visible(ctx, customerId)) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
-    if (reconDiffId != null) checkDiff(ctx, reconDiffId, customerId, kind, amt, src);
+    String diffType = reconDiffId == null ? null : checkDiff(ctx, reconDiffId, customerId, kind, amt, src);
     wallets.ensureBoth(customerId); // 事务外（crm-wallet-odku-deadlock#1：createBoth 只许注册和 ensureBoth 调）
     if (NORMAL.equals(src) && SUBTRACT.equals(dir)) {
       WalletOps.State state = wallet.read(customerId, kind);
@@ -185,7 +185,10 @@ public class AdjustmentService implements AdjustmentOps {
       after.put("walletKind", kind);
       after.put("reconDiffId", reconDiffId);
       after.put("makeup", makeup);
-      if (reconDiffId != null && ctx.superAdmin() && reconDiffs.importedBy(reconDiffId, ctx.staffId())) after.put("adminAlone", "管理员单人完成（导入这条孤儿付款的也是本人）");
+      // #355 审查 🟢1：孤儿成交是"比对记下"，不是"导入"，按差异类型给话（类型是 checkDiff 事务外读的，记下后不变）
+      if (reconDiffId != null && ctx.superAdmin() && reconDiffs.importedBy(reconDiffId, ctx.staffId())) {
+        after.put("adminAlone", ReconDiffs.RESTORE_ORPHAN_DEAL.equals(diffType) ? "管理员单人完成（比对记下这条孤儿成交的也是本人）" : "管理员单人完成（导入这条孤儿付款的也是本人）");
+      }
       audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(fund.id()), "发起调账", null, after, null,
           ctx.ip(), why, true));
       return fund.id();
@@ -470,12 +473,29 @@ public class AdjustmentService implements AdjustmentOps {
    * TopUP 冲正、出金退回后又付：只能扣主钱包、金额等于差异上的 crm 金额（差异的类型和金额记下后不变，事务外核即可）；
    * 佣金类（成交被删 / 成交量变了，按 IB 拆的那几行）只能扣 IB 的佣金钱包（任务书 Q3）。
    */
-  private void checkDiff(AdminContext ctx, long diffId, long customerId, String kind, BigDecimal amt, String src) {
+  private String checkDiff(AdminContext ctx, long diffId, long customerId, String kind, BigDecimal amt, String src) {
     ReconDiffs.Diff d = reconDiffs.find(diffId);
     if (d == null) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
     // 第 6 批 B6-6："MT5 有、crm 没完成"的划转单改判完成后：钱包 → MT5 扣回（AC-06-07）、MT5 → 钱包补加（AC-06-53），主钱包、金额 = 单子金额；
     // 补加只认这一种差异（改判过没有由差异的条件更新挡）
     boolean transfer = ReconDiffs.CRM_NOT_DONE.equals(d.type());
+    // B7-5 ②：恢复后孤儿成交（MT5 有这笔余额成交、库里没有资金单）按方向——MT5 加了钱（crm 金额正）只能扣回，扣了钱（负）只能补加；
+    // 主钱包、金额 = 成交金额的绝对值；比对时记下这条的人不能发起（超管例外，beginAdjustment 的条件更新再把一次关）
+    if (ReconDiffs.RESTORE_ORPHAN_DEAL.equals(d.type())) {
+      if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
+      if (!ctx.superAdmin() && reconDiffs.importedBy(diffId, ctx.staffId())) {
+        throw new BizException(409, "IMPORTER_SELF", "这条孤儿成交是你比对 MT5 成交时记下的，请换一位同事处理");
+      }
+      if (d.crmAmount() == null || d.crmAmount().signum() == 0) throw new BizException(400, "DIFF_NO_AMOUNT", "这条孤儿成交没有金额，请核实后标已处理");
+      String want = d.crmAmount().signum() > 0 ? CLAWBACK : ADD_BACK;
+      if (!src.equals(want)) throw new BizException(400, SOURCE_INVALID, "MT5 多加了钱的孤儿成交只能扣回，MT5 扣了钱的只能补加");
+      if (!Wallets.MAIN.equals(kind)) throw new BizException(400, "DIFF_WALLET", "孤儿成交只能调主钱包");
+      if (amt.compareTo(d.crmAmount().abs()) != 0) {
+        throw new BizException(400, "DIFF_AMOUNT", "金额要等于这笔成交的金额 " + d.crmAmount().abs().setScale(2).toPlainString(),
+            java.util.Map.of("max", d.crmAmount().abs().setScale(2).toPlainString()));
+      }
+      return d.type();
+    }
     if (ADD_BACK.equals(src) && !transfer) throw new BizException(400, SOURCE_INVALID, "补加类调账只能从\"MT5 有、crm 没完成\"的划转差异发起");
     if (transfer) {
       if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
@@ -488,7 +508,7 @@ public class AdjustmentService implements AdjustmentOps {
       if (d.crmAmount() == null || amt.compareTo(d.crmAmount().abs()) != 0) {
         throw new BizException(400, "DIFF_AMOUNT", "金额要等于划转单金额 " + (d.crmAmount() == null ? "-" : d.crmAmount().abs().setScale(2).toPlainString()));
       }
-      return;
+      return d.type();
     }
     boolean commission = ReconDiffs.DEAL_MISSING.equals(d.type()) || ReconDiffs.VOLUME_MISMATCH.equals(d.type());
     if (!commission) {
@@ -509,7 +529,7 @@ public class AdjustmentService implements AdjustmentOps {
               java.util.Map.of("max", d.crmAmount() == null ? "" : d.crmAmount().setScale(2).toPlainString()));
         }
       }
-      return;
+      return d.type();
     }
     // 佣金类（第 6 批 B6-3，#114 审查 🟡3）：扣回对象只看差异上的 ib_id，不看 customer_id（整笔一条的 customer_id 是交易员）
     if (d.ibId() == null) {
@@ -526,6 +546,7 @@ public class AdjustmentService implements AdjustmentOps {
       throw new BizException(400, "DIFF_AMOUNT", cb.exact() ? "成交被删：扣回金额要等于这个 IB 在这笔成交上的佣金 " + cb.max().toPlainString()
           : "成交量变了：扣回金额不能超过这个 IB 在这笔成交上拿的佣金 " + cb.max().toPlainString(), java.util.Map.of("max", cb.max().toPlainString()));
     }
+    return d.type();
   }
 
 

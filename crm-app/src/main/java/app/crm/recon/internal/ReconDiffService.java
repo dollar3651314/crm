@@ -94,7 +94,8 @@ public class ReconDiffService {
       Long claimedBy, Long ibId, Long crmVolumeRaw, Long partyVolumeRaw, String partyStatus, Long recordedBy, Long partyStatusBy) {
     /** 这位员工是导入这条孤儿付款的人（#161 复审：不能标已处理 / 发起扣回） */
     boolean importedBy(long staffId) {
-      return ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type) && (Long.valueOf(staffId).equals(recordedBy) || Long.valueOf(staffId).equals(partyStatusBy));
+      return (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type) || ReconDiffs.RESTORE_ORPHAN_DEAL.equals(type))
+          && (Long.valueOf(staffId).equals(recordedBy) || Long.valueOf(staffId).equals(partyStatusBy));
     }
   }
 
@@ -250,8 +251,9 @@ public class ReconDiffService {
           m.put("clawback", cb == null ? null : Map.of("max", cb.max(), "suggested", cb.suggested(), "exact", cb.exact()));
           m.put("actions", actions(rs.getString("diff_type"), st, claimedBy != null && claimedBy == me, rs.getObject("customer_id", Long.class), rs.getBigDecimal("crm_amount"), cb,
               rs.getString("handle_method"), rs.getString("ref_no"), rs.getString("party_status"),
-              ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(rs.getString("diff_type")) && !ctx.superAdmin()
-                  && (Long.valueOf(me).equals(rs.getObject("recorded_by", Long.class)) || Long.valueOf(me).equals(rs.getObject("party_status_by", Long.class)))));
+              (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(rs.getString("diff_type")) || ReconDiffs.RESTORE_ORPHAN_DEAL.equals(rs.getString("diff_type"))) && !ctx.superAdmin()
+                  && (Long.valueOf(me).equals(rs.getObject("recorded_by", Long.class)) || Long.valueOf(me).equals(rs.getObject("party_status_by", Long.class))),
+              ctx.superAdmin()));
           m.put("_at", found);
           return m;
         }, pageArgs.toArray());
@@ -271,11 +273,18 @@ public class ReconDiffService {
     return actions(type, status, mine, customerId, crmAmount, cb, handleMethod, refNo, partyStatus, false);
   }
 
-  /** importer：看的人是导入这条孤儿付款的人（#161 复审）——标已处理、扣回都不给 */
+  /** importer：看的人是导入这条孤儿付款 / 比对记下这条孤儿成交的人（#161 复审、B7-5 ②）——标已处理、扣回、补加都不给 */
   static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb, String handleMethod,
       String refNo, String partyStatus, boolean importer) {
+    return actions(type, status, mine, customerId, crmAmount, cb, handleMethod, refNo, partyStatus, importer, false);
+  }
+
+  /** superAdmin：看的人是超管——孤儿成交只有超管能附说明标已处理（B7-5 ②，crm-review#76 🟡3） */
+  static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb, String handleMethod,
+      String refNo, String partyStatus, boolean importer, boolean superAdmin) {
     List<String> out = actionsOf(type, status, mine, customerId, crmAmount, cb, handleMethod, refNo, partyStatus);
-    if (importer) out.removeAll(List.of("close", "clawback"));
+    if (importer) out.removeAll(List.of("close", "clawback", "addBack")); // B7-5 ②：比对记下孤儿成交的人同样不给补加
+    if (ReconDiffs.RESTORE_ORPHAN_DEAL.equals(type) && !superAdmin) out.remove("close");
     return out;
   }
 
@@ -286,7 +295,7 @@ public class ReconDiffService {
     if (!ReconDiffs.PROCESSING.equals(status) || !mine) return out;
     out.add("release");
     if (canAcknowledge(type, customerId)) out.add("acknowledge");
-    if (canClose(type, cb, partyStatus, customerId)) out.add("close");
+    if (canClose(type, cb, partyStatus, customerId, crmAmount)) out.add("close");
     if (COMMISSION_TYPES.contains(type) && cb != null) out.add("clawback");
     // B6-4：TopUP 冲正从主钱包扣回（AC-04-55，调账只扣可用、不够记欠款，金额 = crm 入账额）；TopUP 缺单按实付补单入账（AC-04-01）
     if (ReconDiffs.TOPUP_REVERSED.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
@@ -294,6 +303,10 @@ public class ReconDiffService {
     // B7-5：恢复后孤儿付款从主钱包扣回（金额 = 付款金额，执行后才记欠款）；孤儿入金按实付补单入账（R-43-08）
     if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
     if (ReconDiffs.RESTORE_ORPHAN_DEPOSIT.equals(type) && customerId != null) out.add("makeup");
+    // B7-5 ②：恢复后孤儿成交按方向——MT5 加了钱（crm 金额正）从主钱包扣回，MT5 扣了钱（负）补加进主钱包；都走调账审批，审批通过才动钱
+    if (ReconDiffs.RESTORE_ORPHAN_DEAL.equals(type) && customerId != null && crmAmount != null && crmAmount.signum() != 0) {
+      out.add(crmAmount.signum() > 0 ? "clawback" : "addBack");
+    }
     // B6-5：出金退回后又付了——先改判已完成，改判后才能从主钱包扣回（R-05-16）
     if (ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(type) && customerId != null) {
       if (handleMethod == null) out.add("rejudge");
@@ -315,11 +328,13 @@ public class ReconDiffService {
    * 能核实后标已处理：crm 没有的账号；佣金类里不用扣回的（整笔一条没有扣回对象、没有佣金、成交量变大了）；
    * 同一 deal 号内容不同（可能影响佣金，但没有扣回 / 补算的路径，人工核实处理完后在这里标，#228 审查 🟡3）
    */
-  static boolean canClose(String type, ReconDiffs.Clawback cb, String partyStatus, Long customerId) {
+  static boolean canClose(String type, ReconDiffs.Clawback cb, String partyStatus, Long customerId, BigDecimal crmAmount) {
     // B7-5（#161 审查 🔴3）：孤儿付款只有"审核中后来变失败 / 拒绝 / 关闭"（最新导入的 TopUP 状态）才能附记录标已处理；已付 / 还没终态的只能扣回调账（双人审批）。
     // 例外：认不出客户的（customer_id 空，"待人工"，#161 🟡5）没有扣回对象、也没加限制，只能核实后附记录标已处理。
     // 孤儿到账 / 成交照旧可附记录标已处理（客户少拿钱，不撤限制以外的事）
     if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type)) return customerId == null || (partyStatus != null && ReconDiffs.PAYOUT_NOT_PAID.contains(partyStatus));
+    // B7-5 ②（#346 审查 crm-review#76 🟡3，主会话 01-01 定）：孤儿成交两个方向都只能走扣回 / 补加（两人审批），普通人员不能标已处理；
+    // 超管（第 92 条）可以附说明一个人标已处理（认不出客户的、核实后不用动钱的，不然一直挡着恢复确认和出金开关）——"谁能标"在 close 和列表里按超管再判
     return ReconDiffs.UNKNOWN_LOGIN.equals(type) || ReconDiffs.DEAL_CONFLICT.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null) || ReconDiffs.RESTORE_ORPHAN_TYPES.contains(type);
   }
 
@@ -371,6 +386,12 @@ public class ReconDiffService {
     }
     BigDecimal amount = r.partyAmount();
     if (amount == null || amount.signum() == 0) throw new BizException(409, "DIFF_METHOD", "这条差异没有 MT5 金额，不能认领");
+    // B7-5 ②：同一笔成交恢复后比对已经记成孤儿成交的，由那条扣回 / 补加；这里再认领就是同一笔两种处理，不给（只能核实后关闭）
+    Integer orphan = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE party=? AND diff_type=? AND ref_no=?", Integer.class,
+        ReconDiffs.PARTY_MT5, ReconDiffs.RESTORE_ORPHAN_DEAL, r.refNo());
+    if (orphan != null && orphan > 0) {
+      throw new BizException(409, "DIFF_METHOD", "这笔成交已经记成恢复后孤儿成交，请到那条差异扣回 / 补加；这条不用认领（放回后，下次比对 MT5 成交会自动关闭）");
+    }
     LocalDateTime now = ClockConfig.utc(clock);
     String txNo = docNo.next(FundTxType.MT5_BALANCE.docNoType(), ServerTime.serverDay(clock.instant()));
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
@@ -410,15 +431,18 @@ public class ReconDiffService {
     boolean payout = ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(r.type());
     // Amos 12-23："管理员一个人就可以做所有事情"——导入人不能处理、认不出客户要两人，这两条对管理员（超管，AdminContext#superAdmin）不适用，审计标"管理员单人完成"
     boolean admin = ctx.superAdmin();
-    if (payout && !admin && r.importedBy(ctx.staffId())) throw importerSelf();
-    if (payout && !canClose(r.type(), clawbackOf(r), r.partyStatus(), r.customerId())) throw paidOrphan(r.partyStatus());
-    if (!canClose(r.type(), clawbackOf(r), r.partyStatus(), r.customerId())) {
+    if (!admin && r.importedBy(ctx.staffId())) throw importerSelf(r.type()); // importedBy 只认孤儿付款 / 孤儿成交（B7-5 ②：比对的人同样不能处理）
+    if (payout && !canClose(r.type(), clawbackOf(r), r.partyStatus(), r.customerId(), r.crmAmount())) throw paidOrphan(r.partyStatus());
+    if (!canClose(r.type(), clawbackOf(r), r.partyStatus(), r.customerId(), r.crmAmount())) {
       throw new BizException(409, "DIFF_METHOD", "这类差异涉及钱，不能直接标已处理（成交差异请发起扣回调账）");
     }
+    boolean deal = ReconDiffs.RESTORE_ORPHAN_DEAL.equals(r.type());
+    if (deal && !admin) throw new BizException(409, "DIFF_METHOD", "恢复后孤儿成交只能发起扣回 / 补加调账（两人审批）；只有超级管理员可以附说明直接标已处理");
     if (payout && r.customerId() == null) return submitCloseReview(ctx, r, why);
     LocalDateTime now = ClockConfig.utc(clock);
     Map<String, Object> after = new java.util.LinkedHashMap<>(Map.of("status", ReconDiffs.DONE, "method", ReconDiffs.METHOD_CLOSE));
     if (admin && r.importedBy(ctx.staffId())) after.put("adminAlone", ADMIN_ALONE_IMPORTER);
+    if (deal) after.put("adminAlone", ADMIN_ALONE_DEAL);
     tx.executeWithoutResult(s -> {
       int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
               // 能不能标（不用扣回）在事务外按 ib_id、金额、成交量判（这几列写入后不变）；这里把关状态、领取人、类型
@@ -426,7 +450,9 @@ public class ReconDiffService {
               // 孤儿付款：认出客户、TopUP 最新状态是没付出去的、不是导入人（事务外判过，这里再把一次关：判完到写之间又导入成已付 / 换了导入人）。
               // 认不出客户的不走这里（提交复核）
               + " AND (diff_type<>? OR (customer_id IS NOT NULL AND party_status IN (" + String.join(",", java.util.Collections.nCopies(ReconDiffs.PAYOUT_NOT_PAID.size(), "?")) + ")"
-              + " AND (? OR ((recorded_by IS NULL OR recorded_by<>?) AND (party_status_by IS NULL OR party_status_by<>?)))))",
+              + " AND (? OR ((recorded_by IS NULL OR recorded_by<>?) AND (party_status_by IS NULL OR party_status_by<>?)))))"
+              // B7-5 ②（crm-review#76 🟡3）：孤儿成交只有超管能标（事务外判过，这里再把一次关）
+              + " AND (diff_type<>? OR ?)",
           closeArgs(id, ctx.staffId(), now, why, admin));
       if (n != 1) throw closeRefused(id, ctx.staffId(), admin);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "recon_diff", String.valueOf(id), "核实后标已处理对账差异", Map.of("status", ReconDiffs.PROCESSING),
@@ -437,6 +463,7 @@ public class ReconDiffService {
   }
 
   static final String ADMIN_ALONE_IMPORTER = "管理员单人完成（导入这条孤儿付款的也是本人）";
+  static final String ADMIN_ALONE_DEAL = "超管单人完成（恢复后孤儿成交附说明标已处理，不走扣回 / 补加，第 92 条）";
   static final String ADMIN_ALONE_REVIEW = "管理员单人完成（认不出客户的孤儿付款，不经第二人复核）";
 
   /** 认不出客户的孤儿付款：本人领取、处理中 → 处理中·等复核，建一张 ORPHAN_CLOSE 审批单（锁顺序：差异 → 审批单） */
@@ -498,6 +525,12 @@ public class ReconDiffService {
     return new BizException(409, "IMPORTER_SELF", "这条孤儿付款是你导入清单时记下的（或你最后改了它的 TopUP 状态），不能由你标已处理或发起扣回，请换一位同事处理");
   }
 
+  /** 按类型给话：孤儿成交是比对时记下的（B7-5 ②）；其余同 {@link #importerSelf()} */
+  static BizException importerSelf(String type) {
+    if (!ReconDiffs.RESTORE_ORPHAN_DEAL.equals(type)) return importerSelf();
+    return new BizException(409, "IMPORTER_SELF", "这条孤儿成交是你比对 MT5 成交时记下的，不能由你标已处理或发起扣回 / 补加，请换一位同事处理");
+  }
+
   static BizException paidOrphan(String partyStatus) {
     return new BizException(409, "DIFF_METHOD", "TopUP 上这笔付款的最新状态是「" + (partyStatus == null ? "未知" : partyStatus)
         + "」，不是失败 / 拒绝 / 关闭：已付的只能发起扣回调账（双人审批）；还在审核中的，等 TopUP 出终态后再导入一次清单");
@@ -510,6 +543,10 @@ public class ReconDiffService {
     if (!rows.isEmpty()) {
       Map<String, Object> m = rows.get(0);
       boolean mine = ReconDiffs.PROCESSING.equals(m.get("status")) && m.get("claimed_by") != null && ((Number) m.get("claimed_by")).longValue() == staffId;
+      if (mine && ReconDiffs.RESTORE_ORPHAN_DEAL.equals(m.get("diff_type")) && !admin && m.get("recorded_by") != null
+          && ((Number) m.get("recorded_by")).longValue() == staffId) {
+        return importerSelf(ReconDiffs.RESTORE_ORPHAN_DEAL);
+      }
       if (mine && ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(m.get("diff_type"))) {
         Long st = Long.valueOf(staffId);
         if (!admin && (st.equals(m.get("recorded_by") == null ? null : ((Number) m.get("recorded_by")).longValue())
@@ -534,6 +571,8 @@ public class ReconDiffService {
     a.add(admin);
     a.add(staffId);
     a.add(staffId);
+    a.add(ReconDiffs.RESTORE_ORPHAN_DEAL);
+    a.add(admin);
     return a.toArray();
   }
 

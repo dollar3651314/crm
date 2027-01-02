@@ -9,6 +9,7 @@
 # 主会话 2027-01-01 按 Amos 2026-12-24 授权批准资金第 4 条（crm-batch-b#1）：新增 TransferDupPickTest 客户 1（复核通过结算写只增表 wallet_ledger 删不掉，全类共用 1 个客户，员工和资金单已清理），见该 PR 正文"名单调高"一节。
 # 主会话 2027-01-01 依 Amos 2026-12-24 授权批准 crm-batch-b#1 通知第二步：新类 NoticeInTxRebateDbTest 客户 5（三条路共用一套 World；World 的 chain_quota、算佣的 perf_event 只增，客户删不掉），见该 PR 正文"名单调高（Amos 批准）"一节。
 # 主会话 2027-01-01 依 Amos 2026-12-24 授权批准 crm-batch-b#6（遗留 B7-4 ①）：新类 TransferChildRestoreDbTest 客户 1（钱包动账写只增表 wallet_ledger 删不掉，全类共用 1 个客户，资金单已清理），见该 PR 正文"名单调高"
+# 主会话依 Amos 12-24 授权批准 B7-5 ②：新类 RestoreOrphanDealTest 客户 1（真扣一次钱的用例，客户有只增的钱包流水删不掉），见该 PR 正文"名单调高（Amos 批准）"一节。
 app.crm.admin.auth.AdminDepositSwitchHttpTest staff=2
 app.crm.admin.auth.AdminKycTest customer=53 staff=62
 app.crm.admin.auth.AdminLoginTest staff=20
@@ -47,6 +48,7 @@ app.crm.admin.auth.RedisDownTest staff=2
 app.crm.admin.auth.Reset2faTest staff=16
 app.crm.admin.auth.RestoreCheckTest customer=19 staff=19 fund_tx=21
 app.crm.admin.auth.RestoreGateAdminHttpTest customer=1 staff=1
+app.crm.admin.auth.RestoreOrphanDealTest customer=1
 app.crm.admin.auth.RestoreOrphanTest customer=19 staff=50 fund_tx=22 fund_tx_active=3
 app.crm.admin.auth.RestoreStateTest staff=2
 app.crm.admin.auth.RoleAdminTest staff=30

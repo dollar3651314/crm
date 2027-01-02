@@ -7,7 +7,8 @@ import { at } from './CustomerPage';
 
 /**
  * 恢复核对页上的"恢复后孤儿差异"块（第 7 批 B7-5，R-43-08；ZJ-06 同恢复核对页）：
- * 导入 TopUP 付款清单（CSV 原文发给后端，后端比对、记差异、加限制）、比对到账；下面是孤儿差异（挡不挡确认由后端算好）和最近的导入。
+ * 导入 TopUP 付款清单（CSV 原文发给后端，后端比对、记差异、加限制）、比对到账、比对 MT5 成交（B7-5 ②：只读夜间链整天补拉的结果，
+ * 没拉完的天列出来，今天的要等明天夜间链跑完再比）；下面是孤儿差异（挡不挡确认由后端算好）和最近的导入。
  * 处理（领取、扣回、补单、附记录标已处理）在差异页做，这里只放链接。
  */
 interface Diff {
@@ -62,14 +63,19 @@ export function RestoreOrphanCard() {
     } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
 
-  const scan = async () => {
+  const scan = async (kind: 'arrivals' | 'deals') => {
     setError(''); setNote(''); setWarn('');
     setBusy(true);
     try {
-      const r = await api<ScanRes>(`${URL}/scan-arrivals`, {});
+      const r = await api<ScanRes>(`${URL}/scan-${kind}`, {});
       setData(r.page);
-      setNote(t('restoreCheck.orphan.scanned', { new: r.orphansNew, seen: r.orphansSeen }));
-      if (!r.complete) setWarn(t('restoreCheck.orphan.scanIncomplete', { days: r.incompleteDays.join('、') }));
+      if (kind === 'arrivals') {
+        setNote(t('restoreCheck.orphan.scanned', { new: r.orphansNew, seen: r.orphansSeen }));
+        if (!r.complete) setWarn(t('restoreCheck.orphan.scanIncomplete', { days: r.incompleteDays.join('、') }));
+      } else {
+        setNote(t('restoreCheck.orphan.dealsScanned', { new: r.orphansNew, seen: r.orphansSeen }));
+        if (!r.complete) setWarn(t('restoreCheck.orphan.dealsIncomplete', { days: r.incompleteDays.join('、') }));
+      }
     } catch (e) { setError(errorText(t, e, 'funds')); } finally { setBusy(false); }
   };
 
@@ -97,7 +103,8 @@ export function RestoreOrphanCard() {
             aria-label={t('restoreCheck.orphan.importBtn')}
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void onFile(f); }} />
         </label>
-        <Button onClick={() => void scan()} loading={busy} disabled={busy} data-testid="orphan-scan">{t('restoreCheck.orphan.scanBtn')}</Button>
+        <Button onClick={() => void scan('arrivals')} loading={busy} disabled={busy} data-testid="orphan-scan">{t('restoreCheck.orphan.scanBtn')}</Button>
+        <Button onClick={() => void scan('deals')} loading={busy} disabled={busy} data-testid="orphan-scan-deals">{t('restoreCheck.orphan.dealsBtn')}</Button>
       </Space>
       <Typography.Paragraph type="secondary">{t('restoreCheck.orphan.importHint')}</Typography.Paragraph>
       <Table<Diff> rowKey="id" size="small" pagination={false} scroll={{ x: true }} dataSource={data?.diffs ?? []}
