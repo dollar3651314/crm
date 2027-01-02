@@ -325,6 +325,7 @@ const TREND = Array.from({ length: 30 }, (_, i) => {
 const withPr2 = (span: string, over: object = {}) => ({
   ...LIVE,
   span,
+  range: { from: span === 'today' ? '2026-12-12' : span === '7d' ? '2026-12-06' : '2026-12-01', to: '2026-12-12' },
   cards: LIVE.cards.map((c, i) => ({ ...c, cur: span === 'today' ? c.value : ['700.00', '200.00', '500.00', '9'][i], prev: '1.00', changePct: ['12.4', '-4.1', null, '0.0'][i] })),
   trend: TREND,
   trendSum: { deposit: '22900.00', withdrawal: '1500.00', netDeposit: '21400.00', firstDeposits: 30 },
@@ -387,6 +388,7 @@ test('界面改版 PR2 看板切时间段：近 7 天 / 本月带 span 参数重
   await within(dash).findByTestId('dash-rebate', {}, LONG);
   expect(within(dash).getByTestId('dash-rebate')).not.toHaveTextContent('只含你名下客户');
   expect(within(dash).getByTestId('dash-span-today')).toHaveAttribute('aria-pressed', 'true');
+  expect(within(dash).getByTestId('range-hint')).toHaveTextContent('2026-12-12（服务器日）');
   const user = setupUser();
   await user.click(within(dash).getByTestId('dash-span-7d'));
   await waitFor(() => expect(within(dash).getByTestId('dash-deposit')).toHaveTextContent('近 7 天入金700.00USDT▲ 12.4% 较上一个 7 天'), LONG);
@@ -394,6 +396,7 @@ test('界面改版 PR2 看板切时间段：近 7 天 / 本月带 span 参数重
   expect(within(dash).getByTestId('dash-rebate')).toHaveTextContent('近 7 天返佣9,000.00USDT▲ 8900.0% 较上一个 7 天');
   await user.click(within(dash).getByTestId('dash-span-month'));
   await waitFor(() => expect(within(dash).getByTestId('dash-deposit')).toHaveTextContent('本月入金700.00USDT▲ 12.4% 较上月同期'), LONG);
+  expect(within(dash).getByTestId('range-hint')).toHaveTextContent('2026-12-01 ~ 2026-12-12（服务器日）');
   expect(within(dash).getByTestId('dash-span-month')).toHaveAttribute('aria-pressed', 'true');
   expect(f.mock.calls.map(([u]) => u).filter((u) => String(u).startsWith(DASH))).toEqual([DASH, `${DASH}?span=7d`, `${DASH}?span=month`]);
 });
@@ -452,4 +455,16 @@ test('PR1b 迷你趋势（review 🟢3）：入金、出金、净入金各画自
   expect(d('deposit')).toMatch(/^M0\.00,26\.00(L[\d.]+,[\d.]+){6}$/);
   expect(d('withdrawal')).toMatch(/^M0\.00,2\.00/);
   expect(within(dash).queryByTestId('dash-registrations-spark')).toBeNull();
+});
+
+test('界面改版 PR2 看板空数据：有权限但这一段是 0 → 照写 0.00，下面写"今天还没有入金 / 返佣"；不是 0 的卡不写', async () => {
+  const zero = withPr2('today', { rebate: { today: '0.00', cur: '0.00', prev: '0.00', changePct: null } });
+  zero.cards = zero.cards.map((c) => (c.key === 'deposit' ? { ...c, value: '0.00', cur: '0.00', changePct: null } : c));
+  loggedIn({ [TODOS]: () => json({ items: [], now: NOW }), [DASH]: () => json(zero) }, { ...ME, perms: ['ZJ-02'] });
+  renderAt('/home');
+  const dash = await screen.findByTestId('home-dash', {}, LONG);
+  await within(dash).findByTestId('dash-rebate', {}, LONG);
+  expect(within(dash).getByTestId('dash-deposit')).toHaveTextContent('今天入金0.00USDT— 较昨日全天今天还没有入金');
+  expect(within(dash).getByTestId('dash-rebate-none')).toHaveTextContent('今天还没有返佣');
+  expect(within(dash).queryByTestId('dash-withdrawal-none')).toBeNull();
 });

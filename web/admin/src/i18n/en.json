@@ -782,7 +782,21 @@
     "mixNote": "Approvals you can claim; the total matches the Approvals badge",
     "mixGo": "Go to approvals",
     "mixEmpty": "No approvals waiting to be claimed",
-    "mixAria": "{{n}} pending approvals by type"
+    "mixAria": "{{n}} pending approvals by type",
+    "rangeHint": "{{from}} ~ {{to}} (server days)",
+    "rangeDay": "{{d}} (server day)",
+    "none": {
+      "today": "No {{what}} today yet",
+      "7d": "No {{what}} in the last 7 days yet",
+      "month": "No {{what}} this month yet"
+    },
+    "what": {
+      "deposit": "deposits",
+      "withdrawal": "withdrawals",
+      "netDeposit": "net deposits",
+      "registrations": "registrations",
+      "rebate": "rebates"
+    }
   },
   "list": {
     "range": "Date range",

@@ -782,7 +782,21 @@
     "mixNote": "你能领取的审批单，按类型；合计和审批中心角标一致",
     "mixGo": "去审批中心",
     "mixEmpty": "没有待领取的审批单",
-    "mixAria": "待审批 {{n}} 张，按类型分布"
+    "mixAria": "待审批 {{n}} 张，按类型分布",
+    "rangeHint": "{{from}} ~ {{to}}（服务器日）",
+    "rangeDay": "{{d}}（服务器日）",
+    "none": {
+      "today": "今天还没有{{what}}",
+      "7d": "近 7 天还没有{{what}}",
+      "month": "本月还没有{{what}}"
+    },
+    "what": {
+      "deposit": "入金",
+      "withdrawal": "出金",
+      "netDeposit": "净入金",
+      "registrations": "新注册",
+      "rebate": "返佣"
+    }
   },
   "list": {
     "range": "日期范围",

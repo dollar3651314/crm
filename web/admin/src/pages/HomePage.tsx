@@ -109,6 +109,7 @@ interface Dashboard {
   days?: DashDay[];
   /** 以下界面改版 PR2 新增（没有就不显示那一块） */
   span?: Span;
+  range?: { from: string; to: string };
   trend?: DashDay[];
   trendSum?: { deposit: string; withdrawal: string; netDeposit: string; firstDeposits: number };
   rebate?: { today: string; cur: string; prev: string; changePct: string | null };
@@ -116,6 +117,9 @@ interface Dashboard {
   approvalMix?: ApprovalSlice[];
   approvalTotal?: number;
 }
+
+/** 有数而且是 0（"0.00"、"0"）：卡片下面写"今天还没有 ×××"（需求说明后端展示项 0.7）；null / 取不到不算 */
+const isZero = (v: string | null | undefined) => v !== null && v !== undefined && v !== '' && Number(v) === 0;
 
 /** 金额千分位两位小数（"-1234.5" → "-1,234.50"）；不是数字原样给 */
 export function money(v: string | null | undefined): string {
@@ -297,6 +301,9 @@ function DashboardFrame() {
           {t('home.dashNote')}
         </span>
         <span className="dash-tools">
+          {spanned && d?.range && (
+            <span className="subtle" data-testid="range-hint">{d.range.from === d.range.to ? t('home.rangeDay', { d: d.range.from }) : t('home.rangeHint', { from: d.range.from, to: d.range.to })}</span>
+          )}
           {(spanned || span !== 'today') && (
             <span className="seg" role="group" aria-label={t('home.spanAria')}>
               {SPANS.map((s) => (
@@ -322,6 +329,7 @@ function DashboardFrame() {
                   <small>{unit(c.key)}</small>
                 </div>
                 {d?.ready && <Change pct={c.changePct} span={span} testId={`dash-${c.key}-chg`} />}
+                {spanned && d?.ready && isZero(value(c)) && <div className="d" data-testid={`dash-${c.key}-none`}>{t(`home.none.${span}`, { what: t(`home.what.${c.key}`) })}</div>}
                 <div className="d" data-testid={`dash-${c.key}-7d`}>{sub(c)}</div>
                 {d?.ready && d.days && <Spark days={d.days} k={c.key} />}
               </div>
@@ -334,6 +342,7 @@ function DashboardFrame() {
                   <small>{t('home.unitUsd')}</small>
                 </div>
                 <Change pct={d.rebate.changePct} span={span} testId="dash-rebate-chg" />
+                {isZero(span === 'today' ? d.rebate.today : d.rebate.cur) && <div className="d" data-testid="dash-rebate-none">{t(`home.none.${span}`, { what: t('home.what.rebate') })}</div>}
                 <div className="d">{t('home.rebateNote')}{ownOnly ? ` · ${t('home.scopeOwn')}` : ''}</div>
               </div>
             )}
