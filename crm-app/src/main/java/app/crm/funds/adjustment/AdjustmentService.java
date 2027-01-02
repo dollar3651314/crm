@@ -161,7 +161,9 @@ public class AdjustmentService implements AdjustmentOps {
     // 审批摘要：客户没有姓名时用客户号（crm-sysparam-fix#1 第 3 项，回归 R4 看到"null · +10.00"）
     String summary = customer.auditName() + " · " + (ADD.equals(dir) ? "+" : "-") + amt.setScale(2).toPlainString() + " · " + why;
     if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
-    String payload = "{\"direction\":\"" + dir + "\",\"source\":\"" + src + "\",\"customerId\":" + customerId + "}";
+    // crm-batch-b#7：从差异发起的带上差异编号（建单后不变），审批处理器锁差异、判"导入 / 记录这条差异的人不能审"用（锁顺序：客户行 → 对账差异 → 资金单）
+    String payload = "{\"direction\":\"" + dir + "\",\"source\":\"" + src + "\",\"customerId\":" + customerId
+        + (reconDiffId == null ? "" : ",\"reconDiffId\":" + reconDiffId) + "}";
     final String summaryFinal = summary;
     return tx.execute(s -> {
       // 第 6 批 B6-3：从差异发起时第一句是差异的条件更新（只有本人领取的、处理中的才行），锁顺序 差异 → 调账资金单 → 审批单；

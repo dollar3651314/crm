@@ -788,6 +788,85 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     assertThat(diffStatus(d)).isEqualTo("PROCESSING");
   }
 
+  /** 审批被拒前后核副作用（crm-batch-b#7）：这位员工名下的审计条数、审批单状态 / 领取人、调账单状态、差异状态 */
+  List<Object> approvalSnap(Who by, long aid, long adj, long d) {
+    List<Object> out = new java.util.ArrayList<>();
+    out.add(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", by.id()));
+    out.add(String.valueOf(jdbc.queryForMap("SELECT status, claimed_by FROM approval WHERE id = ?", aid)));
+    out.add(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, adj));
+    out.add(diffStatus(d));
+    return out;
+  }
+
+  @Test
+  @DisplayName("crm-batch-b#7（#355 审查 🟡2）：导入孤儿付款的人（非管理员）不能审它的扣回调账——领取、通过、驳回都 409 IMPORTER_SELF（什么都不改、不记审计），"
+      + "列表置灰；另一位同事能审。管理员自己导入的能自己审，审计标管理员单人完成")
+  void importerCannotApproveClawback() throws Exception {
+    // 本用例造的行用例结束就删（恢复待确认，调账审批通过停在已通过·等执行、不动钱，都删得掉；本类的存量名单不调高）
+    app.crm.arch.LeftoverRowsGuard.Marks marks = app.crm.arch.TestRows.mark();
+    try {
+      importerCannotApproveClawbackBody();
+    } finally {
+      app.crm.arch.TestRows.deleteDeletableSince(marks);
+    }
+  }
+
+  void importerCannotApproveClawbackBody() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    Who f2 = who("fn", "财务F2");
+    Who imp = who("fn", "财务导入");
+    Who sa = who("sa", "超管");
+    long c = customer("0"); // 不充值：钱包没有只增的流水，客户行删得掉
+    usedAddress(c);
+    restore();
+    FakeTopUp.Withdrawal x = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("25.00"), String.valueOf(c), "WDR-AP-1", "completed",
+        point.plus(Duration.ofMinutes(3)));
+    importCsv(imp, "ap.csv", TOPUP.exportWithdrawalsCsv());
+    long d = diffId(x.no);
+    post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
+    long adj = body(post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no(c), "walletKind", "MAIN", "direction", "SUBTRACT",
+        "amount", new BigDecimal("25.00"), "source", "CLAWBACK", "reconDiffId", d, "reason", "扣回")).andExpect(status().isOk())).get("id").asLong();
+    long aid = jdbc.queryForObject("SELECT id FROM approval WHERE type = 'ADJUSTMENT' AND ref_id = ?", Long.class, String.valueOf(adj));
+
+    List<Object> s0 = approvalSnap(imp, aid, adj, d);
+    post("/api/admin/approvals/" + aid + "/claim", imp).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
+    assertThat(approvalSnap(imp, aid, adj, d)).as("领取被拒：什么都不改").isEqualTo(s0);
+    jdbc.update("UPDATE approval SET status = 'CLAIMED', claimed_by = ?, claimed_by_name = ?, claimed_at = ? WHERE id = ?", imp.id(), "财务导入",
+        java.sql.Timestamp.valueOf(LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC)), aid);
+    List<Object> s1 = approvalSnap(imp, aid, adj, d);
+    post("/api/admin/approvals/" + aid + "/approve", imp).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
+    post("/api/admin/approvals/" + aid + "/reject", imp, Map.of("reason", "自己导入自己驳")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("IMPORTER_SELF"));
+    assertThat(approvalSnap(imp, aid, adj, d)).as("通过、驳回被拒：什么都不改").isEqualTo(s1);
+    jdbc.update("UPDATE approval SET status = 'PENDING', claimed_by = NULL, claimed_by_name = NULL, claimed_at = NULL WHERE id = ?", aid);
+    boolean seen = false;
+    for (JsonNode it : getOk("/api/admin/approvals?tab=all", imp).path("rows")) {
+      if (it.path("id").asLong() == aid) {
+        seen = true;
+        assertThat(it.path("canAct").asBoolean()).isFalse();
+        assertThat(it.path("why").asString()).isEqualTo("IMPORTER_SELF");
+      }
+    }
+    assertThat(seen).as("导入人在列表里看得到这张单").isTrue();
+    post("/api/admin/approvals/" + aid + "/claim", f2).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", f2).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, adj)).isNotEqualTo("PENDING");
+
+    // 管理员自己导入的另一笔：别人发起扣回，管理员自己领取、通过，审计标管理员单人完成
+    FakeTopUp.Withdrawal y = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("6.00"), String.valueOf(c), "WDR-AP-2", "completed",
+        point.plus(Duration.ofMinutes(4)));
+    importCsv(sa, "ap2.csv", TOPUP.exportWithdrawalsCsv());
+    long dy = diffId(y.no);
+    post(DIFFS + "/" + dy + "/claim", f1).andExpect(status().isOk());
+    long adjY = body(post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no(c), "walletKind", "MAIN", "direction", "SUBTRACT",
+        "amount", new BigDecimal("6.00"), "source", "CLAWBACK", "reconDiffId", dy, "reason", "扣回")).andExpect(status().isOk())).get("id").asLong();
+    long aidY = jdbc.queryForObject("SELECT id FROM approval WHERE type = 'ADJUSTMENT' AND ref_id = ?", Long.class, String.valueOf(adjY));
+    post("/api/admin/approvals/" + aidY + "/claim", sa).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aidY + "/approve", sa).andExpect(status().isOk());
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'"
+        + " AND CAST(after_json AS CHAR) LIKE '%审批的这张调账是从本人导入 / 记下的差异发起的%'", String.valueOf(aidY))).isEqualTo(1);
+  }
+
   @Test
   @DisplayName("B7-5 #161 复审 / Amos 12-23 管理员一个人就可以做所有事情：超管自己导入、自己标已处理（认得出的）、认不出客户的不经复核直接已处理，审计标管理员单人完成")
   void adminAloneCompletes() throws Exception {
