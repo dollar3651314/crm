@@ -24,6 +24,10 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>相邻两条样本变化 &gt; 30 秒 → 高级提醒（红，{@link #JUMP}），算佣暂停。</li>
  * </ul>
  * 不刷屏：同一类还有没处理的提醒，或 {@link #REPEAT_MINUTES} 分钟内发过，就不再发。暂停算佣本身不存状态，B5-2 每轮调 {@link ClockHealth#check()}。
+ * <p>crm-ops#2：① 条件消失就自动关（同 B6-7"恢复就清"）：样本恢复 → 关"取样中断"，偏差回到 60 秒内 → 关"偏差超过 60 秒"，相邻两次一致 → 关"突变"；
+ * 关的是还待处理的那条（{@code status} 改 ACK、{@code ack_by} 空 = 系统自动关），不改正文。原来一直不关，测试服 01-01 14:08 那条"最近一条样本 13:50:55"
+ * 在样本早已恢复后还挂着，被当成"取样一直中断"。② "取样中断"的正文按当时算佣实际停没停写：样本旧了本身不停算佣，但最后两条样本偏差太大或跳变时
+ * 算佣是停着的（要等新样本），原来一律写"算佣不暂停"。
  * <p>邮件（说明书 32 的 E-40"时钟偏差异常、暂停算佣 → 提醒邮箱：高级，立即发"）：每写一条提醒，同一事务里立即给提醒邮箱"MT5 异常"那一类发一封
  * （模板 {@code CLOCK_ALERT}，{@link TemplateMailer#alertList}），记 {@code mt_alert.mailed_at}；不重发的规则和站内提醒同一条（没写提醒就不发信）。
  * 红的两种标"高级"；旧标"普通"【推断：E-40 只写了"时钟偏差异常"，10.5 对旧只说"发提醒"、对另两种说"发高级提醒"】，也立即发——
@@ -58,22 +62,54 @@ class ClockAlerts {
     ClockHealth.Status s = health.check();
     if (s.stale()) {
       String since = s.latestAtUtc() == null ? "一条样本都没有" : "最近一条样本取于 " + s.latestAtUtc() + "（UTC）";
+      String sinceEn = s.latestAtUtc() == null ? "no sample yet" : "last at " + s.latestAtUtc() + " UTC";
+      String calcZh = s.calcPaused() ? "算佣现在是暂停的：最后两条样本" + pauseWhyZh(s) + "，要取到新样本、且偏差在 60 秒内、连续两次一致才自动接着算"
+          : "算佣不暂停";
+      String calcEn = s.calcPaused() ? "commission calculation is paused: the last two samples " + pauseWhyEn(s)
+          + "; it resumes once new samples are within 60 s and two in a row agree" : "commission calculation continues";
       raise("MEDIUM", STALE, "MT5 时钟取样中断", "MT5 clock sampling stopped",
-          "超过 10 分钟没取到 MT5 时钟样本（" + since + "）。生效时刻照常用最后一次测得的偏差，算佣不暂停；请检查网关和 MT5 连接。",
-          "No MT5 clock sample for over 10 minutes (" + (s.latestAtUtc() == null ? "no sample yet" : "last at " + s.latestAtUtc() + " UTC")
-              + "). Effective times keep using the last skew; commission calculation continues. Check the gateway and MT5 connection.");
+          "超过 10 分钟没取到 MT5 时钟样本（" + since + "）。生效时刻照常用最后一次测得的偏差，" + calcZh + "；请检查网关和 MT5 连接。取到新样本后这条提醒自动关闭。",
+          "No MT5 clock sample for over 10 minutes (" + sinceEn + "). Effective times keep using the last skew; " + calcEn
+              + ". Check the gateway and MT5 connection. This alert closes itself once a new sample arrives.");
+    } else {
+      resolve(STALE);
     }
     if (s.skewTooLarge()) {
       raise("HIGH", SKEW, "MT5 时钟偏差超过 60 秒，算佣已暂停", "MT5 clock skew over 60 s, commission paused",
           "MT5 时钟和 crm 时钟相差 " + s.skewMs() + " 毫秒（超过 60 秒）。算佣已暂停（审批不暂停），偏差回到 60 秒内且连续两次样本一致后自动从游标接着算。",
           "MT5 clock differs from crm by " + s.skewMs() + " ms (over 60 s). Commission calculation is paused (approvals are not); it resumes from the cursor once two consecutive samples agree within 60 s.");
+    } else {
+      resolve(SKEW);
     }
     if (s.jumped()) {
       raise("HIGH", JUMP, "MT5 时钟偏差突变超过 30 秒，算佣已暂停", "MT5 clock skew jumped over 30 s, commission paused",
           "相邻两次时钟样本的偏差变化了 " + s.jumpMs() + " 毫秒（超过 30 秒）。算佣已暂停（审批不暂停），连续两次样本一致后自动从游标接着算。",
           "Clock skew changed by " + s.jumpMs() + " ms between two consecutive samples (over 30 s). Commission calculation is paused (approvals are not); it resumes from the cursor once two consecutive samples agree.");
+    } else {
+      resolve(JUMP);
     }
     return s;
+  }
+
+  private static String pauseWhyZh(ClockHealth.Status s) {
+    if (s.skewTooLarge()) return "偏差 " + s.skewMs() + " 毫秒（超过 60 秒）";
+    return "相差 " + s.jumpMs() + " 毫秒（超过 30 秒）";
+  }
+
+  private static String pauseWhyEn(ClockHealth.Status s) {
+    if (s.skewTooLarge()) return "show a skew of " + s.skewMs() + " ms (over 60 s)";
+    return "differ by " + s.jumpMs() + " ms (over 30 s)";
+  }
+
+  /** 条件已经消失：这一类还待处理的那条改成已处理（ack_by 空 = 系统自动关）；关了返回 true */
+  boolean resolve(String category) {
+    // 先普通读出待处理的 id，再按主键逐条改（带 status = 'OPEN'，期间被人处理掉的改 0 行）：不按非唯一列加锁（check-lock-index，#223）
+    int n = 0;
+    for (Long id : jdbc.queryForList("SELECT id FROM mt_alert WHERE category = ? AND status = 'OPEN'", Long.class, category)) {
+      n += jdbc.update("UPDATE mt_alert SET status = 'ACK', ack_by = NULL, ack_at = ? WHERE id = ? AND status = 'OPEN'", ClockConfig.utc(clock), id);
+    }
+    if (n > 0) log.info("时钟告警（{}）条件已消失，自动关闭 {} 条", category, n);
+    return n > 0;
   }
 
   /** 同类有没处理的、或 REPEAT_MINUTES 内发过的就不发；发了返回 true */

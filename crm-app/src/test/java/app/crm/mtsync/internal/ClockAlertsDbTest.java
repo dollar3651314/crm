@@ -166,6 +166,75 @@ class ClockAlertsDbTest {
     assertThat(mails()).hasSize(1);
   }
 
+  String body(String category) {
+    return jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE category = ? ORDER BY id DESC LIMIT 1", String.class, category);
+  }
+
+  Map<String, Object> row(String category) {
+    return jdbc.queryForMap("SELECT status, ack_by, ack_at FROM mt_alert WHERE category = ? ORDER BY id DESC LIMIT 1", category);
+  }
+
+  @Test
+  @DisplayName("crm-ops#2 取样中断：正文按算佣实际停没停写（样本正常时写不暂停）；取到新样本后自动关（ACK、ack_by 空 = 系统关、ack_at = 现在），不再挂着旧的最近样本时刻")
+  void 取样中断自动关() {
+    sample(T0.minus(Duration.ofMinutes(11)), 2000);
+    assertThat(alerts.check().stale()).isTrue();
+    assertThat(body(ClockAlerts.STALE)).contains("最近一条样本取于 2026-12-09T07:49").contains("算佣不暂停").contains("取到新样本后这条提醒自动关闭")
+        .doesNotContain("算佣现在是暂停的");
+    clock.set(T0.plusSeconds(60));
+    alerts.check();
+    assertThat(row(ClockAlerts.STALE)).as("还旧：不关").containsEntry("status", "OPEN");
+    sample(T0.plusSeconds(90), 2100);
+    clock.set(T0.plusSeconds(100));
+    assertThat(alerts.check().stale()).isFalse();
+    Map<String, Object> r = row(ClockAlerts.STALE);
+    assertThat(r).containsEntry("status", "ACK");
+    assertThat(r.get("ack_by")).as("系统自动关，不记人").isNull();
+    assertThat(r.get("ack_at")).isEqualTo(LocalDateTime.ofInstant(T0.plusSeconds(100), ZoneOffset.UTC));
+    assertThat(clockAlerts()).hasSize(1);
+    assertThat(mails()).as("自动关不发信").hasSize(1);
+    // 人处理过的不动：再判一次（样本正常）不改别人确认的那条
+    jdbc.update("UPDATE mt_alert SET ack_by = 7, ack_at = ? WHERE category = ?", LocalDateTime.of(2026, 12, 9, 8, 1), ClockAlerts.STALE);
+    clock.set(T0.plusSeconds(130));
+    alerts.check();
+    assertThat(row(ClockAlerts.STALE)).containsEntry("status", "ACK").containsEntry("ack_at", LocalDateTime.of(2026, 12, 9, 8, 1));
+    assertThat(((Number) row(ClockAlerts.STALE).get("ack_by")).longValue()).isEqualTo(7L);
+  }
+
+  @Test
+  @DisplayName("crm-ops#2 取样中断时最后两条样本跳变（算佣停着）：正文写算佣现在是暂停的和原因，不写\"算佣不暂停\"；偏差太大同理")
+  void 取样中断且算佣停着() {
+    sample(T0.minus(Duration.ofMinutes(13)), 1_000);
+    sample(T0.minus(Duration.ofMinutes(12)), 40_000);
+    ClockHealth.Status s = alerts.check();
+    assertThat(s.stale() && s.calcPaused()).isTrue();
+    assertThat(body(ClockAlerts.STALE)).contains("算佣现在是暂停的：最后两条样本相差 39000 毫秒（超过 30 秒）").doesNotContain("算佣不暂停");
+    assertThat(jdbc.queryForObject("SELECT body_en FROM mt_alert WHERE category = ?", String.class, ClockAlerts.STALE))
+        .contains("commission calculation is paused: the last two samples differ by 39000 ms").doesNotContain("continues");
+    clean();
+    setUp();
+    sample(T0.minus(Duration.ofMinutes(12)), -61_000);
+    alerts.check();
+    assertThat(body(ClockAlerts.STALE)).contains("最后两条样本偏差 -61000 毫秒（超过 60 秒）").doesNotContain("算佣不暂停");
+  }
+
+  @Test
+  @DisplayName("crm-ops#2 偏差太大、跳变的红提醒：条件消失（算佣已恢复）就自动关，不再挂着\"算佣已暂停\"；条件还在不关")
+  void 红提醒自动关() {
+    sample(T0.minusSeconds(120), -61_000);
+    alerts.check();
+    sample(T0.minusSeconds(60), 0);
+    assertThat(alerts.check().jumped()).as("-61 秒 → 0：偏差回到 60 秒内，但跳变了 61 秒").isTrue();
+    assertThat(row(ClockAlerts.SKEW)).containsEntry("status", "ACK");
+    assertThat(row(ClockAlerts.JUMP)).as("跳变还在：不关").containsEntry("status", "OPEN");
+    sample(T0, 500);
+    assertThat(alerts.check().calcPaused()).isFalse();
+    assertThat(row(ClockAlerts.JUMP)).containsEntry("status", "ACK");
+    assertThat(row(ClockAlerts.JUMP).get("ack_by")).isNull();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category IN (?, ?, ?) AND status = 'OPEN'", Long.class, ClockAlerts.STALE, ClockAlerts.SKEW,
+        ClockAlerts.JUMP)).isZero();
+  }
+
   @Test
   @DisplayName("crm-proto-gap-2 新 15：时钟告警记下发给\"MT5 异常\"那一类；一直没处理，满 24 小时再发一封\"已经 1 天没确认\"给这一类（不发对账类）")
   void remindClockAlert() {

@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
  * 发运营 + Amos（同"夜间任务链没做完"，{@link MonitorRules#OPS_AMOS}）；跑成一轮就自动关。起算点取"最近一次跑成"和"这个进程第一轮该跑的时刻（启动 + 首轮延迟）"里晚的那个。
  * <p>由 {@link MonitorJob} 每分钟调一次。调度器有 4 个线程（crm-batch-b#1，crm-sync-stale-1 第 6 条）：某个任务<b>卡住</b>时运行监控照跑，这一项报得出来。
  * 正文按任务最近一次"开始"（{@link JobRuns#begin}）分三种说法：这一轮开始超过 {@link #STUCK_CYCLES} 个间隔还没跑完 → "卡住或很慢"；
- * 最近一轮开始得不久 → "多半每一轮都出错"；这次启动后一轮都没开始 → "没接上调度器或调度器停了"。4 个线程全被卡住时这一项也报不出，靠外部心跳兜底。
+ * 最近一轮开始得不久且被挡住（{@link JobRuns#blocked}，例如算佣遇时钟告警暂停，crm-ops#2）→ 照挡住的原因写；最近一轮开始得不久 → "多半每一轮都出错"；这次启动后一轮都没开始 → "没接上调度器或调度器停了"。4 个线程全被卡住时这一项也报不出，靠外部心跳兜底。
  * 一轮里只有个别单子失败的不报（见 {@link JobRuns} 的"跑成"）。
  */
 @Component
@@ -87,6 +87,10 @@ class JobStaleCheck {
       String at = LocalDateTime.ofInstant(begin.get(), ZoneOffset.UTC).withNano(0) + " UTC";
       whyZh = "这一轮从 " + at + " 开始，到现在还没跑完：卡住或很慢（多半在等 MT5、TopUP 等外部回话或数据库锁）。请查 crm-app 日志和线程（crm-job-）";
       whyEn = "The current run started at " + at + " and has not finished: stuck or very slow (most likely waiting on MT5, TopUP or a database lock). Check the crm-app log and the crm-job- threads";
+    } else if (runs.lastBlocked(j.name()).filter(b -> !b.at().isBefore(begin.get())).isPresent()) {
+      JobRuns.Blocked b = runs.lastBlocked(j.name()).get();
+      whyZh = "每一轮都被挡住、什么都没做：" + b.zh();
+      whyEn = "Every run is blocked and does nothing: " + b.en();
     } else {
       whyZh = "多半是每一轮都出错。请查 crm-app 日志里这个任务的报错";
       whyEn = "It is most likely failing every run. Check the crm-app log for this job";
