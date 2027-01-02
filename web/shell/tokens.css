@@ -1,66 +1,70 @@
-/* 设计 token：原样取自原型 v6（agents 仓库 项目/crm/D-产品1.0/原型/内部后台.html 第 11～72 行，
-   两个原型共用同一套；外部门户、内部后台都引这一份）。改颜色先改原型，再同步这里。
-   例外（crm-sticky-tabs#2，Amos 2026-12-30 原话"同意改成 实底"）：--top-bg 由原型的半透明（毛玻璃）改成实底（同 --bg），滚动时顶栏后面的内容不透出来；e2e sticky-head-layout 断言 alpha = 1；
-   --tab-bg（门户手机底部导航）同样改成实底（颜色同原来去掉透明度，crm-sticky-tabs#3，Amos 2026-12-30 原话"底部导航也改成实底"）。不加载外部字体（字体栈里排在后面的系统字体兜底）。 */
-/* ===== B 夜航（12-09 第 8 轮）：只换外观，类名和交互不动 ===== */
-/* 品牌色占位：只改 --brand 这一个变量，其余品牌相关的颜色都从它算出来 */
+/* 设计 token：B 浅色机构金融风（crm-ui-refresh#3，Amos 2027-01-02 选定"b 浅色风格"）。值取自 agents 仓库
+   项目/crm/D-产品1.0/界面改版/改版需求说明-前端.md 第 2 节（浅色 / 深色两列）；外部门户、内部后台都引这一份，变量名不改。
+   改颜色要同时改两端的 theme.ts（antd 主题，同一份）。
+   --top-bg（顶栏）、--tab-bg（门户手机底部导航）必须是实底（crm-sticky-tabs#2 / #3，Amos 2026-12-30"同意改成 实底""底部导航也改成实底"；e2e sticky-head-layout 断言 alpha = 1）。
+   --gold 当文字用 #8C6418（白底 5.31）；不加载外部字体（字体栈里排在后面的系统字体兜底）。
+   新加的 --side-active-text：侧栏选中项的字色（浅色侧栏改成浅蓝底 + 蓝字）。 */
 :root{
-  --brand:#2dd4bf;
   --sans:"Inter","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
-  --display:"Inter Tight","Inter","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
-  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --bg:#f4f2ec;--s1:#fffdf8;--s2:#f3f0e8;--s3:#e9e4d8;--border:rgba(18,26,43,.2);--hair:rgba(18,26,43,.09);
-  --text:#111a2b;--muted:#38425a;--subtle:#5b6479;
-  --accent:color-mix(in oklab,var(--brand) 60%,#000);
-  --primary:var(--accent);--primary-bg:var(--accent);--on-primary:#ffffff;--primary-soft:color-mix(in srgb,var(--brand) 15%,#fffdf8);--link:var(--accent);
-  --ok:#047857;--ok-bg:#e3f3ec;--warn:#9a5b05;--warn-bg:#fbf1dc;--danger:#be123c;--danger-bg:#fbe9ee;--badge-bg:#be123c;--info:#1d4ed8;--info-bg:#e8eefc;
-  --unk:#6d28d9;--unk-bg:#efe9fb;--neutral-bg:#ebe7dc;--gold:#8a5d0c;
+  --display:"Inter","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --mono:"JetBrains Mono","SF Mono","Roboto Mono",ui-monospace,Menlo,Consolas,monospace;
+  --brand:#1F4FD1;
+  --bg:#F4F6FA;--s1:#FFFFFF;--s2:#F7F9FC;--s3:#EEF1F6;--border:#DDE2EA;--hair:#EBEEF3;
+  --text:#0F1B2D;--muted:#3A4656;--subtle:#5B6677;
+  --accent:#1F4FD1;
+  --primary:#1F4FD1;--primary-bg:#1F4FD1;--on-primary:#FFFFFF;--primary-soft:#EEF3FF;--link:#1F4FD1;
+  --ok:#05663F;--ok-bg:#E7F6EF;--warn:#8A4705;--warn-bg:#FDF1E2;--danger:#B0213B;--danger-bg:#FDECEF;--badge-bg:#D92D4B;--info:#1A43B3;--info-bg:#EEF3FF;
+  --unk:#6d28d9;--unk-bg:#efe9fb;--neutral-bg:#F0F2F5;--gold:#8C6418;
   --proto:#0b111d;--proto-text:#dbe3ef;
-  --shadow:0 1px 0 rgba(255,255,255,.8) inset,0 1px 2px rgba(18,26,43,.05),0 8px 24px -12px rgba(18,26,43,.12);
-  --shadow-pop:0 20px 48px -12px rgba(18,26,43,.3);
-  --side-bg:#0e1726;--side-border:rgba(255,255,255,.06);--side-text:#eef2f8;--side-text-2:#b4bfd1;--side-text-3:#8592aa;--side-hover:rgba(255,255,255,.06);
-  --side-active-bg:color-mix(in srgb,var(--brand) 15%,transparent);--side-accent:color-mix(in oklab,var(--brand) 82%,#fff);
-  --top-bg:#f4f2ec;--tab-bg:#fffdf8;
-  --hero-bg:linear-gradient(100deg,color-mix(in srgb,var(--brand) 16%,#fffdf8) 0%,#fffdf8 62%);--hero-border:color-mix(in srgb,var(--brand) 32%,transparent);
-  --th-bg:#f7f4ed;--row-hover:color-mix(in srgb,var(--brand) 7%,transparent);
-  --glow1:color-mix(in srgb,var(--brand) 9%,transparent);--glow2:rgba(192,138,43,.06);--card-hi:rgba(255,255,255,0);
-  --c1:color-mix(in oklab,var(--brand) 70%,#000);--c2:#b7811f;--grid:rgba(18,26,43,.08);
-  --logo-bg:linear-gradient(135deg,color-mix(in oklab,var(--brand) 85%,#fff),color-mix(in oklab,var(--brand) 62%,#000));--logo-fg:#04201c;
+  --shadow:0 1px 2px rgba(16,24,40,.05);
+  --shadow-pop:0 12px 32px rgba(16,24,40,.12);
+  --side-bg:#FFFFFF;--side-border:#DDE2EA;--side-text:#0F1B2D;--side-text-2:#3A4656;--side-text-3:#5B6677;--side-hover:#F5F8FF;
+  --side-active-bg:#EEF3FF;--side-active-text:#1F4FD1;--side-accent:#1F4FD1;
+  --top-bg:#F4F6FA;--tab-bg:#FFFFFF;
+  --hero-bg:linear-gradient(100deg,#EEF3FF 0%,#FFFFFF 70%);--hero-border:#C9D6F6;
+  --th-bg:#F7F9FC;--row-hover:#F5F8FF;
+  --glow1:transparent;--glow2:transparent;--card-hi:rgba(255,255,255,0);
+  --c1:#1F4FD1;--c2:#E0A33B;--grid:#EBEEF3;
+  --logo-bg:linear-gradient(135deg,#2F62F0,#1A43B3);--logo-fg:#FFFFFF;
   color-scheme:light;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#070b14;--s1:#0d1422;--s2:#131c2e;--s3:#1b263b;--border:rgba(148,170,210,.24);--hair:rgba(148,170,210,.11);
-  --text:#e8eef8;--muted:#b3bfd3;--subtle:#8b97b0;
-  --accent:var(--brand);
-  --primary:color-mix(in oklab,var(--brand) 78%,#fff);--primary-bg:var(--brand);--on-primary:#04201c;--primary-soft:color-mix(in srgb,var(--brand) 13%,transparent);--link:color-mix(in oklab,var(--brand) 78%,#fff);
-  --ok:#34d399;--ok-bg:rgba(52,211,153,.13);--warn:#fbbf24;--warn-bg:rgba(251,191,36,.13);--danger:#fb7185;--danger-bg:rgba(251,113,133,.13);--badge-bg:#e11d48;--info:#7aa7ff;--info-bg:rgba(122,167,255,.14);
-  --unk:#c4b5fd;--unk-bg:rgba(196,181,253,.13);--neutral-bg:rgba(148,170,210,.12);--gold:#e6b866;
+  --brand:#6E95FF;
+  --bg:#0B1220;--s1:#121A2B;--s2:#17213A;--s3:#1F2940;--border:#283349;--hair:#1F2940;
+  --text:#E6EAF2;--muted:#B3BCCB;--subtle:#93A0B4;
+  --accent:#6E95FF;
+  --primary:#6E95FF;--primary-bg:#6E95FF;--on-primary:#0A1633;--primary-soft:rgba(110,149,255,.16);--link:#9DB8FF;
+  --ok:#3DD68C;--ok-bg:rgba(47,191,138,.14);--warn:#F7B547;--warn-bg:rgba(245,165,36,.14);--danger:#FF8098;--danger-bg:rgba(242,103,126,.14);--badge-bg:#D92D4B;--info:#9DB8FF;--info-bg:rgba(110,149,255,.16);
+  --unk:#c4b5fd;--unk-bg:rgba(196,181,253,.13);--neutral-bg:rgba(148,170,210,.12);--gold:#D9B26A;
   --proto:#03060c;--proto-text:#dbe3ef;
-  --shadow:inset 0 1px 0 rgba(255,255,255,.045),0 1px 2px rgba(0,0,0,.5),0 12px 32px -16px rgba(0,0,0,.6);
-  --shadow-pop:0 24px 60px -12px rgba(0,0,0,.75),0 0 0 1px rgba(148,170,210,.14);
-  --side-bg:#05080f;--side-border:rgba(148,170,210,.09);--side-text:#eef2f8;--side-text-2:#a9b4c8;--side-text-3:#75829a;--side-hover:rgba(255,255,255,.05);
-  --side-active-bg:color-mix(in srgb,var(--brand) 11%,transparent);
-  --top-bg:#070b14;--tab-bg:#090e19;
-  --hero-bg:linear-gradient(100deg,color-mix(in srgb,var(--brand) 13%,transparent) 0%,rgba(13,20,34,.6) 65%);--hero-border:color-mix(in srgb,var(--brand) 24%,transparent);
-  --th-bg:rgba(148,170,210,.045);--row-hover:color-mix(in srgb,var(--brand) 6%,transparent);
-  --glow1:color-mix(in srgb,var(--brand) 9%,transparent);--glow2:rgba(230,184,102,.06);--card-hi:rgba(255,255,255,.028);
-  --c1:color-mix(in oklab,var(--brand) 88%,#000);--c2:#c4913c;--grid:rgba(148,170,210,.09);
+  --shadow:none;
+  --shadow-pop:0 12px 32px rgba(0,0,0,.5);
+  --side-bg:#0B1220;--side-border:#1F2940;--side-text:#E6EAF2;--side-text-2:#B3BCCB;--side-text-3:#93A0B4;--side-hover:#17213A;
+  --side-active-bg:rgba(110,149,255,.16);--side-active-text:#E3EBFF;--side-accent:#6E95FF;
+  --top-bg:#0B1220;--tab-bg:#0E1626;
+  --hero-bg:linear-gradient(100deg,rgba(110,149,255,.14) 0%,#121A2B 70%);--hero-border:#2C3C66;
+  --th-bg:#0F1727;--row-hover:#17213A;
+  --glow1:transparent;--glow2:transparent;--card-hi:rgba(255,255,255,0);
+  --c1:#6E95FF;--c2:#E0A33B;--grid:#1F2940;
+  --logo-bg:linear-gradient(135deg,#6E95FF,#3D63D6);--logo-fg:#0A1633;
   color-scheme:dark;}}
 :root[data-theme="dark"]{
-  --bg:#070b14;--s1:#0d1422;--s2:#131c2e;--s3:#1b263b;--border:rgba(148,170,210,.24);--hair:rgba(148,170,210,.11);
-  --text:#e8eef8;--muted:#b3bfd3;--subtle:#8b97b0;
-  --accent:var(--brand);
-  --primary:color-mix(in oklab,var(--brand) 78%,#fff);--primary-bg:var(--brand);--on-primary:#04201c;--primary-soft:color-mix(in srgb,var(--brand) 13%,transparent);--link:color-mix(in oklab,var(--brand) 78%,#fff);
-  --ok:#34d399;--ok-bg:rgba(52,211,153,.13);--warn:#fbbf24;--warn-bg:rgba(251,191,36,.13);--danger:#fb7185;--danger-bg:rgba(251,113,133,.13);--badge-bg:#e11d48;--info:#7aa7ff;--info-bg:rgba(122,167,255,.14);
-  --unk:#c4b5fd;--unk-bg:rgba(196,181,253,.13);--neutral-bg:rgba(148,170,210,.12);--gold:#e6b866;
+  --brand:#6E95FF;
+  --bg:#0B1220;--s1:#121A2B;--s2:#17213A;--s3:#1F2940;--border:#283349;--hair:#1F2940;
+  --text:#E6EAF2;--muted:#B3BCCB;--subtle:#93A0B4;
+  --accent:#6E95FF;
+  --primary:#6E95FF;--primary-bg:#6E95FF;--on-primary:#0A1633;--primary-soft:rgba(110,149,255,.16);--link:#9DB8FF;
+  --ok:#3DD68C;--ok-bg:rgba(47,191,138,.14);--warn:#F7B547;--warn-bg:rgba(245,165,36,.14);--danger:#FF8098;--danger-bg:rgba(242,103,126,.14);--badge-bg:#D92D4B;--info:#9DB8FF;--info-bg:rgba(110,149,255,.16);
+  --unk:#c4b5fd;--unk-bg:rgba(196,181,253,.13);--neutral-bg:rgba(148,170,210,.12);--gold:#D9B26A;
   --proto:#03060c;--proto-text:#dbe3ef;
-  --shadow:inset 0 1px 0 rgba(255,255,255,.045),0 1px 2px rgba(0,0,0,.5),0 12px 32px -16px rgba(0,0,0,.6);
-  --shadow-pop:0 24px 60px -12px rgba(0,0,0,.75),0 0 0 1px rgba(148,170,210,.14);
-  --side-bg:#05080f;--side-border:rgba(148,170,210,.09);--side-text:#eef2f8;--side-text-2:#a9b4c8;--side-text-3:#75829a;--side-hover:rgba(255,255,255,.05);
-  --side-active-bg:color-mix(in srgb,var(--brand) 11%,transparent);
-  --top-bg:#070b14;--tab-bg:#090e19;
-  --hero-bg:linear-gradient(100deg,color-mix(in srgb,var(--brand) 13%,transparent) 0%,rgba(13,20,34,.6) 65%);--hero-border:color-mix(in srgb,var(--brand) 24%,transparent);
-  --th-bg:rgba(148,170,210,.045);--row-hover:color-mix(in srgb,var(--brand) 6%,transparent);
-  --glow1:color-mix(in srgb,var(--brand) 9%,transparent);--glow2:rgba(230,184,102,.06);--card-hi:rgba(255,255,255,.028);
-  --c1:color-mix(in oklab,var(--brand) 88%,#000);--c2:#c4913c;--grid:rgba(148,170,210,.09);
+  --shadow:none;
+  --shadow-pop:0 12px 32px rgba(0,0,0,.5);
+  --side-bg:#0B1220;--side-border:#1F2940;--side-text:#E6EAF2;--side-text-2:#B3BCCB;--side-text-3:#93A0B4;--side-hover:#17213A;
+  --side-active-bg:rgba(110,149,255,.16);--side-active-text:#E3EBFF;--side-accent:#6E95FF;
+  --top-bg:#0B1220;--tab-bg:#0E1626;
+  --hero-bg:linear-gradient(100deg,rgba(110,149,255,.14) 0%,#121A2B 70%);--hero-border:#2C3C66;
+  --th-bg:#0F1727;--row-hover:#17213A;
+  --glow1:transparent;--glow2:transparent;--card-hi:rgba(255,255,255,0);
+  --c1:#6E95FF;--c2:#E0A33B;--grid:#1F2940;
+  --logo-bg:linear-gradient(135deg,#6E95FF,#3D63D6);--logo-fg:#0A1633;
   color-scheme:dark;}
