@@ -293,6 +293,8 @@ class Mt5ReconService implements ReconOps {
         String why = f == null ? "crm 没有这张单" : !MT5_TYPES.contains((String) f.get("type")) ? "这张单不是钱包↔MT5 / 互转（" + f.get("type") + "）"
             : "这张单的账号是 " + f.get("login") + "，成交的账号是 " + first.login();
         for (BalanceDeal b : list) {
+          // B7-5 ②：恢复后比对已经把这笔记成孤儿成交（RESTORE_ORPHAN_DEAL，扣回 / 补加在那边走）的不再记一条，免得两边各处理一次
+          if (f == null && orphanDealRecorded(day, b.deal())) continue;
           run.found.add(diff(day, ReconDiffs.MT5_NON_CRM_BALANCE, String.valueOf(b.deal()), customerOf(b.login()), f == null ? null : id(f), null, amount(b.profitRaw()),
               b.profitRaw(), "MT5 余额类成交 " + b.deal() + "（账号 " + b.login() + "）备注 CRM#" + no + "，但" + why, b.login()));
         }
@@ -492,6 +494,13 @@ class Mt5ReconService implements ReconOps {
 
   private NewDiff diff(LocalDate day, String type, String ref, Long customer, Long txId, BigDecimal crm, BigDecimal party, String raw, String detail, Long login) {
     return new NewDiff(day, PARTY, type, ref, customer, txId, crm, party, raw, detail, login, null, null);
+  }
+
+  /** 这一天这笔成交已经记成恢复后孤儿成交（按唯一键 uk_recon_diff 查，同一个 server_day） */
+  private boolean orphanDealRecorded(LocalDate day, long deal) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE server_day = ? AND party = ? AND diff_type = ? AND ref_no = ?", Integer.class,
+        Date.valueOf(day), PARTY, ReconDiffs.RESTORE_ORPHAN_DEAL, String.valueOf(deal));
+    return n != null && n > 0;
   }
 
   private Long customerOf(long login) {

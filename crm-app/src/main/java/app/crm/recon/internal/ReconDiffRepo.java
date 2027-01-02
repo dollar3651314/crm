@@ -182,15 +182,19 @@ class ReconDiffRepo implements ReconDiffs {
         // B6-5：出金退回后又付的，先改判已完成才能扣回（R-05-16）；B6-6：划转"MT5 有、crm 没完成"先改判完成才能扣回 / 补加
         + " AND (diff_type NOT IN (?, ?) OR handle_method = ?)"
         // 第 7 批 B7-5 #161 复审：导入这条孤儿付款的人不能发起扣回
-        + " AND (diff_type <> ? OR ? OR ((recorded_by IS NULL OR recorded_by <> ?) AND (party_status_by IS NULL OR party_status_by <> ?)))",
+        + " AND (diff_type <> ? OR ? OR ((recorded_by IS NULL OR recorded_by <> ?) AND (party_status_by IS NULL OR party_status_by <> ?)))"
+        // B7-5 ②：比对时记下这条孤儿成交的人不能发起扣回 / 补加（超管例外）
+        + " AND (diff_type <> ? OR ? OR recorded_by IS NULL OR recorded_by <> ?)",
         WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, PROCESSING, staffId, DEAL_MISSING, VOLUME_MISMATCH, DEAL_MISSING, VOLUME_MISMATCH,
-        customerId, PAYOUT_PAID_AFTER_REFUND, CRM_NOT_DONE, METHOD_REJUDGE, RESTORE_ORPHAN_PAYOUT, admin, staffId, staffId) > 0;
+        customerId, PAYOUT_PAID_AFTER_REFUND, CRM_NOT_DONE, METHOD_REJUDGE, RESTORE_ORPHAN_PAYOUT, admin, staffId, staffId,
+        RESTORE_ORPHAN_DEAL, admin, staffId) > 0;
   }
 
   @Override
   public boolean importedBy(long diffId, long staffId) {
-    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE id=? AND diff_type=? AND (recorded_by=? OR party_status_by=?)", Long.class,
-        diffId, RESTORE_ORPHAN_PAYOUT, staffId, staffId);
+    // B7-5 ②：孤儿成交的"记录人"是比对的人（recorded_by）
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE id=? AND diff_type IN (?, ?) AND (recorded_by=? OR party_status_by=?)", Long.class,
+        diffId, RESTORE_ORPHAN_PAYOUT, RESTORE_ORPHAN_DEAL, staffId, staffId);
     return n != null && n > 0;
   }
 
@@ -233,7 +237,8 @@ class ReconDiffRepo implements ReconDiffs {
   public java.util.Set<Long> lockImporters(long diffId) {
     java.util.Set<Long> out = new java.util.HashSet<>();
     jdbc.query("SELECT d.diff_type, d.recorded_by, d.party_status_by FROM recon_diff d WHERE d.id=? FOR UPDATE OF d", rs -> {
-      if (!RESTORE_ORPHAN_PAYOUT.equals(rs.getString(1))) return;
+      // crm-batch-b#7（#355 审查 🟡2）：孤儿成交的记录人（比对的人，recorded_by）同样带回，扣回 / 补加调账审批要用
+      if (!RESTORE_ORPHAN_PAYOUT.equals(rs.getString(1)) && !RESTORE_ORPHAN_DEAL.equals(rs.getString(1))) return;
       Long a = rs.getObject(2, Long.class);
       Long b = rs.getObject(3, Long.class);
       if (a != null) out.add(a);

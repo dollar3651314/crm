@@ -73,7 +73,8 @@ const STATUSES = ['OPEN', 'PROCESSING', 'WAITING_ADJUSTMENT', 'WAITING_REVIEW', 
 const PARTIES = ['MT5', 'TOPUP'];
 const TYPES = ['MT5_NON_CRM_BALANCE', 'MT5_MISSING', 'CRM_NOT_DONE', 'AMOUNT_MISMATCH', 'DEAL_MISSING', 'VOLUME_MISMATCH', 'DEAL_CONFLICT', 'MT5_DUP_DEAL', 'UNKNOWN_LOGIN', 'TOPUP_MISSING', 'TOPUP_REVERSED', 'TOPUP_AMOUNT_MISMATCH', 'PAYOUT_STATUS_MISMATCH', 'PAYOUT_PAID_AFTER_REFUND'];
 /** 从客户主钱包扣回、金额 = 差异上的 CRM 金额的类型（B6-4 冲正、B6-5 出金退回后又付了、B6-6 钱包 → MT5 改判完成）；别的扣回是佣金钱包（B6-3） */
-const MAIN_CLAW = ['TOPUP_REVERSED', 'PAYOUT_PAID_AFTER_REFUND', 'CRM_NOT_DONE'];
+// B7-5：恢复后孤儿付款、孤儿成交（MT5 多加了钱）同样从主钱包扣回、金额 = 差异上的 crm 金额
+const MAIN_CLAW = ['TOPUP_REVERSED', 'PAYOUT_PAID_AFTER_REFUND', 'CRM_NOT_DONE', 'RESTORE_ORPHAN_PAYOUT', 'RESTORE_ORPHAN_DEAL'];
 const STAT_KEYS: (keyof Stats)[] = ['diffs', 'open', 'overdue', 'waitOver3d', 'waiting', 'done'];
 
 const money = (v: string | number | null) => (v === null || v === undefined ? '—' : typeof v === 'number' ? v.toFixed(2) : v);
