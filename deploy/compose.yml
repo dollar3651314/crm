@@ -32,6 +32,12 @@ name: crm
 services:
   mysql:
     image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       MYSQL_DATABASE: crm
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
@@ -79,6 +85,12 @@ services:
       retries: 30
   mt5-sim:
     image: ${CRM_MT5_SIM_IMAGE:-crm-mt5-sim:local}
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       JAVA_TOOL_OPTIONS: ${CRM_JVM_SIM:--Xms32m -Xmx56m -XX:MaxMetaspaceSize=56m -XX:ReservedCodeCacheSize=16m -XX:TieredStopAtLevel=1 -XX:MaxDirectMemorySize=4m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       MT5_SIM_ADDRESS: 0.0.0.0
@@ -103,6 +115,12 @@ services:
     networks: [crm-net]
   mt-gateway:
     image: ${CRM_GATEWAY_IMAGE:-crm-mt-gateway:local}
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       JAVA_TOOL_OPTIONS: ${CRM_JVM_GATEWAY:--Xms32m -Xmx64m -XX:MaxMetaspaceSize=52m -XX:ReservedCodeCacheSize=28m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       # 这份编排只给开发、CI、测试环境用，显式写非生产 profile；镜像里不带 profile 时按生产检查（ProductionGuard）
@@ -125,6 +143,12 @@ services:
       retries: 3
   redis:
     image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     # 不落盘（--save "" --appendonly no）、只在内网、不设密码（只有 crm-net 里的容器连得到；生产编排第 8 批另定）。
     # 写满时不清任何键（noeviction，PR #8 运维安全 🟡7）：清键会先清掉 1 分钟的登录限次计数，等于让人用大量 IPv6 /64 把自己的计数冲掉；
     # 不清键时写入报错，crm-app 按"限流服务不可用"处理（登录放行、账号锁定照常，验证码不发），并记 ERROR"Redis 写满"。
@@ -145,6 +169,12 @@ services:
       retries: 20
   crm-app:
     image: ${CRM_APP_IMAGE:-crm-app:local}
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       JAVA_TOOL_OPTIONS: ${CRM_JVM_APP:--Xms64m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging}
@@ -227,6 +257,12 @@ services:
     networks: [crm-net]
   web:
     image: ${CRM_WEB_IMAGE:-crm-web:local}
+    # 容器日志上限（crm-ops#1）：json-file 每份 20 MB、最多 5 份，单个容器最多约 100 MB，不会把磁盘撑满
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     ports:
       - "${CRM_WEB_PORT:-127.0.0.1:8081}:80"
     depends_on:

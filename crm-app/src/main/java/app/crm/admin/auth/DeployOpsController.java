@@ -20,7 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
  *   <li>{@code /internal/ops/deploy-alerts}：R9"{@code crm update} 告警只写系统日志"——生产配置下 {@code crm update} 的告警（换镜像后不健康、配置被拒、
  *       内存不够、web 被 OOM 杀、临时允许名单没删、编排文件和镜像不配套 compose（crm-a-batch#3#7））先记在宿主机 {@code $CRM_HOME/.ops-queue}，下一次 crm-app 在跑时报进来，
  *       {@link Monitor#serverAlert} 写高级提醒发 Amos（同一类每 UTC 小时一条）。</li>
- *   <li>{@code /internal/ops/server-audit}：{@code crm operators add-temp / remove-temp}、{@code crm rollback}、{@code crm update --resume}、{@code crm set-doc-keys}（#171 审查 🔴1，只记版本号和覆盖与否）、{@code crm update-compose}（crm-a-batch#3#7，新旧校验值、备份名、是否覆盖了本机改动）
+ *   <li>{@code /internal/ops/server-audit}：{@code crm operators add-temp / remove-temp}、{@code crm rollback}、{@code crm update --resume}、{@code crm set-doc-keys}（#171 审查 🔴1，只记版本号和覆盖与否）、{@code crm update-compose}（crm-a-batch#3#7，新旧校验值、备份名、是否覆盖了本机改动）、{@code crm prune-images --confirm}（crm-ops#1，#356 审查 🟡2：删了几个、删前删后剩余空间）
  *       （技术方案 13.4"加、删、执行都记审计（高危），另发安全类提醒"）：写一条高危审计（经办人"服务器命令·姓名"、带宿主机核对出的登录身份）+ 每次一条高级提醒。
  *       回滚到 B8-1 之前的旧镜像时这个接口不存在（404），宿主机留着这一行，恢复自动更新后补记（审计里的 atUtc 是宿主机记的发生时刻）。</li>
  * </ul>
@@ -41,7 +41,7 @@ class DeployOpsController {
   /** 部署告警的类别（宿主机 deploy/crm 的 alert_mail 只用这几个；backup 是 crm backup 报的，第 8 批 B8-2） */
   static final Set<String> ALERT_KINDS = Set.of("health", "config", "busy", "memory", "web", "operators-temp", "backup", "connlimit", "compose");
   /** 记审计的服务器命令（动作名见 {@link #serverAudit}：要写成字面量的三目，机器检查 AuditLabelsTest 才算得出） */
-  static final Set<String> AUDIT_COMMANDS = Set.of("operators add-temp", "operators remove-temp", "rollback", "update --resume", "set-doc-keys", "setup", "update-compose");
+  static final Set<String> AUDIT_COMMANDS = Set.of("operators add-temp", "operators remove-temp", "rollback", "update --resume", "set-doc-keys", "setup", "update-compose", "prune-images");
   /** 一次最多报几条告警（宿主机队列最多留 100 行） */
   static final int ALERTS_MAX = 100;
   static final int DETAIL_MAX = 500;
@@ -83,7 +83,7 @@ class DeployOpsController {
     ops.check(req);
     String c = r.command();
     if (c == null || !AUDIT_COMMANDS.contains(c)) throw new BizException(400, "BAD_COMMAND", "不认识的服务器命令");
-    String action = "operators add-temp".equals(c) ? "允许名单·临时加入" : "operators remove-temp".equals(c) ? "允许名单·删除临时" : "rollback".equals(c) ? "回滚版本" : "set-doc-keys".equals(c) ? "写入证件密钥" : "setup".equals(c) ? "填写外部配置" : "update-compose".equals(c) ? "更新编排文件" : "恢复自动更新";
+    String action = "operators add-temp".equals(c) ? "允许名单·临时加入" : "operators remove-temp".equals(c) ? "允许名单·删除临时" : "rollback".equals(c) ? "回滚版本" : "set-doc-keys".equals(c) ? "写入证件密钥" : "setup".equals(c) ? "填写外部配置" : "update-compose".equals(c) ? "更新编排文件" : "prune-images".equals(c) ? "清理旧镜像" : "恢复自动更新";
     if (r.atUtc() == null || !r.atUtc().matches(AT)) throw new BizException(400, "BAD_AT", "时刻要写成 UTC 2026-12-23T10:05:00");
     String op = r.operator() == null || r.operator().isBlank() ? "（没填）" : Reset2faService.clip(Reset2faService.visible(r.operator().strip()), OPERATOR_MAX);
     String detail = text(r.detail());
