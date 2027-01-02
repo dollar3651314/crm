@@ -658,6 +658,10 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("GET /api/portal/ib/rates", ib, getAs("/api/portal/ib/rates", sessionIb)).andExpect(status().isOk()).andExpect(jsonPath("$.columns").isArray());
     err("GET /api/portal/ib/rates", null, getAs("/api/portal/ib/rates")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/rates", a, getAs("/api/portal/ib/rates", sessionA3)).andExpect(status().isNotFound());
+    // 界面改版 PR2（crm-ui-refresh#7）IB 首页概览：只回金额、个数、服务器日，不回 ib_node / 客户的自增 id；没登录 401；不是 IB 404
+    call("GET /api/portal/ib/overview", ib, getAs("/api/portal/ib/overview", sessionIb)).andExpect(status().isOk()).andExpect(jsonPath("$.daily.length()").value(14));
+    err("GET /api/portal/ib/overview", null, getAs("/api/portal/ib/overview")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/overview", a, getAs("/api/portal/ib/overview", sessionA3)).andExpect(status().isNotFound());
 
     // crm-funds-list#1 门户资金记录（L16）：入金、人工调整（原因里故意带一个单号）、MT5 余额调整各放一张，加上前面的划转、互转、出金，
     // 回应里出现单号、自增 id 就红；人工调整的原因摘要里的单号要换成"（单号）"，MT5 余额调整不写原因（S-Q25）

@@ -74,7 +74,7 @@ class CustomerSummaryTest extends AdminTestSupport {
       + "没有 KH-15 不回 MT5 一项，有 KH-15 没账号是 0 个、0.00")
   void 主流程() throws Exception {
     Staff a = staff(role("OWN", "KH-01"), "档案二期甲");
-    Staff a15 = staff(role("OWN", "KH-01", "KH-15"), "档案二期甲15");
+    Staff a15 = staff(role("ALL", "KH-01", "KH-15"), "档案二期全15"); // 要看得到甲名下的客户：全部范围
     long c = customer(a.id(), true);
     withdraw(c, "10.00", "DONE");
     withdraw(c, "15.50", "DONE");
