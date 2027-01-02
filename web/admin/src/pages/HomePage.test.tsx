@@ -353,7 +353,7 @@ test('界面改版 PR2 看板：变化百分比（▲ 绿 ▼ 红，上一段 0 
   expect(within(dash).getByTestId('dash-netDeposit-chg')).toHaveTextContent('— 较昨日全天');
   expect(within(dash).getByTestId('dash-registrations-chg')).toHaveClass('flat');
   expect(within(dash).getAllByText(/较昨日全天/)).toHaveLength(5);
-  expect(within(dash).getByTestId('dash-rebate')).toHaveTextContent('今日返佣412.50USDT— 较昨日全天含待结算，00:20 入佣金钱包 · 只含你名下客户');
+  expect(within(dash).getByTestId('dash-rebate')).toHaveTextContent('今天返佣412.50USDT— 较昨日全天含待结算，00:20 入佣金钱包 · 只含你名下客户');
   expect(dash.querySelectorAll('.kpi')).toHaveLength(5);
   const chart = within(dash).getByTestId('dash-chart');
   expect(within(chart).getByRole('heading', { name: '近 30 天入金 / 出金' })).toBeInTheDocument();

@@ -313,7 +313,7 @@ function DashboardFrame() {
         <Alert type="error" showIcon message={`${t('home.dashFailed')}：${error}`} description={t('home.dashRetry')} data-testid="dash-error" />
       ) : (
         <>
-          <div className="kpis">
+          <div className={`kpis${d?.rebate ? ' five' : ''}`}>
             {(d?.cards ?? []).map((c) => (
               <div className="kpi" key={c.key} data-testid={`dash-${c.key}`}>
                 <div className="k">{title(c)}</div>

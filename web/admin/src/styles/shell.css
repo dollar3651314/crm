@@ -365,7 +365,7 @@ textarea.tpl-ro{resize:none}
    （#363 CI customers.spec 390 宽红过，e2e/support/layout.ts expectPinnedHeadShort）。关键属性一行 .cust-meta 在页头外面 */
 @media (max-width:860px){.cust-head .avatar-lg{display:none}}
 .pstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:4px 0 16px}
-.pstats .kpi .v{font-size:20px}
+.pstats .kpi .v{font-size:clamp(16px,1.35vw,20px);white-space:nowrap}
 .cust-cols{display:flex;flex-direction:column;gap:12px}
 .cust-main,.cust-side{display:flex;flex-direction:column;gap:12px;min-width:0}
 @media (min-width:1280px){
@@ -456,6 +456,8 @@ tr.row-overdue>td.ant-table-cell-fix-left,tr.row-overdue>td.ant-table-cell-fix-r
 .seg button.on{background:var(--card-hi);color:var(--text);box-shadow:var(--shadow);font-weight:600}
 .seg button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 .kpi .chg{font-size:12px;color:var(--subtle);margin:2px 0}
+/* 5 张卡（加了返佣）时数字小一档，千万级金额 1280～1440 宽不被卡片截掉 */
+@media (min-width:861px){.kpis.five{grid-template-columns:repeat(5,minmax(0,1fr))}.kpis.five .kpi .v{font-size:clamp(17px,1.4vw,22px)}}
 .kpi .chg b{font-weight:600}
 .kpi .chg.up b{color:var(--ok)}
 .kpi .chg.down b{color:var(--danger)}

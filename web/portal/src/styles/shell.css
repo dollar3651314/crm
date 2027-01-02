@@ -246,7 +246,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .ib-ov-card{display:flex;flex-direction:column;gap:2px;background:var(--s1);border:1px solid var(--border);border-radius:12px;padding:12px 14px;min-width:0}
 .ib-ov-card b{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .ib-ov-card small{font-size:12px}
-.ib-ov .pos,.home-pl .pos{color:#16A34A}
-.ib-ov .neg,.home-pl .neg{color:#DC2626}
+.ib-ov .pos,.home-pl .pos{color:var(--ok)}
+.ib-ov .neg,.home-pl .neg{color:var(--danger)}
 .home-pl b{font-variant-numeric:tabular-nums}
 @media (min-width:861px){.ib-ov-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
