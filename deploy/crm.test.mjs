@@ -881,7 +881,7 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.match(r.stdout, /http:\/\/127\.0\.0\.1:8081\/admin\/invite#abc/);
   assert.match(r.stdout, /2026-12-13 10:00（服务器时间）前有效、只能用一次，谁先用它设密码、绑 2FA，谁就成为超管/);
   assert.match(r.stdout, /别复制给任何人或 AI；要截图先遮住整条链接/);
-  assert.match(r.stdout, /sudo systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
+  assert.match(r.stdout, /sudo systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && sudo bash -c 'cd \/opt\/crm && docker compose -p crm stop crm-app web'/);
   d = fakeDocker();
   assert.equal(crm(['admin-init', '--email', 'a@b.c'], sys(), d).status, 2);
   assert.equal(d.calls(), '', '缺参数：不进容器');
@@ -899,7 +899,7 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.deepEqual(resetCalls(d), ['/internal/ops/bootstrap-admin'], '只调了这一次');
   // 你还没激活过却看到"已有在职超管"：说明链接被别人用掉了，告诉 Amos 怎么停 crm（先停 crm-deploy.timer，PR #11 运维安全复审 🟡B）
   assert.match(exists.stdout, /你还没激活过却看到这条，说明链接已被别人用掉：按下面的办法停 crm，再找研发/);
-  assert.match(exists.stdout, /sudo systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
+  assert.match(exists.stdout, /sudo systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && sudo bash -c 'cd \/opt\/crm && docker compose -p crm stop crm-app web'/);
   assert.match(exists.stdout, /撤销：sudo systemctl enable --now crm-deploy\.timer/);
   // 别的错误不说这句
   d = fakeDocker('', resolved(), { exec: 'HTTP/1.1 409 \r\nContent-Type: application/json\r\n\r\n{"code":"EMAIL_EXISTS","message":"这个邮箱已经有员工"}' });
@@ -4500,7 +4500,8 @@ test('crm-compose-gate#5 crm tool-verify 拒绝：短提交号 / 分支名 / 大
     ['版本号缩进了', '#!/usr/bin/env bash\n  TOOL_SERIAL=9\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 0 行/],
     ['版本号有两行', '#!/usr/bin/env bash\nTOOL_SERIAL=1\nTOOL_SERIAL=9\n', TV_OLD, /"TOOL_SERIAL=<数字>"有 2 行/],
     ['比正在跑的这份小', '#!/usr/bin/env bash\nTOOL_SERIAL=0\n', TV_OLD, new RegExp(`拒绝：下载的工具是 0 版，比本机的 ${TV_CUR} 版旧（降级会把修过的漏洞装回去）`)],
-    ['比装好的工具小（装好的 5 版）', '#!/usr/bin/env bash\nTOOL_SERIAL=4\n', '#!/bin/sh\nTOOL_SERIAL=5\n', /拒绝：下载的工具是 4 版，比本机的 5 版旧/],
+    // 装好的比正在跑的这份还新（版本号按当前值推，不写死：crm-leftover#1 升到 6 时这一行写死的 5 / 4 失效，"写死会涨的数"第 3 次）
+    [`比装好的工具小（装好的 ${TV_CUR + 5} 版）`, `#!/usr/bin/env bash\nTOOL_SERIAL=${TV_CUR + 4}\n`, `#!/bin/sh\nTOOL_SERIAL=${TV_CUR + 5}\n`, new RegExp(`拒绝：下载的工具是 ${TV_CUR + 4} 版，比本机的 ${TV_CUR + 5} 版旧`)],
     ['前导 0 按十进制比（010 = 10 < 11）', '#!/usr/bin/env bash\nTOOL_SERIAL=010\n', '#!/bin/sh\nTOOL_SERIAL=11\n', /拒绝：下载的工具是 10 版，比本机的 11 版旧/],
   ]) {
     r = tv([TV_SHA], { routes: tvOk('main', tvTool(tool)), installed });
@@ -7208,4 +7209,50 @@ test('crm-ops#1 update：健康检查通过、记下这一版之后调 prune_old
   const r = asRoot(['prune-images'], { CRM_HOME: home, PATH: `${d2.bin}:${process.env.PATH}` }, 'return 1');
   assert.equal(r.status, 2);
   assert.equal(d2.calls(), '', '不是 root（只列出也要 root）：一次 docker 都没调');
+});
+
+// crm-leftover#1（#356 审查 crm-review#93 🟢1）：选项写在最后、后面没跟值——原来 `shift 2 || true` 一个参数都不移，while 循环空转（rollback、prune-images 等 9 个子命令 14 处）
+const NEED_VALUE = [
+  ['rollback', '--operator'],
+  ['prune-images', '--operator'],
+  ['prune-images', '--confirm', '--operator'],
+  ['reset-2fa', 'sa1@example.test', '--operator'],
+  ['reset-2fa', 'sa1@example.test', '--operator', 'Amos', '--reason'],
+  ['admin-init', '--email'],
+  ['admin-init', '--email', 'a@example.test', '--name'],
+  ['admin-init', '--operator'],
+  ['nightly', 'rerun', '2027-01-01', '--from'],
+  ['nightly', 'rerun', '2027-01-01', '--operator'],
+  ['update-compose', '--operator'],
+  ['update', '--resume', '--operator'],
+  ['restore', '--operator'],
+  ['restore', '--operator', 'Amos', '--until'],
+  ['restore-confirm', '--operator'],
+];
+
+test('crm-leftover#1 选项后面没跟值（写在最后）：报"后面要跟一个值"、退出码 2、不空转，也没动 docker', () => {
+  for (const args of NEED_VALUE) {
+    const d = fakeDocker();
+    const r = spawnSync('bash', ['-c', 'source "$1"; source "$2"; shift 2; main "$@"', '_', CRM, sys(), ...args], {
+      env: { ...process.env, ...CLEAN_ENV, PATH: `${d.bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(r.error?.code, undefined, `${args.join(' ')}：10 秒没结束（循环空转）`);
+    assert.equal(r.status, 2, `${args.join(' ')}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`选项 ${args.at(-1)} 后面要跟一个值`), args.join(' '));
+    assert.equal(d.calls(), '', `${args.join(' ')}：报错前不该调 docker`);
+  }
+});
+
+test('crm-leftover#1 测试里不写死当前 TOOL_SERIAL（按 TV_CUR 推；"写死会涨的数"第 3 次，升版本号时用例跟着坏）', () => {
+  const src = readFileSync(new URL(import.meta.url), 'utf8');
+  for (const n of [TV_CUR]) assert.ok(!new RegExp(`TOOL_SERIAL=${n}(?![0-9])`).test(src), `测试里写死了 TOOL_SERIAL=${n}，改成按 TV_CUR 推`);
+});
+
+test('crm-leftover#1 deploy/crm 里不再有 `shift 2 || true`（只剩一个参数时不移、循环空转）；取值的选项没跟值一律 need_value', () => {
+  const src = readFileSync(CRM, 'utf8');
+  assert.equal(src.split('shift 2 || true').length - 1, 0);
+  // 14 处都在上面 NEED_VALUE 的用例里（9 个子命令，每个取值选项一条）
+  assert.equal(src.split('shift 2 || need_value "$1"').length - 1, 14);
 });

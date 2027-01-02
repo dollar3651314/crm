@@ -285,6 +285,35 @@ test('以结果为准：每个类 Failures / Errors 要是 0、输出里不能�
   assert.ok(archProblems(['ATest'], RUN(0, 'ATest')).some((x) => x.includes('输出里没有这些类：ATest')), '绕过：Tests run: 0 不算跑过');
 });
 
+test('绕过（#358 审查 crm-review#96 🟢2）：testFailureIgnore、skipAfterFailureCount、groups / excludedGroups、includesFile / excludesFile、单独一个 -D / --define、从 JAVA_TOOL_OPTIONS 传，都报', () => {
+  for (const bad of ['-DtestFailureIgnore=true', '-Dsurefire.skipAfterFailureCount=1', '-Dgroups=fast', '-DexcludedGroups=arch', '-Dsurefire.excludesFile=x.txt',
+    '-Dsurefire.includesFile=x.txt', '-D groups=fast', '--define excludedGroups=arch', '-D', '--define', '--define=']) {
+    assert.ok(extraMvnArgs(`-o ${bad}`).error, `绕过：${bad} 要报`);
+    assert.ok(extraMvnArgs('-o', { MAVEN_ARGS: bad }).error, `绕过：从 MAVEN_ARGS 传 ${bad} 也要报`);
+  }
+  // 单独的 -D / --define 写在最后（后面没东西）
+  assert.ok(extraMvnArgs('-o -D').error);
+  assert.ok(extraMvnArgs('-o --define').error);
+  for (const bad of ['-Dmaven.test.failure.ignore=true', '-DskipTests', '-Dgroups=fast']) {
+    assert.ok(extraMvnArgs('-o', { JAVA_TOOL_OPTIONS: `-Xmx1g ${bad}` }).error, `绕过：从 JAVA_TOOL_OPTIONS 传 ${bad} 也要报`);
+  }
+  assert.deepEqual(extraMvnArgs('-o', { JAVA_TOOL_OPTIONS: '-Xmx1g -Dfile.encoding=UTF-8' }).args, ['-o'], '无害的 JAVA_TOOL_OPTIONS 放行');
+  assert.deepEqual(extraMvnArgs('-o -Dgroupsx=1 -DargLine=-Xmx1g').args, ['-o', '-Dgroupsx=1', '-DargLine=-Xmx1g'], '名字只是前缀相同的不算');
+});
+
+test('失败标记只认 mvn 自己打的行（[ERROR] / [INFO] 开头，#358 审查 crm-review#96 🟢1）：被测代码打出来的一行带 BUILD FAILURE 之类不误判；mvn 的行照样拦', () => {
+  const ok = RUN(2, 'ATest');
+  for (const noise of ['BUILD FAILURE 是 mvn 的字样\n', '  expected: <<< FAILURE! in log\n', '12:00:01.123 INFO  There are test failures (from app log)\n', 'x [ERROR] BUILD FAILURE\n']) {
+    assert.deepEqual(archProblems(['ATest'], noise + ok), [], JSON.stringify(noise));
+  }
+  // mvn 的行：照样判没过（CRLF 结尾也认）
+  for (const line of ['[ERROR] There are test failures.\n', '[INFO] BUILD FAILURE\r\n', '[ERROR] app.crm.arch.ATest.m -- Time elapsed: 0.1 s <<< FAILURE!\n', '[ERROR] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0 <<< ERROR! -- in app.crm.arch.CTest\n']) {
+    assert.ok(archProblems(['ATest'], ok + line).some((x) => x.includes('输出里有失败标记')), JSON.stringify(line));
+  }
+  // failure.ignore 的真输出照样拦
+  assert.ok(archProblems(['ATest', 'BTest'], IGNORED_FAILURE + RUN(1, 'BTest')).some((x) => x.includes('输出里有失败标记')));
+});
+
 test('arch 这一步的决定：没碰 main 不跑；碰了加 --skip-arch 写原因就不跑、不算失败；碰了又跑不了（没 mvn / 连不上库）算失败并说"未跑 arch 包"', () => {
   const ok = { mvn: true, db: true, dbWhere: 'h:1' };
   assert.equal(archDecision({ touched: false, skip: null, ready: ok }).action, 'none');

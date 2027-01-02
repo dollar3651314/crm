@@ -171,6 +171,8 @@ INTERNAL_VARS=(CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS
 PROD_INTERNAL_VARS=(CRM_DB_BACKUP_PASSWORD CRM_DB_RESTORE_PASSWORD)
 
 say() { printf '%s\n' "$*"; }
+# 选项写在最后、后面没跟值：报错退出（原来 shift 2 后面接的是 "|| true"，只剩一个参数时一个都不移，while 循环空转；#356 审查 crm-review#93 🟢1）
+need_value() { say "选项 $1 后面要跟一个值"; exit 2; }
 alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm -p user.warning -- "$*" || true; }
 run() {
   if [ "$DRY" = 1 ]; then say "[演练] $*"; else "$@"; fi
@@ -1390,8 +1392,8 @@ cmd_reset_2fa() {
   local staff="" op="" reason="" confirm=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --operator) op="${2:-}"; shift 2 || true ;;
-      --reason) reason="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
+      --reason) reason="${2:-}"; shift 2 || need_value "$1" ;;
       --confirm) confirm=1; shift ;;
       -*) say "不认识的选项 $1"; exit 2 ;;
       *) staff=$1; shift ;;
@@ -1648,9 +1650,9 @@ cmd_admin_init() {
   local email="" name="" op="" confirm=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --email) email="${2:-}"; shift 2 || true ;;
-      --name) name="${2:-}"; shift 2 || true ;;
-      --operator) op="${2:-}"; shift 2 || true ;;
+      --email) email="${2:-}"; shift 2 || need_value "$1" ;;
+      --name) name="${2:-}"; shift 2 || need_value "$1" ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
       --confirm) confirm=1; shift ;;
       *) say "不认识的参数 $1"; exit 2 ;;
     esac
@@ -2208,7 +2210,7 @@ for m in mails[-5:]:
 # 出事时怎么停 crm（PR #11 运维安全复审 🟡B、产品复审 🟢3）：先停用 crm-deploy.timer（disable --now：服务器重启后也不起），否则它每分钟的 crm update 会马上把 crm-app、web 拉起来；
 # 再停正在跑的那次 crm-deploy.service（Type=oneshot，一次 crm update 等健康检查最长 4 分钟，跑完会再 up -d，运维安全终审 🟡C）
 say_stop_crm() {
-  say "  停 crm：sudo systemctl disable --now crm-deploy.timer && sudo systemctl stop crm-deploy.service && cd /opt/crm && sudo docker compose -p crm stop crm-app web"
+  say "  停 crm：sudo systemctl disable --now crm-deploy.timer && sudo systemctl stop crm-deploy.service && sudo bash -c 'cd /opt/crm && docker compose -p crm stop crm-app web'"
   say "  （副作用：后台打不开，自动更新也停了，服务器重启后也不会自己起来；撤销：sudo systemctl enable --now crm-deploy.timer，一分钟内自己起来）"
 }
 
@@ -2273,8 +2275,8 @@ nightly_rerun() {
   local day="" from="" op=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --from) from="${2:-}"; shift 2 || true ;;
-      --operator) op="${2:-}"; shift 2 || true ;;
+      --from) from="${2:-}"; shift 2 || need_value "$1" ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
       -*) say "不认识的选项 $1"; exit 2 ;;
       *) [ -z "$day" ] || { say "$NIGHTLY_USAGE"; exit 2; }; day=$1; shift ;;
     esac
@@ -2693,7 +2695,7 @@ TOOL_REPO=dollar3651314/crm
 # 工具版本号（crm-compose-gate#6，#305 审查 crm-review#37 🔴1）：只增不减，安全相关的改动（门禁、校验、tool-verify 本身）加 1。
 # tool-verify 拒绝换成读不到这一行的工具（这一行加进来之前的都是）和版本号比本机小的工具：受信分支上的旧提交也不能把有漏洞的旧工具装回去。
 # 这一行必须正好一行、顶格、只有数字（tool-verify 按 ^TOOL_SERIAL=[0-9]{1,9}$ 读下载的那份）
-TOOL_SERIAL=5
+TOOL_SERIAL=6
 TOOL_API="https://api.github.com/repos/$TOOL_REPO"
 TOOL_RAW="https://raw.githubusercontent.com/$TOOL_REPO"
 TOOL_MAP_PATH=%E9%A1%B9%E7%9B%AE%E5%9C%B0%E5%9B%BE.md
@@ -2976,7 +2978,7 @@ cmd_update_compose() {
     case "$1" in
       --check) mode="check"; shift ;;
       --diff) mode="diff"; shift ;;
-      --operator) op="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
       --overwrite-local) overwrite=1; shift ;;
       --confirm) confirm=1; shift ;;
       *) say "$UPDATE_COMPOSE_USAGE"; exit 2 ;;
@@ -3150,7 +3152,7 @@ cmd_prune_images() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --confirm) confirm=1; shift ;;
-      --operator) op="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
       *) say "用法：sudo crm prune-images [--operator <姓名> --confirm]（不带 --confirm 只列出要删哪些）"; exit 2 ;;
     esac
   done
@@ -3173,7 +3175,7 @@ cmd_rollback() {
   local want="" op="" confirm=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --operator) op="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
       --confirm) confirm=1; shift ;;
       -*) say "不认识的选项 $1（$ROLLBACK_USAGE）"; exit 2 ;;
       *) [ -z "$want" ] || { say "$ROLLBACK_USAGE"; exit 2; }; want=$1; shift ;;
@@ -3237,7 +3239,7 @@ update_resume() {
   local op=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --operator) op="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
       *) say "不认识的参数 $1（用法：crm update --resume --operator <姓名>）"; exit 2 ;;
     esac
   done
@@ -4571,8 +4573,8 @@ cmd_restore() {
   local file="" op="" prod=0 verify=0 until="" enc=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --operator) op="${2:-}"; shift 2 || true ;;
-      --until) until="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
+      --until) until="${2:-}"; shift 2 || need_value "$1" ;;
       --production) prod=1; shift ;;
       --verify-only) verify=1; shift ;;
       -*) say "不认识的选项 $1"; exit 2 ;;
@@ -4823,7 +4825,7 @@ cmd_restore_confirm() {
   local op="" confirm=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --operator) op="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || need_value "$1" ;;
       --confirm) confirm=1; shift ;;
       *) say "不认识的参数 $1（用法：crm restore-confirm --operator <姓名> --confirm）"; exit 2 ;;
     esac

@@ -35,7 +35,7 @@ import { TOOL_SERIAL_EXEMPT } from './tool-serial-exempt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -664,7 +664,7 @@ test('反例：步骤号粘在上一行末尾、跳号、重复都会报出来',
 test('让 Amos 停 crm 的地方都先停 crm-deploy.timer（项目地图这一节、deploy/crm 的输出）', () => {
   assert.deepEqual(stopWithoutTimer(section), []);
   assert.deepEqual(stopWithoutTimer(readFileSync(join(root, 'deploy', 'crm'), 'utf8')), []);
-  assert.ok(section.match(/systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/g).length >= 2, '⑨ 和第 4 步都要写');
+  assert.ok(section.match(/systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && sudo bash -c 'cd \/opt\/crm && docker compose -p crm stop crm-app web'/g).length >= 2, '⑨ 和第 4 步都要写');
 });
 
 test('反例：只写 docker compose stop、没停定时器、定时器只 stop、没停正在跑的 crm-deploy.service 的都会报出来；down（拆掉整套的撤销说明）不在此列', () => {
@@ -719,4 +719,68 @@ test('第 ① 步查 AAAA：没有记录（EAI_NODATA / EAI_NONAME）算没有�
   assert.equal(has.status, 0, has.stderr);
   assert.deepEqual(has.stdout.trim().split('\n'), ['2606:4700::1', '::ffff:1.2.3.4'], '::ffff: 那行由后面的 grep 去掉');
   assert.match(fence[1], /if grep -q ':' <<< "\$v6"; then echo "✗ \$D 有 AAAA 记录/);
+});
+
+// ---- 给人照抄的命令里不许在 sudo 外面 cd 进 /opt/crm（crm-leftover#1，#356 审查 crm-review#93 🟢1）----
+// /opt/crm 是 700、属于 root（crm install 设的），Amos 用普通账号 SSH 上去，照抄 `cd /opt/crm && sudo docker compose …` 第一步就"权限不够"；
+// 要写成 `sudo bash -c 'cd /opt/crm && docker compose …'`（cd 在 root 的 shell 里做）。
+// 扫哪里：仓库里的 .md（项目地图、运维/、验收对照/、项目索引.md……）和 deploy/ 下的文件（deploy/crm 的提示输出）。
+// 不扫：项目索引/问题/、项目索引/遗留/（出过什么问题的原话记录，不是给人照抄的命令）、项目地图-版本记录.md（冻结只读）、node_modules、点目录。
+// 认法：`cd` / `pushd` 后面是 /opt/crm 或它下面的目录（可带引号），前面紧挨着必须是 `sudo [选项] bash|sh [选项] -c '` 或 `"`；别的一律报。
+// 拦不了（只能靠审查）：`sudo -i` 之后另起一行 cd（同一行看不出）、变量拼出来的路径（cd "$D"）、普通账号直接读 /opt/crm 下的文件（cat /opt/crm/.env）。
+const OPT_CD = /(?:^|[^\w-])(cd|pushd)\s+(["']?)\/opt\/crm(?=[\s/"'`&;|)）；，]|$)/g;
+const SUDO_SHELL = /sudo(?:\s+-\S+)*\s+(?:bash|sh)(?:\s+-\S+)*\s+-c\s+["']\s*$/;
+export function cdOutsideSudo(text, name = '') {
+  const out = [];
+  text.split('\n').forEach((l, i) => {
+    for (const m of l.matchAll(OPT_CD)) {
+      const at = m.index + m[0].indexOf(m[1]);
+      if (!SUDO_SHELL.test(l.slice(0, at))) out.push(`${name}:${i + 1}：${l.slice(Math.max(0, at - 20), at + 40).trim()}`);
+    }
+  });
+  return out;
+}
+const CD_SKIP = ['项目索引/问题/', '项目索引/遗留/', '项目地图-版本记录.md'];
+function cdFiles(dir = root, rel = '') {
+  return readdirSync(dir).flatMap((e) => {
+    const r = rel ? `${rel}/${e}` : e;
+    if (e.startsWith('.') || e === 'node_modules' || e === 'target' || CD_SKIP.some((s) => r === s.replace(/\/$/, '') || r.startsWith(s))) return [];
+    const p = join(dir, e);
+    if (statSync(p).isDirectory()) return cdFiles(p, r);
+    return r.endsWith('.md') || r.startsWith('deploy/') ? [r] : [];
+  });
+}
+
+test('给人照抄的命令里没有在 sudo 外面 cd /opt/crm（.md 和 deploy/ 全扫）', () => {
+  const files = cdFiles();
+  assert.ok(files.includes('项目地图.md') && files.includes('deploy/crm') && files.includes('运维/测试服演示环境.md'), '扫描范围里少了项目地图 / deploy/crm / 运维');
+  assert.ok(!files.some((f) => f.startsWith('项目索引/问题/')), '问题记录不扫');
+  assert.deepEqual(files.flatMap((f) => cdOutsideSudo(readFileSync(join(root, f), 'utf8'), f)), []);
+});
+
+test('绕过：cd /opt/crm 在 sudo 外面——&& 串在 sudo 前、sudo 只包了后半截、pushd、带引号、子目录、分号、行首，都报；sudo bash -c / sh -c / 带选项的放行', () => {
+  const bad = [
+    'sudo systemctl stop x && cd /opt/crm && sudo docker compose -p crm stop crm-app web',
+    '`cd /opt/crm && sudo docker compose -p crm down`',
+    'pushd /opt/crm; sudo docker compose ps',
+    'cd "/opt/crm" && sudo ls',
+    "cd '/opt/crm/certbot' && sudo ls",
+    'cd /opt/crm',
+    'sudo true; cd /opt/crm; sudo ls',
+    "sudo bash -c 'true' && cd /opt/crm && ls",
+    'say "停 crm：cd /opt/crm && sudo docker compose -p crm stop crm-app"',
+  ];
+  for (const l of bad) assert.equal(cdOutsideSudo(l).length, 1, l);
+  const ok = [
+    "sudo bash -c 'cd /opt/crm && docker compose -p crm stop crm-app web'",
+    'sudo bash -c "cd /opt/crm && docker compose ps"',
+    "sudo sh -c 'cd /opt/crm/certbot && ls'",
+    "sudo -E bash -e -c 'cd /opt/crm && ls'",
+    'ls /opt/crm/crm',
+    'cd /opt/crmx && ls',
+    'sudo /opt/crm/crm update',
+  ];
+  for (const l of ok) assert.deepEqual(cdOutsideSudo(l), [], l);
+  // 一行两处：一处包好、一处没包，只报没包的那处
+  assert.equal(cdOutsideSudo("sudo bash -c 'cd /opt/crm && ls' && cd /opt/crm && ls").length, 1);
 });
