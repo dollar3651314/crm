@@ -93,9 +93,18 @@ export function planSyncVitest(ours, theirs, exists = () => true) {
 
 export const MAIN_DIR = 'crm-app/src/main/';
 export const ARCH_DIR = 'crm-app/src/test/java/app/crm/arch/';
-/** 碰过 crm-app/src/main：路径先去掉开头的 ./、统一成 /（git 给的是仓库相对路径，防手工传入的写法绕过） */
+/** 碰过 crm-app/src/main：路径先统一成 /、去掉开头的 ./（git 给的是仓库相对路径，防手工传入的写法绕过）。不用正则（check-checks HAND_SCAN） */
 export function touchesMain(files) {
-  return files.some((f) => f.replace(/\\/g, '/').replace(/^(\.\/)+/, '').startsWith(MAIN_DIR));
+  return files.some((f) => {
+    let p = f.split('\\').join('/');
+    while (p.startsWith('./')) p = p.slice(2);
+    return p.startsWith(MAIN_DIR);
+  });
+}
+
+/** 按空白（空格、制表、换行）切开，去掉空的 */
+function words(text) {
+  return (text ?? '').split('\t').join(' ').split('\n').join(' ').split('\r').join(' ').split(' ').filter(Boolean);
 }
 
 /** 不许出现在 PRE_PUSH_MVN_ARGS 里的参数（会改测试范围、让失败不算失败）：按等号前的名字比，大小写照 Maven 原样 */
@@ -103,7 +112,7 @@ export const FORBIDDEN_MVN = ['-Dtest', '-DskipTests', '-Dmaven.test.skip', '-Ds
   '-Dmaven.test.failure.ignore', '-Dsurefire.skip', '-Dskip', '-Dit.test', '-fae', '-fn', '--fail-never', '--fail-at-end'];
 /** 额外 mvn 参数 → { args } 或 { error }（写了改测试范围的参数） */
 export function extraMvnArgs(text) {
-  const args = (text ?? '').split(/\s+/).filter(Boolean);
+  const args = words(text);
   const bad = args.filter((a) => FORBIDDEN_MVN.some((f) => a === f || a.startsWith(`${f}=`) || (f.startsWith('-D') && a.startsWith(`${f}.`))));
   if (bad.length) return { error: `PRE_PUSH_MVN_ARGS 里不许改测试范围：${bad.join(' ')}` };
   return { args };
@@ -111,10 +120,26 @@ export function extraMvnArgs(text) {
 
 export const ARCH_MVN = ['-B', '-ntp', '-f', 'crm-app/pom.xml', 'test', '-Dtest=app.crm.arch.*Test', '-Dsurefire.failIfNoSpecifiedTests=true', '-Djacoco.skip=true'];
 
-/** mvn 输出里真跑过的 arch 类（"Tests run: N, … in app.crm.arch.类名"，N > 0） */
+const ARCH_TAIL = ' in app.crm.arch.';
+
+/**
+ * mvn 输出里真跑过的 arch 类（一行里有 "Tests run: N,"、以 " in app.crm.arch.类名" 结尾，N > 0）；按行、按字符认，不用正则（check-checks HAND_SCAN）。
+ * 类名取最后一个" in app.crm.arch."到行尾的整段，调用方按类名精确比（archMissing），后面多带字的、顺序颠倒的自然对不上
+ */
 export function archClassesRan(output) {
   const out = new Set();
-  for (const m of output.matchAll(/Tests run: (\d+),[^\n]*? in app\.crm\.arch\.(\w+)\s*$/gm)) if (Number(m[1]) > 0) out.add(m[2]);
+  for (const raw of output.split('\n')) {
+    const line = raw.trimEnd();
+    const at = line.indexOf('Tests run: ');
+    const tail = line.lastIndexOf(ARCH_TAIL);
+    if (at < 0 || tail < 0) continue;
+    let i = at + 'Tests run: '.length;
+    let n = '';
+    while (i < line.length && line[i] >= '0' && line[i] <= '9') n += line[i++];
+    if (!n || line[i] !== ',') continue;
+    const name = line.slice(tail + ARCH_TAIL.length);
+    if (Number(n) > 0) out.add(name);
+  }
   return out;
 }
 
@@ -126,8 +151,16 @@ export function archMissing(expected, output) {
 
 /** 库的 host:port：照 application-test.yml 的默认值，CRM_DB_URL 没设用 127.0.0.1:3306 */
 export function dbHostPort(url) {
-  const m = /^jdbc:mysql:\/\/([^/:?]+)(?::(\d+))?/.exec(url || 'jdbc:mysql://127.0.0.1:3306/crm_test');
-  return m ? { host: m[1], port: Number(m[2] ?? 3306) } : null;
+  const u = url || 'jdbc:mysql://127.0.0.1:3306/crm_test';
+  const head = 'jdbc:mysql://';
+  if (!u.startsWith(head)) return null;
+  let rest = u.slice(head.length);
+  for (const stop of ['/', '?']) if (rest.includes(stop)) rest = rest.slice(0, rest.indexOf(stop));
+  const [host, port, ...more] = rest.split(':');
+  if (!host || more.length) return null;
+  if (port === undefined) return { host, port: 3306 };
+  if (!port || ![...port].every((c) => c >= '0' && c <= '9')) return null;
+  return { host, port: Number(port) };
 }
 
 /**
@@ -193,7 +226,7 @@ export function runArch({ cwd, base, skip, list = false, log = console.log, env 
     return 'ok';
   }
   log(`arch 包没过（mvn 退出码 ${r.status}${missing.length ? `；输出里没有这些类：${missing.join('、')}` : ''}）`);
-  log(output.trim().split('\n').filter((l) => /Tests run:|FAIL|ERROR\]/.test(l)).slice(-30).map((l) => `      ${l}`).join('\n'));
+  log(output.trim().split('\n').filter((l) => l.includes('Tests run:') || l.includes('FAIL') || l.includes('ERROR]')).slice(-30).map((l) => `      ${l}`).join('\n'));
   return 'fail';
 }
 

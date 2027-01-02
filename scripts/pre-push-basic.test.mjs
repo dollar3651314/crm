@@ -217,6 +217,8 @@ test('额外 mvn 参数不许改测试范围；绕过：-Dtest=、-DskipTests、
   for (const bad of ['-Dtest=Foo', '-DskipTests', '-DskipTests=true', '-Dmaven.test.skip=true', '-fn', '--fail-never', '-Dmaven.test.failure.ignore=true',
     '-Dsurefire.failIfNoSpecifiedTests=false', '-Dtest.failure.ignore=true']) {
     assert.ok(extraMvnArgs(`-o ${bad}`).error, `绕过：${bad} 要报`);
+    assert.ok(extraMvnArgs(`-o\t${bad}`).error, `绕过：制表符隔开的 ${bad} 也要报`);
+    assert.ok(extraMvnArgs(`-o\n${bad}`).error, `绕过：换行隔开的 ${bad} 也要报`);
   }
 });
 
