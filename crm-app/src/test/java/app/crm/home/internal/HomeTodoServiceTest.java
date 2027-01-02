@@ -104,4 +104,65 @@ class HomeTodoServiceTest {
     assertThat(days).extracting(m -> m.get("serverDay")).containsExactly("2027-01-05", "2027-01-06", "2027-01-07");
     assertThat(days.get(1).get("withdrawal")).isEqualTo("50.25");
   }
+
+  static app.crm.recon.api.DailyReportRow row(String day, String dep, String wd, long first) {
+    java.math.BigDecimal d = new java.math.BigDecimal(dep);
+    java.math.BigDecimal w = new java.math.BigDecimal(wd);
+    return new app.crm.recon.api.DailyReportRow(day, false, 0, 0, first, dep, wd, d.subtract(w).setScale(2).toPlainString(), "0.00", "0.00");
+  }
+
+  @Test
+  @DisplayName("界面改版 PR2 看板（本月）：入金按本月 / 上月同期分段相加、较上月同期 %；近 30 天趋势只取 30 天里的、最早在前、合计含首次入金人数；"
+      + "今日返佣按日相加（上月同期外的不算）；Top IB 占比；待审批分布合计")
+  void 看板二期本月() {
+    app.crm.recon.api.DailyReports reports = org.mockito.Mockito.mock(app.crm.recon.api.DailyReports.class);
+    app.crm.rebate.api.CommissionStats comm = org.mockito.Mockito.mock(app.crm.rebate.api.CommissionStats.class);
+    app.crm.home.api.ApprovalMix mix = org.mockito.Mockito.mock(app.crm.home.api.ApprovalMix.class);
+    AdminContext c = ctx("x", "ZJ-02");
+    java.time.LocalDate today = java.time.LocalDate.of(2026, 12, 12);
+    org.mockito.Mockito.when(reports.recent(c, 7)).thenReturn(new app.crm.recon.api.DailyReports.Recent(List.of(row("2026-12-12", "100.00", "0.00", 0)), "12:00:00"));
+    org.mockito.Mockito.when(reports.range(c, java.time.LocalDate.of(2026, 11, 1), today)).thenReturn(new app.crm.recon.api.DailyReports.Recent(List.of(
+        row("2026-12-12", "100.00", "0.00", 1), row("2026-12-11", "50.00", "20.00", 2), row("2026-11-13", "1000.00", "0.00", 3),
+        row("2026-11-12", "30.00", "0.00", 0), row("2026-11-05", "7.00", "0.00", 0)), "12:00:00"));
+    java.util.Map<java.time.LocalDate, java.math.BigDecimal> byDay = new java.util.LinkedHashMap<>();
+    byDay.put(today, new java.math.BigDecimal("4.00"));
+    byDay.put(java.time.LocalDate.of(2026, 12, 3), new java.math.BigDecimal("6.00"));
+    byDay.put(java.time.LocalDate.of(2026, 11, 10), new java.math.BigDecimal("5.00"));
+    byDay.put(java.time.LocalDate.of(2026, 11, 20), new java.math.BigDecimal("99.00"));
+    org.mockito.Mockito.when(comm.dailyTotals(c, java.time.LocalDate.of(2026, 11, 1), today)).thenReturn(byDay);
+    org.mockito.Mockito.when(comm.topIbs(c, java.time.LocalDate.of(2026, 12, 1), today, 5)).thenReturn(List.of(
+        new app.crm.rebate.api.CommissionStats.TopIb("C1", "甲", new java.math.BigDecimal("30.00")),
+        new app.crm.rebate.api.CommissionStats.TopIb("C2", "乙", new java.math.BigDecimal("10.00"))));
+    org.mockito.Mockito.when(mix.claimableByType(c)).thenReturn(List.of(new app.crm.home.api.ApprovalMix.Slice("KYC", "认证", "KYC", 3),
+        new app.crm.home.api.ApprovalMix.Slice("ADJUSTMENT", "调账", "Adj", 1)));
+    HomeTodoService s = new HomeTodoService(List.of(), Clock.fixed(NOW, ZoneOffset.UTC), reports, comm, mix);
+    Map<String, Object> d = s.dashboard(c, "month");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> cards = (List<Map<String, Object>>) d.get("cards");
+    Map<String, Object> dep = cards.get(0);
+    assertThat(dep.get("cur")).as("12-01～12-12：100 + 50").isEqualTo("150.00");
+    assertThat(dep.get("prev")).as("上月同期 11-01～11-12：30 + 7，11-13 的 1000 不算").isEqualTo("37.00");
+    assertThat(dep.get("changePct")).isEqualTo("305.4");
+    assertThat(cards.get(2).get("cur")).as("净入金 150 − 20").isEqualTo("130.00");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> trend = (List<Map<String, Object>>) d.get("trend");
+    assertThat(trend).extracting(m -> m.get("serverDay")).containsExactly("2026-11-13", "2026-12-11", "2026-12-12");
+    @SuppressWarnings("unchecked")
+    Map<String, Object> tSum = (Map<String, Object>) d.get("trendSum");
+    assertThat(tSum.get("deposit")).isEqualTo("1150.00");
+    assertThat(tSum.get("withdrawal")).isEqualTo("20.00");
+    assertThat(tSum.get("firstDeposits")).isEqualTo(6L);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> rebate = (Map<String, Object>) d.get("rebate");
+    assertThat(rebate.get("today")).isEqualTo("4.00");
+    assertThat(rebate.get("cur")).as("12-12 的 4 + 12-03 的 6").isEqualTo("10.00");
+    assertThat(rebate.get("prev")).as("11-10 的 5；11-20 在上月同期外").isEqualTo("5.00");
+    assertThat(rebate.get("changePct")).isEqualTo("100.0");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> top = (List<Map<String, Object>>) d.get("topIb");
+    assertThat(top).extracting(m -> m.get("rank") + " " + m.get("ibNo") + " " + m.get("amount") + " " + m.get("sharePct"))
+        .containsExactly("1 C1 30.00 75.0", "2 C2 10.00 25.0");
+    assertThat(d.get("approvalTotal")).isEqualTo(4L);
+    assertThat(d.get("prevRange")).isEqualTo(Map.of("from", "2026-11-01", "to", "2026-11-12"));
+  }
 }

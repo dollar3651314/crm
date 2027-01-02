@@ -78,3 +78,34 @@ test('已认证：认证状态不是待办卡', async () => {
   const kyc = await screen.findByTestId('kyc-state');
   expect(kyc).not.toHaveClass('home-todo');
 });
+
+// 界面改版 PR2（需求说明后端展示项第 3 节 Q6）：MT5 卡的浮动盈亏 = 各正常账号 floatingPl 相加；涨绿 + 号、跌红 − 号；全部取不到 "—"；老后端没有这个字段不显示
+test('界面改版 PR2 首页 MT5 卡浮动盈亏：正常账号相加（停用的、取不到的不加，按分加不出尾巴）；正的绿色带 +，负的红色带 −', async () => {
+  backend(
+    { body: { status: 'APPROVED', canEdit: false } },
+    { body: { accounts: [{ login: 1, status: 'ACTIVE', floatingPl: '0.10' }, { login: 2, status: 'ACTIVE', floatingPl: '0.20' }, { login: 3, status: 'ACTIVE', floatingPl: null }, { login: 4, status: 'DISABLED', floatingPl: '999.00' }], orders: [], paused: false } },
+  );
+  renderHome();
+  const pl = await screen.findByTestId('home-mt5-pl');
+  expect(pl).toHaveTextContent('浮动盈亏 +0.30 USDT');
+  expect(pl.querySelector('b')).toHaveClass('pos');
+});
+
+test('界面改版 PR2 首页 MT5 卡浮动盈亏：亏损红色带 −（千分位）；全部取不到写"—"；老后端没有 floatingPl 不显示这一行', async () => {
+  backend({ body: { status: 'APPROVED', canEdit: false } }, { body: { accounts: [{ login: 1, status: 'ACTIVE', floatingPl: '-1234.5' }], orders: [], paused: false } });
+  const r = renderHome();
+  const pl = await screen.findByTestId('home-mt5-pl');
+  expect(pl).toHaveTextContent('浮动盈亏 −1,234.50 USDT');
+  expect(pl.querySelector('b')).toHaveClass('neg');
+  r.unmount();
+  vi.unstubAllGlobals();
+  backend({ body: { status: 'APPROVED', canEdit: false } }, { body: { accounts: [{ login: 1, status: 'ACTIVE', floatingPl: null }], orders: [], paused: false } });
+  const r2 = renderHome();
+  expect(await screen.findByTestId('home-mt5-pl')).toHaveTextContent('浮动盈亏 — USDT');
+  r2.unmount();
+  vi.unstubAllGlobals();
+  backend({ body: { status: 'APPROVED', canEdit: false } }, { body: { accounts: [{ login: 1, status: 'ACTIVE' }], orders: [], paused: false } });
+  renderHome();
+  expect(await screen.findByTestId('home-mt5-go')).toHaveTextContent('看账号');
+  expect(screen.queryByTestId('home-mt5-pl')).toBeNull();
+});

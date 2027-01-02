@@ -16,6 +16,7 @@ import { PageHead } from '../components/PageHead';
 import { money } from './CommissionPage';
 import { useLatestRequest } from '../useLatestRequest';
 import { useCrumbTail } from '../components/TopCrumb';
+import { RiskCard, summaryStats, useCustomerSummary, type SummaryState } from './CustomerSummary';
 
 /**
  * 后台第 2 批：客户列表（L1）+ 客户档案（原型 v6 的 customers / customer 页；说明书 12、30、35）。
@@ -123,6 +124,8 @@ interface TagOption {
 
 interface Stats {
   verified?: number;
+  /** 界面改版 PR2：认证通过率 = 已认证 ÷ 总数（同筛选、同范围），一位小数；总数 0 → null */
+  verifiedRate?: string | null;
   /** crm-proto-gap-2 H6：注册在服务器今天的人数、有到账入金的人数、主钱包余额合计（都按当前筛选、数据范围） */
   todayNew?: number;
   funded?: number;
@@ -397,7 +400,7 @@ function CustomerList({ me }: { me: Me | null }) {
         onData={(d) => setTotal(d.total)}
         kpis={(s) => [
           { k: t('cust.kpiTotal'), v: total ?? 0, id: 'total' },
-          { k: t('cust.kpiVerified'), v: s.verified ?? 0, id: 'verified' },
+          { k: t('cust.kpiVerified'), v: s.verified ?? 0, id: 'verified', d: s.verifiedRate === undefined ? undefined : t('cust.kpiVerifiedRate', { v: s.verifiedRate === null ? '—' : `${s.verifiedRate}%` }) },
           { k: t('cust.kpiTodayNew'), v: s.todayNew ?? 0, id: 'today-new' },
           { k: t('cust.kpiFunded'), v: s.funded ?? 0, id: 'funded' },
           { k: t('cust.kpiWalletSum'), v: money(s.walletSum ?? '0.00'), id: 'wallet-sum' },
@@ -751,17 +754,18 @@ function Mt5Changes({ list }: { list: Mt5Change[] }) {
  */
 /**
  * 档案卡下面一排关键数字（界面改版 PR1b，需求说明前端页第 4 节详情页 2：都来自现有接口）：MT5 账号数（有 KH-15 才有）、跟进记录、标签、注册、最后登录。
- * 累计出金、MT5 净值要新接口，是 PR2 的事，这里不放（不放空框、不放假数）。
+ * 累计出金、MT5 净值（界面改版 PR2）来自 /summary 接口，见 CustomerSummary.tsx。
  */
-function CustomerPStats({ d }: { d: CustomerDetail }) {
+function CustomerPStats({ d, sum }: { d: CustomerDetail; sum: SummaryState }) {
   const { t } = useTranslation();
   const day = (v: string | null | undefined) => (v ? at(v).slice(0, 10) : '—');
-  const items: { id: string; k: string; v: string | number }[] = [
+  const items: { id: string; k: string; v: string | number; d?: string }[] = [
     ...(d.accounts ? [{ id: 'accounts', k: t('cust.col.mtAccounts'), v: d.accounts.length }] : []),
     { id: 'follow', k: t('cust.follow'), v: d.followUps.length },
     { id: 'tags', k: t('cust.tag'), v: d.tags.length },
     { id: 'created', k: t('cust.col.created'), v: day(d.createdAt) },
     { id: 'last-login', k: t('cust.col.lastLogin'), v: day(d.lastLoginAt) },
+    ...summaryStats(t, sum),
   ];
   return (
     <div className="pstats" data-testid="cust-pstats">
@@ -769,6 +773,7 @@ function CustomerPStats({ d }: { d: CustomerDetail }) {
         <div className="kpi" key={x.id} data-testid={`pstat-${x.id}`}>
           <div className="k">{x.k}</div>
           <div className="v">{x.v}</div>
+          {x.d && <div className="d">{x.d}</div>}
         </div>
       ))}
     </div>
@@ -808,6 +813,7 @@ function CustomerDetailView({ me }: { me: Me | null }) {
       .catch((e: unknown) => { if (live()) setError({ code: e instanceof ApiError ? e.code : '', text: errorText(t, e) }); });
   }, [id, t, latest]);
   useEffect(load, [load]);
+  const sum = useCustomerSummary(id, d);
   // 顶栏面包屑最后一段：客户姓名（没有姓名用客户号；界面改版 PR1b）
   useCrumbTail(d ? d.name || d.customerNo : null);
   const logins = (d?.accounts ?? []).map((a) => a.login);
@@ -886,7 +892,7 @@ function CustomerDetailView({ me }: { me: Me | null }) {
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {!d && !error && <Skeleton active />}
       {d && can(me, 'KH-15') && <Mt5Changes list={d.mt5Changes ?? []} />}
-      {d && <CustomerPStats d={d} />}
+      {d && <CustomerPStats d={d} sum={sum} />}
       {d && (
         <div className="cust-cols">
           <aside className="cust-side">
@@ -940,6 +946,8 @@ function CustomerDetailView({ me }: { me: Me | null }) {
               </div>
             )}
           </div>
+
+          <RiskCard s={sum} />
 
           <div className="card" data-testid="cust-tags">
             <h2>{t('cust.tag')}</h2>

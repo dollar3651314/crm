@@ -220,7 +220,8 @@
     "goOpen": "Open an account",
     "mt5Count_one": "{{count}} MT5 account",
     "mt5Count_other": "{{count}} MT5 accounts",
-    "viewAccounts": "View accounts"
+    "viewAccounts": "View accounts",
+    "floatingPl": "Floating P/L"
   },
   "deposit": {
     "title": "Deposit",
@@ -766,5 +767,21 @@
     "mismatch": "The two new passwords do not match",
     "codeEmpty": "Enter the code",
     "submit": "Change password"
+  },
+  "ibOv": {
+    "refresh": "Refresh",
+    "failed": "Failed to load. Tap Refresh to try again",
+    "asOf": "As of {{at}} (server time)",
+    "daily": "Daily commission, last 14 days (USDT)",
+    "dailyAria": "Line chart of daily commission over the last 14 days, total {{v}}",
+    "sum14": "Total {{v}}",
+    "accounts": "Trading accounts under you",
+    "accountsNote": "Including via sub-IBs",
+    "deposit": "Deposits this month",
+    "depositNote": "USDT · net, {{n}} customer(s)",
+    "lots": "Lots this month",
+    "vsLastMonth": "vs same period last month",
+    "commission": "Commission this month",
+    "commissionNote": "USDT · settled + pending"
   }
 }

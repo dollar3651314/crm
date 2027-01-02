@@ -281,6 +281,7 @@
     "ROLE_IN_USE_other": "先把 {{count}} 位员工换成别的角色",
     "BAD_PAGE": "分页参数不对（每页只能 10、20、50 条）",
     "BAD_RANGE": "日期范围不对：开始不能晚于结束",
+    "BAD_SPAN": "时间段不对：只能选今天、近 7 天或本月",
     "RANGE_TOO_LONG": "日期范围最长 12 个月，请缩短",
     "BAD_KEYWORD": "搜索词要 2～50 个字",
     "BAD_FILTER": "筛选条件不对，请刷新页面再试",
@@ -740,7 +741,48 @@
     "chartTip": "{{day}}：入金 {{d}} · 出金 {{w}} · 净入金 {{n}}（USDT）",
     "chartTapHint": "点图上某一天，看当天的入金、出金、净入金",
     "unitUsd": "USDT",
-    "unitPeople": "人"
+    "unitPeople": "人",
+    "refresh": "刷新",
+    "dashRetry": "加载失败，点刷新重试",
+    "spanAria": "看板时间段",
+    "spanBtn": {
+      "today": "今天",
+      "7d": "近 7 天",
+      "month": "本月"
+    },
+    "spanWord": {
+      "today": "今日",
+      "7d": "近 7 天",
+      "month": "本月"
+    },
+    "cardT": {
+      "deposit": "{{s}}入金",
+      "withdrawal": "{{s}}出金",
+      "netDeposit": "{{s}}净入金",
+      "registrations": "{{s}}新注册",
+      "rebate": "{{s}}返佣"
+    },
+    "vs": {
+      "today": "较昨日全天",
+      "7d": "较上一个 7 天",
+      "month": "较上月同期"
+    },
+    "rebateNote": "含待结算，00:20 入佣金钱包",
+    "scopeOwn": "只含你名下客户",
+    "chartTitle30": "近 {{n}} 天入金 / 出金",
+    "chartAria30": "近 {{n}} 天入金和出金折线图",
+    "sumDeposit": "{{n}} 天入金",
+    "sumWithdrawal": "{{n}} 天出金",
+    "sumNet": "{{n}} 天净入金",
+    "sumFirst": "首次入金人数",
+    "topIbTitle": "本月 Top 5 IB",
+    "topIbNote": "按 IB 本人那一层的本月佣金（含待结算、冻结），USDT",
+    "topIbEmpty": "本月还没有返佣",
+    "mixTitle": "待审批分布",
+    "mixNote": "你能领取的审批单，按类型；合计和审批中心角标一致",
+    "mixGo": "去审批中心",
+    "mixEmpty": "没有待领取的审批单",
+    "mixAria": "待审批 {{n}} 张，按类型分布"
   },
   "list": {
     "range": "日期范围",
@@ -1379,7 +1421,21 @@
       "NOT_FOUND": "没有这个码",
       "IB_DISABLED": "IB 已停用或被禁用"
     },
-    "cannotSee": "你的角色看不到：{{list}}"
+    "cannotSee": "你的角色看不到：{{list}}",
+    "kpiVerifiedRate": "认证通过率 {{v}}",
+    "sum": {
+      "withdrawTotal": "累计出金",
+      "equity": "MT5 净值",
+      "live": "打开页面时从 MT5 取",
+      "missing": "有 {{n}} 个账号没取到",
+      "noAccount": "还没有交易账号",
+      "failed": "加载失败，点刷新重试",
+      "riskTitle": "风险与限制",
+      "noRisk": "没有风险或限制",
+      "restriction": "{{type}}（{{since}} 起，服务器时间）",
+      "debt": "钱包欠款 {{v}} USDT",
+      "pending": "出金审批中 {{n}} 笔，共 {{v}} USDT"
+    }
   },
   "asg": {
     "sub": "有上级的客户跟 IB 的销售；自然流量按国家规则分，都不中的进待分配池。以确认那一刻为界：之前的业绩留原销售，之后算新销售。",

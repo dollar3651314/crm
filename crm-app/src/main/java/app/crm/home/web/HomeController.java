@@ -33,7 +33,8 @@ class HomeController {
   @RequiresPermission(Perms.ZJ_02)
   @DataScoped
   @GetMapping("/api/admin/home/dashboard")
-  Map<String, Object> dashboard(HttpServletRequest req) {
-    return svc.dashboard(AdminContext.of(req));
+  Map<String, Object> dashboard(@org.springframework.web.bind.annotation.RequestParam(required = false) String span, HttpServletRequest req) {
+    // 界面改版 PR2：span = today（默认）/ 7d / month，别的 400 BAD_SPAN；原有字段不变，只加字段
+    return svc.dashboard(AdminContext.of(req), span);
   }
 }

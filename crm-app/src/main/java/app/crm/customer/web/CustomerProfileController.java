@@ -33,10 +33,13 @@ public class CustomerProfileController {
 
   private final CustomerProfileService service;
   private final app.crm.common.audit.AuditQuery auditQuery;
+  private final app.crm.customer.internal.CustomerSummaryService summaryService;
 
-  public CustomerProfileController(CustomerProfileService service, app.crm.common.audit.AuditQuery auditQuery) {
+  public CustomerProfileController(CustomerProfileService service, app.crm.common.audit.AuditQuery auditQuery,
+      app.crm.customer.internal.CustomerSummaryService summaryService) {
     this.service = service;
     this.auditQuery = auditQuery;
+    this.summaryService = summaryService;
   }
 
   @GetMapping
@@ -85,6 +88,16 @@ public class CustomerProfileController {
   @RequiresPermission("KH-01")
   public Map<String, Object> detail(@PathVariable long id, HttpServletRequest req) {
     return service.detail(AdminContext.of(req), id);
+  }
+
+  /** 界面改版 PR2：档案的累计出金、MT5 净值、风险与限制（{@link app.crm.customer.internal.CustomerSummaryService}）；范围外的客户 404 并记越权审计 */
+  @GetMapping("/{id}/summary")
+  @RequiresPermission("KH-01")
+  @DataScoped
+  public Map<String, Object> summary(@PathVariable long id, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    service.checkVisible(ctx, id, "GET /api/admin/customers/{id}/summary");
+    return summaryService.summary(ctx, id);
   }
 
   @GetMapping("/{id}/follow-ups")

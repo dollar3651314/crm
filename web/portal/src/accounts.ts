@@ -32,6 +32,8 @@ export interface Account {
   /** 净值、持仓笔数：打开页面时从 MT5 取（后端缓存 10 秒）；交易服务器连不上时都是 null（显示"—"），AC-15-03 */
   equity?: number | string | null;
   positions?: number | null;
+  /** 界面改版 PR2 浮动盈亏 = 净值 − 余额 − 信用（同一次从 MT5 取的；取不到、未同步 → null，页面"—"）；老后端没有这个字段 */
+  floatingPl?: number | string | null;
   /** 上面两个数取到的时刻（UTC） */
   liveAt?: string | null;
 }

@@ -220,7 +220,8 @@
     "goOpen": "去开户",
     "viewAccounts": "看账号",
     "mt5Count_one": "{{count}} 个 MT5 账号",
-    "mt5Count_other": "{{count}} 个 MT5 账号"
+    "mt5Count_other": "{{count}} 个 MT5 账号",
+    "floatingPl": "浮动盈亏"
   },
   "deposit": {
     "title": "入金",
@@ -766,5 +767,21 @@
     "mismatch": "两次输入的新密码不一样",
     "codeEmpty": "请输入验证码",
     "submit": "确认修改"
+  },
+  "ibOv": {
+    "refresh": "刷新",
+    "failed": "加载失败，点刷新重试",
+    "asOf": "截至 {{at}}（服务器时间）",
+    "daily": "近 14 天每日佣金（USDT）",
+    "dailyAria": "近 14 天每日佣金折线，合计 {{v}}",
+    "sum14": "合计 {{v}}",
+    "accounts": "名下交易账号",
+    "accountsNote": "含经下级 IB 的",
+    "deposit": "本月入金",
+    "depositNote": "USDT · 净入金，{{n}} 个客户",
+    "lots": "本月手数",
+    "vsLastMonth": "较上月同期",
+    "commission": "本月佣金",
+    "commissionNote": "USDT · 已结算 + 待结算"
   }
 }

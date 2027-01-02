@@ -449,6 +449,43 @@ tr.row-overdue>td.ant-table-cell-fix-left,tr.row-overdue>td.ant-table-cell-fix-r
 .chart .d2{background:var(--c2)}
 .kpis .kpi .v small{white-space:nowrap}
 @media (max-width:520px){.chart .xl.alt{display:none}}
+/* 界面改版 PR2 看板新增（《改版需求说明-后端展示项》第 1 节，原型 B）：时间段切换、变化百分比、近 30 天合计、Top 5 IB、待审批分布 */
+.dash-tools{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.seg{display:inline-flex;background:var(--tab-bg);border:1px solid var(--border);border-radius:8px;padding:2px}
+.seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;padding:3px 10px;border-radius:6px;cursor:pointer}
+.seg button.on{background:var(--card-hi);color:var(--text);box-shadow:var(--shadow);font-weight:600}
+.seg button:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+.kpi .chg{font-size:12px;color:var(--subtle);margin:2px 0}
+.kpi .chg b{font-weight:600}
+.kpi .chg.up b{color:var(--ok)}
+.kpi .chg.down b{color:var(--danger)}
+.chart .xl.skip{display:none}
+.chart-sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 16px;margin:4px 0 10px}
+.chart-sum div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.chart-sum span{font-size:12px}
+.chart-sum b{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.chart-sum b.pos{color:var(--ok)}
+.chart-sum b.neg{color:var(--danger)}
+.ins-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px}
+.ins-empty{margin:12px 0}
+.topib{list-style:none;margin:0;padding:0}
+.topib li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;grid-template-areas:"rk nm amt" "rk bar pct";gap:2px 10px;align-items:center;padding:8px 0;border-top:1px solid var(--hair)}
+.topib li:first-child{border-top:0}
+.topib .rk{grid-area:rk;font-weight:600;color:var(--muted);text-align:center}
+.topib .nm{grid-area:nm;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.topib .nm small{margin-left:6px}
+.topib .amt{grid-area:amt;font-weight:600;text-align:right}
+.topib .bar{grid-area:bar;height:6px;background:var(--neutral-bg);border-radius:3px;overflow:hidden}
+.topib .bar i{display:block;height:100%;background:var(--c1);border-radius:3px}
+.topib .pct{grid-area:pct;font-size:12px;text-align:right}
+.mix{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.donut{width:120px;height:120px;flex:none}
+.donut .ring{fill:none;stroke:var(--neutral-bg);stroke-width:6}
+.donut-n{font-size:8px;font-weight:700;fill:var(--text);font-family:var(--mono)}
+.legend-list{list-style:none;margin:0;padding:0;flex:1;min-width:160px}
+.legend-list li{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:13px}
+.legend-list li span{flex:1;min-width:0;overflow-wrap:anywhere}
+@media (max-width:520px){.chart-sum{grid-template-columns:repeat(2,minmax(0,1fr))}.dash-tools{margin-left:0}}
 /* 设置 › 系统参数（crm-proto-gap#1 第 4 项，原型 settings 的 params 表：参数 / 现在的值 / 作用范围 / 说明）：宽屏一行四块，≤ 860 宽参数名、值各占一行 */
 .param-row{display:grid;grid-template-columns:minmax(220px,1.3fr) minmax(0,1.6fr) minmax(120px,.8fr) auto;gap:8px 16px;align-items:start;padding:12px 0;border-bottom:1px solid var(--hair)}
 .param-row:last-of-type{border-bottom:0}
@@ -493,3 +530,7 @@ tr.row-overdue>td.ant-table-cell-fix-left,tr.row-overdue>td.ant-table-cell-fix-r
 .ant-table-wrapper .ant-table-cell.num{text-align:right}
 /* 表单页（第 4 节表单页 1）：最宽 720px、标签在上（.field 本来就是标签在上）。编辑角色的基本信息、带 .form-page 的表单区 */
 .role-form,.form-page{max-width:720px}
+/* 界面改版 PR2 客户档案"风险与限制"卡：限制红色竖条、欠款和出金审批中橙色竖条 */
+.cust-risk{list-style:none;margin:0;padding:0}
+.cust-risk li{padding:6px 0 6px 10px;border-left:3px solid var(--warn);margin-bottom:6px;overflow-wrap:anywhere}
+.cust-risk li.bad{border-left-color:var(--danger)}

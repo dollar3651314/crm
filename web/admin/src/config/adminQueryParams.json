@@ -103,6 +103,7 @@
     "/api/admin/mt/changes": ["after", "from", "login", "severity", "size", "source", "span", "to"],
     "/api/admin/customers/{id}/login-logs": ["after", "size"],
     "/api/admin/customers/{id}/activity": ["after", "size"],
+    "/api/admin/home/dashboard": ["span"],
     "/api/admin/customers/{id}/transfers": ["after", "from", "q", "size", "span", "status", "to", "type"],
     "/api/admin/mt/groups": ["after", "size"],
     "/api/admin/mt/leverage/orders": ["after", "size", "status"],

@@ -20,11 +20,17 @@ function Mt5Card({ approved }: { approved: boolean }) {
   const { t } = useTranslation();
   const nav = useNavigate();
   const [n, setN] = useState<number | null | 'error'>(null);
+  const [pl, setPl] = useState<number | null | undefined>(undefined);
   useEffect(() => {
     if (!approved) return;
     let alive = true;
     api<AccountsView>('/api/portal/accounts').then(
-      (v) => alive && setN((v.accounts ?? []).filter((a) => a.status === 'ACTIVE').length),
+      (v) => {
+        if (!alive) return;
+        const active = (v.accounts ?? []).filter((a) => a.status === 'ACTIVE');
+        setN(active.length);
+        setPl(floatingSum(active.map((a) => a.floatingPl)));
+      },
       () => alive && setN('error'),
     );
     return () => {
@@ -37,11 +43,29 @@ function Mt5Card({ approved }: { approved: boolean }) {
   return (
     <div className="home-mt5" data-testid="home-mt5">
       {n !== 'error' && <span>{none ? t('home.noMt5Verified') : t('home.mt5Count', { count: n })}</span>}
+      {n !== 'error' && !none && pl !== undefined && (
+        <span className="home-pl" data-testid="home-mt5-pl">
+          {t('home.floatingPl')}{' '}
+          <b className={pl === null || pl === 0 ? '' : pl > 0 ? 'pos' : 'neg'}>{pl === null ? '—' : `${pl > 0 ? '+' : pl < 0 ? '−' : ''}${Math.abs(pl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</b>{' '}
+          <small className="muted">USDT</small>
+        </span>
+      )}
       <Button type={none ? 'primary' : 'default'} onClick={() => nav('/accounts')} data-testid="home-mt5-go">
         {none ? t('home.goOpen') : t('home.viewAccounts')}
       </Button>
     </div>
   );
+}
+
+/**
+ * 首页 MT5 卡的浮动盈亏（界面改版 PR2）：正常账号的 floatingPl 相加（后端每个账号按 净值 − 余额 − 信用 算好）；
+ * 老后端没有这个字段 → undefined（不显示）；有字段但全部取不到 → null（"—"）；部分取不到只加取到的。按分相加，不出 0.1 + 0.2 的尾巴。
+ */
+export function floatingSum(vals: (number | string | null | undefined)[]): number | null | undefined {
+  if (vals.every((v) => v === undefined)) return undefined;
+  const got = vals.filter((v): v is number | string => v !== null && v !== undefined && Number.isFinite(Number(v)));
+  if (got.length === 0) return null;
+  return got.reduce<number>((s, v) => s + Math.round(Number(v) * 100), 0) / 100;
 }
 
 /** 界面改版 PR1b（需求说明前端页第 4 节门户首页）：认证状态那条有要做的事（去认证 / 去修改 / 看进度）时就是"现在最该做的事"——一张卡一个按钮（.home-todo）；

@@ -282,6 +282,8 @@ public class CustomerProfileService {
     }
     Map<String, Object> stats = new LinkedHashMap<>();
     stats.put("verified", verifiedCnt == null ? 0 : verifiedCnt);
+    // 界面改版 PR2（后端展示项第 2 节）：认证通过率 = 已认证数 ÷ 总数（同一数据范围、同一筛选），一位小数的百分数；总数 0 → null（页面"—"）
+    stats.put("verifiedRate", app.crm.common.metrics.DisplayMetrics.ratePct(verifiedCnt == null ? 0 : verifiedCnt, total == null ? 0 : total));
     stats.put("todayNew", ((Number) agg.get("today_new")).longValue());
     stats.put("funded", ((Number) agg.get("funded")).longValue());
     stats.put("walletSum", new java.math.BigDecimal(String.valueOf(agg.get("wallet_sum"))).setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString());

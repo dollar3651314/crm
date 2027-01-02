@@ -30,7 +30,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 别的模块的后台接口（KYC 驳回）经 {@link ApprovalDecisions} 走同一条路径（PR #24 联合审查 🟡3）。
  */
 @Service
-public class ApprovalAdminService implements ApprovalDecisions {
+public class ApprovalAdminService implements ApprovalDecisions, app.crm.home.api.ApprovalMix {
   /** "通过"的事务超时（秒）：技术方案 10.5 第 4 条"事务超时设 30 秒"（B145）；和 {@code EffectiveTime.MAX_HOLD} 同一个数 */
   public static final int APPROVE_TX_TIMEOUT_SECONDS = 30;
 
@@ -155,6 +155,12 @@ public class ApprovalAdminService implements ApprovalDecisions {
   public Map<String, Object> badge(AdminContext ctx) {
     Reviewer r = view(ctx);
     return Map.of("n", center.badge(r), "mine", center.mineCount(r));
+  }
+
+  /** 看板"待审批分布"（界面改版 PR2）：和 {@link #badge} 的 n 同一批单按类型分（加起来 = 角标） */
+  @Override
+  public List<app.crm.home.api.ApprovalMix.Slice> claimableByType(AdminContext ctx) {
+    return center.claimableByType(view(ctx)).stream().map(t -> new app.crm.home.api.ApprovalMix.Slice(t.type(), t.zh(), t.en(), t.n())).toList();
   }
 
   /** 首页待办的审批那一条：能领的单数和最早截止（第 1 批 D4-b）。测试管理员不能审批，没有这一条 */

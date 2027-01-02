@@ -348,6 +348,20 @@ public class ApprovalRepo {
     return n == null ? 0 : n;
   }
 
+  /** 同 {@link #claimableCount}，按类型分组（界面改版 PR2 看板"待审批分布"，全部范围的人用）。走 approval 上按 (type, status) 的索引 */
+  public java.util.Map<String, Long> claimableCountByType(Collection<String> types, long staffId) {
+    java.util.Map<String, Long> out = new java.util.LinkedHashMap<>();
+    if (types.isEmpty()) return out;
+    String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+    List<Object> args = new java.util.ArrayList<>(types);
+    args.add(staffId);
+    jdbc.query("SELECT a.type, COUNT(*) AS n FROM approval a WHERE a.type IN (" + marks + ") AND a.status = 'PENDING'"
+        + " AND NOT (a.initiator_type = 'STAFF' AND a.initiator_id = ?) GROUP BY a.type", rs -> {
+          out.put(rs.getString("type"), rs.getLong("n"));
+        }, args.toArray());
+    return out;
+  }
+
   /** 能领的单数和其中最早的截止时刻（UTC），一条 SQL 取（首页待办，第 1 批 D4-b）：条件和 {@link #claimableCount} 一样；没有可领的单时截止是 null */
   public record Claimable(long count, LocalDateTime earliestDeadline) {}
 
