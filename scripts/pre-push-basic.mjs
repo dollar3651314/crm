@@ -12,13 +12,16 @@
 //     另一边没碰本分支改过的前端 → 打印"跳过"、退出码 0；--base、--merge 写错 → 参数错、退出码 2。要先装好 web/<app>/node_modules（npm ci --prefix web/<app>）。
 //   --body：PR 正文（Markdown 文件）当 PR_BODY 给读正文的检查（check-shrink-only、check-revert-proof）；不给时用环境变量 PR_BODY，再没有就是空
 //   arch 包（crm-tools#4；问题索引 CI与测试设施"改了 crm-app/src/main 没跑整个 app.crm.arch 包、CI 才红"第 4 次，做法已升还犯 → C165 ③ 机器检查）：
-//     basic 跑完后，本分支（和 origin/<base> 的分叉点比，含没提交的改动、没跟踪的新文件）碰过 crm-app/src/main 就跑
+//     basic 跑完后，本分支（和 origin/<base> 的分叉点比，含没提交的改动、没跟踪的新文件）碰过 arch 包读的文件（ARCH_INPUTS：crm-app/ 整个模块、
+//     网关源码、后台前端的登记 JSON 和 i18n、两个排版 e2e；#358 审查 🟢2）就跑；算不出改了哪些文件也判失败（🟢4）
 //     `mvn -B -ntp -f crm-app/pom.xml test -Dtest=app.crm.arch.*Test -Dsurefire.failIfNoSpecifiedTests=true -Djacoco.skip=true`，
-//     并核对 crm-app/src/test/java/app/crm/arch 下每个 *Test.java 在输出里都有"Tests run: … in app.crm.arch.类名"（防只跑了一部分）。
+//     以结果为准（#358 审查 🟡1）：arch 目录下每个 *Test.java 在输出里都要有"Tests run: N>0, Failures: 0, Errors: 0 … in app.crm.arch.类名"，
+//     输出里有 <<< FAILURE! / <<< ERROR! / There are test failures / BUILD FAILURE 就判没过（failure.ignore 一类参数让 mvn 退出 0 时也拦得住）。
 //     跑不了（没有 mvn / java、连不上库）或没过 → 打印"未跑 arch 包"/"arch 包没过"，退出码 1。
 //     确实不能跑时显式加 --skip-arch "<原因>"：打印"未跑 arch 包（--skip-arch：原因）"，不算失败；原因不能空（空 = 参数错、退出码 2）。
 //     库的连接照 crm-app 测试配置读环境变量 CRM_DB_URL（没设用 127.0.0.1:3306）；额外的 mvn 参数放环境变量 PRE_PUSH_MVN_ARGS（空格分隔，如 -o -DargLine=…），
-//     不许改测试范围（-Dtest、-DskipTests、-Dmaven.test.skip、-Dsurefire.failIfNoSpecifiedTests、-Dtest.failure.ignore、-Dmaven.test.failure.ignore，写了 = 参数错）。
+//     不许改测试范围（-Dtest、-DskipTests、-Dmaven.test.skip、-Dmaven.main.skip、-Dsurefire.failIfNoSpecifiedTests、-Dmaven.test.failure.ignore 等，
+//     -D 后带空格、--define 写法一样认；MAVEN_ARGS、MAVEN_OPTS 里也查；写了 = 参数错）。名单只是第一道，列不全的由上面的结果判定兜住。
 //   --with-npm：也跑 npm ci / npm audit（要联网，默认跳过：本机 scripts/node_modules 已装好时不用重装）
 //   --list：只列要跑的步骤，不跑
 // 先在本机准备好：git fetch origin <base>；scripts/node_modules 装好（npm ci --prefix scripts --ignore-scripts）。
@@ -91,14 +94,20 @@ export function planSyncVitest(ours, theirs, exists = () => true) {
 
 // ------------------------------------------------------------------ arch 包（crm-tools#4）
 
-export const MAIN_DIR = 'crm-app/src/main/';
 export const ARCH_DIR = 'crm-app/src/test/java/app/crm/arch/';
-/** 碰过 crm-app/src/main：路径先统一成 /、去掉开头的 ./（git 给的是仓库相对路径，防手工传入的写法绕过）。不用正则（check-checks HAND_SCAN） */
-export function touchesMain(files) {
+/**
+ * arch 包读的东西（#358 审查 crm-review#95 🟢2：只改 arch 测试、基线文件、pom.xml 也要跑）：照 arch 测试里 Path.of(…) 读的路径列——
+ * crm-app 整个模块（src/main、src/test 里的 arch 测试和它扫的别的测试、src/test/resources 的登记表和基线、pom.xml）、
+ * 网关源码、后台前端的接口 / 审计 / 查询参数登记和 i18n、两个排版 e2e。以 / 结尾的是目录前缀，其余是整个文件名
+ */
+export const ARCH_INPUTS = ['crm-app/', 'mt-gateway/src/main/java/', 'web/admin/src/config/', 'web/admin/src/i18n/',
+  'e2e/tests/notices-layout.spec.ts', 'e2e/tests/datalist-layout.spec.ts'];
+/** 碰过 arch 包读的东西：路径先统一成 /、去掉开头的 ./（git 给的是仓库相对路径，防手工传入的写法绕过）。不用正则（check-checks HAND_SCAN） */
+export function touchesArch(files) {
   return files.some((f) => {
     let p = f.split('\\').join('/');
     while (p.startsWith('./')) p = p.slice(2);
-    return p.startsWith(MAIN_DIR);
+    return ARCH_INPUTS.some((x) => (x.endsWith('/') ? p.startsWith(x) : p === x));
   });
 }
 
@@ -107,40 +116,94 @@ function words(text) {
   return (text ?? '').split('\t').join(' ').split('\n').join(' ').split('\r').join(' ').split(' ').filter(Boolean);
 }
 
-/** 不许出现在 PRE_PUSH_MVN_ARGS 里的参数（会改测试范围、让失败不算失败）：按等号前的名字比，大小写照 Maven 原样 */
+/**
+ * 不许出现在 PRE_PUSH_MVN_ARGS（以及 MAVEN_ARGS、MAVEN_OPTS）里的参数（会改测试范围、跳过编译、让失败不算失败）：按等号前的名字比，大小写照 Maven 原样。
+ * 这只是第一道：名单列不全（#358 审查 crm-review#95 🟡1），最后以结果为准（archProblems：每个类 Failures / Errors 为 0、没有失败标记）
+ */
 export const FORBIDDEN_MVN = ['-Dtest', '-DskipTests', '-Dmaven.test.skip', '-Dsurefire.failIfNoSpecifiedTests', '-Dtest.failure.ignore',
-  '-Dmaven.test.failure.ignore', '-Dsurefire.skip', '-Dskip', '-Dit.test', '-fae', '-fn', '--fail-never', '--fail-at-end'];
-/** 额外 mvn 参数 → { args } 或 { error }（写了改测试范围的参数） */
-export function extraMvnArgs(text) {
-  const args = words(text);
-  const bad = args.filter((a) => FORBIDDEN_MVN.some((f) => a === f || a.startsWith(`${f}=`) || (f.startsWith('-D') && a.startsWith(`${f}.`))));
-  if (bad.length) return { error: `PRE_PUSH_MVN_ARGS 里不许改测试范围：${bad.join(' ')}` };
-  return { args };
+  '-Dmaven.test.failure.ignore', '-Dsurefire.skip', '-Dskip', '-Dit.test', '-Dmaven.main.skip', '-fae', '-fn', '--fail-never', '--fail-at-end'];
+/** -D 后面带空格（-D x=1）、长写法（--define x=1、--define=x=1）都并成 -Dx=1 再比（#358 审查 crm-review#95 🟡1） */
+export function normalizeDefines(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if ((a === '-D' || a === '--define') && i + 1 < args.length) out.push(`-D${args[++i]}`);
+    else if (a.startsWith('--define=')) out.push(`-D${a.slice('--define='.length)}`);
+    else out.push(a);
+  }
+  return out;
+}
+const forbidden = (text) => normalizeDefines(words(text))
+  .filter((a) => FORBIDDEN_MVN.some((f) => a === f || a.startsWith(`${f}=`) || (f.startsWith('-D') && a.startsWith(`${f}.`))));
+/** 额外 mvn 参数 → { args } 或 { error }（写了改测试范围的参数）；env 给了就连 MAVEN_ARGS、MAVEN_OPTS 一起查（Maven 自己会读这两个） */
+export function extraMvnArgs(text, env = {}) {
+  const bad = [];
+  for (const [name, v] of [['PRE_PUSH_MVN_ARGS', text], ['MAVEN_ARGS', env.MAVEN_ARGS], ['MAVEN_OPTS', env.MAVEN_OPTS]]) {
+    const b = forbidden(v);
+    if (b.length) bad.push(`${name}：${b.join(' ')}`);
+  }
+  if (bad.length) return { error: `不许改测试范围（${bad.join('；')}）` };
+  return { args: words(text) };
 }
 
 export const ARCH_MVN = ['-B', '-ntp', '-f', 'crm-app/pom.xml', 'test', '-Dtest=app.crm.arch.*Test', '-Dsurefire.failIfNoSpecifiedTests=true', '-Djacoco.skip=true'];
 
 const ARCH_TAIL = ' in app.crm.arch.';
 
+/** 一行里 "名字: N" 的 N 和它后面那个字符（没有返回 null）；按字符认，不用正则 */
+function numberAfter(line, label) {
+  const at = line.indexOf(label);
+  if (at < 0) return null;
+  let i = at + label.length;
+  let n = '';
+  while (i < line.length && line[i] >= '0' && line[i] <= '9') n += line[i++];
+  return n ? { n: Number(n), next: line[i] } : null;
+}
+const countAfter = (line, label) => numberAfter(line, label)?.n ?? null;
+
 /**
- * mvn 输出里真跑过的 arch 类（一行里有 "Tests run: N,"、以 " in app.crm.arch.类名" 结尾，N > 0）；按行、按字符认，不用正则（check-checks HAND_SCAN）。
- * 类名取最后一个" in app.crm.arch."到行尾的整段，调用方按类名精确比（archMissing），后面多带字的、顺序颠倒的自然对不上
+ * mvn 输出里每个 arch 类的结果行（一行里有 "Tests run: N,"、以 " in app.crm.arch.类名" 结尾）→ Map(类名 → { run, failures, errors })；
+ * 按行、按字符认，不用正则（check-checks HAND_SCAN）。类名取最后一个" in app.crm.arch."到行尾的整段，调用方按类名精确比，
+ * 后面多带字的、顺序颠倒的自然对不上。同一个类出现多行时取最差的（防后一行盖掉前一行的失败）
  */
-export function archClassesRan(output) {
-  const out = new Set();
+export function archResults(output) {
+  const out = new Map();
   for (const raw of output.split('\n')) {
     const line = raw.trimEnd();
-    const at = line.indexOf('Tests run: ');
     const tail = line.lastIndexOf(ARCH_TAIL);
-    if (at < 0 || tail < 0) continue;
-    let i = at + 'Tests run: '.length;
-    let n = '';
-    while (i < line.length && line[i] >= '0' && line[i] <= '9') n += line[i++];
-    if (!n || line[i] !== ',') continue;
+    const tr = numberAfter(line, 'Tests run: ');
+    if (tr == null || tr.next !== ',' || tail < 0) continue;
+    const run = tr.n;
     const name = line.slice(tail + ARCH_TAIL.length);
-    if (Number(n) > 0) out.add(name);
+    const r = { run, failures: countAfter(line, 'Failures: ') ?? -1, errors: countAfter(line, 'Errors: ') ?? -1 };
+    const old = out.get(name);
+    out.set(name, old ? { run: Math.min(old.run, r.run), failures: Math.max(old.failures, r.failures), errors: Math.max(old.errors, r.errors) } : r);
   }
   return out;
+}
+
+/** mvn 输出里真跑过的 arch 类（Tests run 大于 0） */
+export function archClassesRan(output) {
+  return new Set([...archResults(output)].filter(([, r]) => r.run > 0).map(([c]) => c));
+}
+
+/** 输出里出现就判没过的字样（failure.ignore 一类参数让 mvn 退出 0、BUILD SUCCESS 时也会打出来；#358 审查 crm-review#95 🟡1） */
+export const FAILURE_MARKS = ['<<< FAILURE!', '<<< ERROR!', 'There are test failures', 'BUILD FAILURE'];
+
+/**
+ * 以结果为准判 arch 包（不只靠 mvn 退出码和参数禁用名单）：返回问题列表，空 = 通过。
+ * 要跑的类都要有结果行且 Tests run > 0、Failures: 0、Errors: 0（认不出数 = 不算 0）；输出里不能有 FAILURE_MARKS
+ */
+export function archProblems(expected, output) {
+  const res = archResults(output);
+  const problems = [];
+  const missing = expected.filter((c) => !(res.get(c)?.run > 0)).sort();
+  if (missing.length) problems.push(`输出里没有这些类：${missing.join('、')}`);
+  const bad = expected.filter((c) => res.get(c)?.run > 0 && (res.get(c).failures !== 0 || res.get(c).errors !== 0)).sort();
+  if (bad.length) problems.push(`这些类有失败 / 出错：${bad.join('、')}`);
+  const marks = FAILURE_MARKS.filter((m) => output.includes(m));
+  if (marks.length) problems.push(`输出里有失败标记：${marks.join('、')}`);
+  return problems;
 }
 
 /** 要跑的类（arch 目录下每个 *Test.java 的类名）里输出没有的 */
@@ -168,24 +231,25 @@ export function dbHostPort(url) {
  * ready = { mvn: bool, db: bool, dbWhere }。返回 { action: 'none' | 'skip' | 'cannot' | 'run', text }
  */
 export function archDecision({ touched, skip, ready }) {
-  if (!touched) return { action: 'none', text: '跳过  arch 包（本分支没碰 crm-app/src/main）' };
+  if (!touched) return { action: 'none', text: '跳过  arch 包（本分支没碰 arch 包读的文件（crm-app/ 等））' };
   if (skip != null) return { action: 'skip', text: `未跑 arch 包（--skip-arch：${skip}）——推上去前在 PR 正文写明，CI backend 会跑` };
   const why = [];
   if (!ready.mvn) why.push('找不到 mvn 或 java（mvn -v 失败）');
   if (!ready.db) why.push(`连不上库 ${ready.dbWhere}（CRM_DB_URL）`);
   if (why.length) return { action: 'cannot', text: `未跑 arch 包：${why.join('；')}。要么准备好再跑，要么加 --skip-arch "<原因>"` };
-  return { action: 'run', text: '要跑  arch 包（本分支碰了 crm-app/src/main）' };
+  return { action: 'run', text: '要跑  arch 包（本分支碰了 arch 包读的文件（crm-app/ 等））' };
 }
 
 /** 本分支从分叉点起改过的文件（含没提交的、没跟踪的新文件；改名两边都算） */
-export function changedFiles(cwd, base) {
-  const git = (args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+export function changedFiles(cwd, base, env = process.env) {
+  const git = (args) => spawnSync('git', args, { cwd, env, encoding: 'utf8' });
   const ref = git(['rev-parse', '--verify', '-q', `origin/${base}^{commit}`]).status === 0 ? `origin/${base}` : base;
   const mb = git(['merge-base', 'HEAD', ref]);
   if (mb.status !== 0) return null;
-  const a = git(['diff', '--name-only', '--no-renames', mb.stdout.trim()]).stdout.split('\n');
-  const b = git(['ls-files', '--others', '--exclude-standard']).stdout.split('\n');
-  return [...new Set([...a, ...b].filter(Boolean))];
+  const d = git(['diff', '--name-only', '--no-renames', mb.stdout.trim()]);
+  const u = git(['ls-files', '--others', '--exclude-standard']);
+  if (d.status !== 0 || u.status !== 0) return null; // 算不出就判失败，不当"没碰"（#358 审查 crm-review#95 🟢4）
+  return [...new Set([...d.stdout.split('\n'), ...u.stdout.split('\n')].filter(Boolean))];
 }
 
 /** 连得上 host:port 吗（2 秒超时；另起一个 node 进程做，保持同步） */
@@ -196,16 +260,16 @@ function canConnect({ host, port }) {
 
 /** arch 包这一步：返回 'ok' | 'fail' | 'skip' | 'none'；参数错抛 Error */
 export function runArch({ cwd, base, skip, list = false, log = console.log, env = process.env }) {
-  const files = changedFiles(cwd, base);
+  const files = changedFiles(cwd, base, env);
   if (files == null) {
     log(`未跑 arch 包：算不出本分支改了哪些文件（找不到 origin/${base} 的分叉点，先 git fetch origin ${base}）`);
     return 'fail';
   }
-  const extra = extraMvnArgs(env.PRE_PUSH_MVN_ARGS);
+  const extra = extraMvnArgs(env.PRE_PUSH_MVN_ARGS, env);
   if (extra.error) throw new Error(extra.error);
-  const touched = touchesMain(files);
+  const touched = touchesArch(files);
   if (list) {
-    log(touched ? (skip != null ? `跳过  arch 包（--skip-arch：${skip}）` : '要跑  arch 包（本分支碰了 crm-app/src/main）') : '跳过  arch 包（本分支没碰 crm-app/src/main）');
+    log(touched ? (skip != null ? `跳过  arch 包（--skip-arch：${skip}）` : '要跑  arch 包（本分支碰了 arch 包读的文件（crm-app/ 等））') : '跳过  arch 包（本分支没碰 arch 包读的文件（crm-app/ 等））');
     return 'none';
   }
   const hp = dbHostPort(env.CRM_DB_URL);
@@ -220,12 +284,12 @@ export function runArch({ cwd, base, skip, list = false, log = console.log, env 
   const r = spawnSync('mvn', [...ARCH_MVN, ...extra.args], { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   const expected = readdirSync(join(cwd, ARCH_DIR)).filter((f) => f.endsWith('Test.java')).map((f) => f.slice(0, -'.java'.length));
-  const missing = archMissing(expected, output);
-  if (r.status === 0 && !missing.length) {
-    log(`通过  arch 包（${expected.length} 个类都跑了）`);
+  const problems = archProblems(expected, output);
+  if (r.status === 0 && !problems.length) {
+    log(`通过  arch 包（${expected.length} 个类都跑了，Failures / Errors 都是 0）`);
     return 'ok';
   }
-  log(`arch 包没过（mvn 退出码 ${r.status}${missing.length ? `；输出里没有这些类：${missing.join('、')}` : ''}）`);
+  log(`arch 包没过（mvn 退出码 ${r.status}${problems.length ? `；${problems.join('；')}` : ''}）`);
   log(output.trim().split('\n').filter((l) => l.includes('Tests run:') || l.includes('FAIL') || l.includes('ERROR]')).slice(-30).map((l) => `      ${l}`).join('\n'));
   return 'fail';
 }
@@ -367,7 +431,7 @@ function main(argv) {
   return finish({ failed, arch, list });
 }
 
-export const ARCH_FAILED = 'arch 包（改了 crm-app/src/main 要本机整包跑 app.crm.arch，crm-tools#4）';
+export const ARCH_FAILED = 'arch 包（改了 arch 包读的文件要本机整包跑 app.crm.arch，crm-tools#4）';
 /** 收尾：basic 没过的步骤 + arch 包这一步（'ok' | 'fail' | 'skip' | 'none'）→ 退出码；arch 没跑 / 没过也算一步没过 */
 export function finish({ failed, arch, list = false, log = console.log }) {
   const all = arch === 'fail' ? [...failed, ARCH_FAILED] : failed;
