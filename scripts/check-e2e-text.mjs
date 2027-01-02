@@ -54,6 +54,15 @@
 //   正则字面量不算（toHaveClass(/ant-select-item-option-disabled/) 是查类名，不拿元素）。
 //   拦不了（只能靠审查）：getByRole('option') / getByRole('listbox')（antd 的这两个是读屏用的隐藏列表，点不到，现在仓库里没有）、getByTitle 直接在 page 上找选项文字、
 //     动态拼出来的类名（'ant-select-' + 'dropdown'）、Cascader / TreeSelect / DatePicker 等别的弹出层（类名不同，shownSelectDropdown 也等不到它们的动画）。
+//
+// **第四条规则：点 Select 下拉的选项必须经 chooseOption**（crm-e2e#1：选完下拉紧接着填下一个框，字丢了，同类第 2 次——
+//   第 1 次 crm-e2e-sendcode#1 注册页选完国家"邮箱没填进去"（当时没查到根因，只加了"填完断言值"），第 2 次 portal-kyc-ui 选完国籍"居住地址"空了（#178、#356）。
+//   根因：rc-select 在下拉里按下鼠标时登记 0 毫秒定时器把焦点拉回选择框，CI 上它能排到下一步 fill 的聚焦和输入之间）：
+//   .click() / .dblclick() / .tap() / .dispatchEvent() 的对象表达式里调用了 dropdownOption(…) / shownSelectDropdown(…)，
+//   或用到了初始化表达式里调用过它们的变量（const opt = …，一层层别名都算；同名变量不分作用域，宁可多报）→ 报"改用 chooseOption(选项)"；
+//   没有放行名单：chooseOption 里点的是函数参数，本来就不在检查范围。取成员不调用（const c = opt.click）也报。
+//   拦不了（只能靠审查）：不经这两个函数拿的选项（page.getByTitle('财务', { exact: true }) 直接在页面上找，现在 3 处已手工改成 chooseOption）、
+//     键盘选（press('Enter')，不走鼠标、没有这个定时器，不算问题）、经函数参数传进来的选项、别的文件里造好再 import 的变量。
 // 用法：node scripts/check-e2e-text.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
@@ -238,6 +247,51 @@ function selectProblems(name, node, problems, line) {
   problems.push(`${name}:${line(node)}：字符串里写了 antd 下拉选择器（'${node.text}'），打开动画里点选项 Playwright 会按重试换滚动对齐、把整页横着滚——改用 await shownSelectDropdown(页面)（e2e/support/fixtures.ts，等打开动画放完），选项用 dropdownOption(下拉, 文字) 或 下拉.getByTitle(…, { exact: true })`);
 }
 
+/** 第四条规则：点下拉选项必须经 chooseOption（见文件头） */
+const OPTION_SOURCES = new Set(['dropdownOption', 'shownSelectDropdown']);
+const CLICKS = new Set(['click', 'dblclick', 'tap', 'dispatchEvent']);
+
+/** 子树里有没有调用 dropdownOption / shownSelectDropdown，或者用到了装着它们结果的变量 */
+function touchesOption(node, tainted) {
+  let hit = false;
+  const v = (n) => {
+    if (hit) return;
+    if (ts.isCallExpression(n)) {
+      const c = unparen(n.expression);
+      if (ts.isIdentifier(c) && OPTION_SOURCES.has(c.text)) hit = true;
+    }
+    if (ts.isIdentifier(n) && tainted.has(n.text) && !(n.parent && ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) hit = true;
+    ts.forEachChild(n, v);
+  };
+  v(node);
+  return hit;
+}
+
+/** 文件里初始化表达式碰到下拉 / 选项的变量名（const opt = dropdownOption(…)、const opt = async (t) => (await shownSelectDropdown(p)).getByTitle(t)；别名一层层传） */
+function optionVars(sf) {
+  const tainted = new Set();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const v = (n) => {
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && !tainted.has(n.name.text) && touchesOption(n.initializer, tainted)) {
+        tainted.add(n.name.text);
+        grew = true;
+      }
+      ts.forEachChild(n, v);
+    };
+    v(sf);
+  }
+  return tainted;
+}
+
+function optionClickProblems(name, node, tainted, problems, line) {
+  const m = memberName(node);
+  if (!m || !CLICKS.has(m)) return;
+  if (!touchesOption(node.expression, tainted)) return;
+  problems.push(`${name}:${line(node)}：下拉选项直接 .${m}()——rc-select 点完会晚一拍把焦点拉回选择框，紧接着填的字会打进它的搜索框（crm-e2e#1）；改用 await chooseOption(选项)（e2e/support/fixtures.ts）`);
+}
+
 /** 选择器里拿弹窗的写法：.ant-modal（含 ant-modal-wrap 等）、role=dialog / role="alertdialog"（含 [role=…]、= 两边有空格）；参数已经是小写 */
 const DIALOG_SELECTOR = {
   test(low) {
@@ -262,9 +316,11 @@ export function checkSource(name, src) {
   const problems = [];
   const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const alias = (n, k) => problems.push(`${name}:${line(n)}：${k} 被解构或当作键用，这里看不出有没有 exact: true，直接写 页面.${k}(…, { exact: true })`);
+  const tainted = optionVars(sf);
   const visit = (node) => {
     dialogProblems(name, sf, node, problems, line);
     selectProblems(name, node, problems, line);
+    optionClickProblems(name, node, tainted, problems, line);
     const m = memberName(node);
     if (m && NAMES.has(m)) {
       const call = node.parent;
@@ -346,8 +402,8 @@ export function checkRepo(root = ROOT) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const problems = checkRepo();
   if (problems.length) {
-    console.error(`e2e 按文字找元素要精确匹配、弹窗用 shownDialog、下拉用 shownSelectDropdown，${problems.length} 处：\n  ${problems.join('\n  ')}`);
+    console.error(`e2e 按文字找元素要精确匹配、弹窗用 shownDialog、下拉用 shownSelectDropdown、点选项用 chooseOption，${problems.length} 处：\n  ${problems.join('\n  ')}`);
     process.exit(1);
   }
-  console.log('e2e 的 getByText / getByPlaceholder / getByAltText / getByTitle 都是精确匹配或正则；弹窗都经 shownDialog 拿；Select 下拉都经 shownSelectDropdown 拿');
+  console.log('e2e 的 getByText / getByPlaceholder / getByAltText / getByTitle 都是精确匹配或正则；弹窗都经 shownDialog 拿；Select 下拉都经 shownSelectDropdown 拿、选项都经 chooseOption 点');
 }

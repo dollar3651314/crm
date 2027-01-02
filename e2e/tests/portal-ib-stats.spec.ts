@@ -1,4 +1,4 @@
-import { dropdownOption, expect, shownSelectDropdown, test, type Locator, type Page } from '../support/fixtures';
+import { chooseOption, dropdownOption, expect, shownSelectDropdown, test, type Locator, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, sql } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -143,12 +143,12 @@ test('crm-proto-gap-2 H3 / H2 / H1 / 新 14 门户主流程：佣金统计 = 明
 
   // 按状态"待结算"：未配返佣、已结算的都不在，统计跟着变
   await page.getByRole('combobox', { name: '状态' }).click();
-  await dropdownOption(await shownSelectDropdown(page), /^待结算$/).click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), /^待结算$/));
   await expect(page.getByTestId('c-stat-deals')).toHaveText('2');
   await expectCommissionStatsMatchRows(page, '待结算');
   // 再加产品 EURUSD
   await page.getByRole('combobox', { name: '产品' }).click();
-  await dropdownOption(await shownSelectDropdown(page), /^EURUSD$/).click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), /^EURUSD$/));
   await expect(page.getByTestId('c-stat-deals')).toHaveText('1');
   await expectCommissionStatsMatchRows(page, '待结算 + EURUSD');
   await expect(page.getByTestId('c-stat-amount')).toHaveText('3.00');
@@ -180,7 +180,7 @@ test('crm-proto-gap-2 H3 / H2 / H1 / 新 14 门户主流程：佣金统计 = 明
   await expect(page.getByTestId('ib-clients-stats')).toContainText('交易账号 1 · 直属 1 · 经下级 0');
   await page.screenshot({ path: test.info().outputPath('ib-clients-1440.png'), fullPage: true });
   await page.getByRole('combobox', { name: '来源' }).click();
-  await dropdownOption(await shownSelectDropdown(page), /^经下级$/).click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), /^经下级$/));
   await expect(page.getByTestId('ib-clients-stats')).toContainText('交易账号 0 · 直属 0 · 经下级 0 · 本月手数 0.00');
   await expect(page.getByTestId('empty-filtered')).toBeVisible();
 

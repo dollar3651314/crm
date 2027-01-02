@@ -1,4 +1,4 @@
-import { dropdownOption, expect, type Page, sendRegisterCode, shownDialog, shownSelectDropdown, test } from '../support/fixtures';
+import { chooseOption, dropdownOption, expect, type Page, sendRegisterCode, shownDialog, shownSelectDropdown, test } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -120,7 +120,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   const country = page.getByRole('combobox', { name: '居住国家' });
   await country.click();
   await country.fill('泰国');
-  await dropdownOption(await shownSelectDropdown(page), '泰国').first().click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), '泰国').first());
   await sendRegisterCode(page, email);
   await page.getByLabel('验证码').fill(await codeFor(email));
   await page.getByLabel('密码', { exact: true }).fill(PASSWORD);

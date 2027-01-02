@@ -1,4 +1,4 @@
-import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
+import { chooseOption, dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { expectNoLayoutProblems, expectPinnedHeadShort } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -79,7 +79,7 @@ test('AC-12-01 后台客户主路径（真后端）：运营在客户列表搜�
   await page.getByTestId('change-sales').click();
   const dlg = await shownDialog(page);
   await dlg.getByRole('combobox', { name: '分给' }).click();
-  await dropdownOption(await shownSelectDropdown(page), new RegExp(`^销售B2C${tag}$`)).click();
+  await chooseOption(dropdownOption(await shownSelectDropdown(page), new RegExp(`^销售B2C${tag}$`)));
   await dlg.getByLabel('原因（必填，写进审计）').fill('e2e 分配');
   await dlg.getByRole('checkbox').check();
   await dlg.getByRole('button', { name: '改销售' }).click();

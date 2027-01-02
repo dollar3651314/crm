@@ -8,6 +8,10 @@ import { tmpdir } from 'node:os';
 import { checkSource, checkRepo, configTestDir } from './check-e2e-text.mjs';
 
 const count = (src) => checkSource('x.spec.ts', src).length;
+/** 只数第三条规则（下拉选择器）的；第四条规则（crm-e2e#1）加上以后，第三条的正例照样要求它不报 */
+const count3 = (src) => checkSource('x.spec.ts', src).filter((p) => p.includes('antd 下拉选择器')).length;
+/** 只数第四条规则（点选项要经 chooseOption） */
+const count4 = (src) => checkSource('x.spec.ts', src).filter((p) => p.includes('chooseOption')).length;
 
 test('正例：exact: true、正则、多行参数、方括号写法、引号键、四个方法都认', () => {
   const src = [
@@ -208,8 +212,11 @@ test('下拉 2026-12-22 L19 IB 列表 390 宽的原写法：拦下并给出行�
   const p = checkSource('list-range-all-layout.spec.ts', "await span.click();\nawait page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)').getByTitle('Last 30 days', { exact: true }).click();");
   assert.equal(p.length, 1);
   assert.match(p[0], /^list-range-all-layout\.spec\.ts:2：字符串里写了 antd 下拉选择器/);
-  assert.equal(count("await span.click();\nawait (await shownSelectDropdown(page)).getByTitle('Last 30 days', { exact: true }).click();"), 0);
-  assert.equal(count("await dropdownOption(await shownSelectDropdown(page), /^销售B2C1$/).click();"), 0);
+  // crm-e2e#1 起这两种写法归第四条规则报（直接 .click() 选项）；第三条照旧不报
+  assert.equal(count3("await span.click();\nawait (await shownSelectDropdown(page)).getByTitle('Last 30 days', { exact: true }).click();"), 0);
+  assert.equal(count3("await dropdownOption(await shownSelectDropdown(page), /^销售B2C1$/).click();"), 0);
+  assert.equal(count("await span.click();\nawait chooseOption((await shownSelectDropdown(page)).getByTitle('Last 30 days', { exact: true }));"), 0);
+  assert.equal(count("await chooseOption(dropdownOption(await shownSelectDropdown(page), /^销售B2C1$/));"), 0);
 });
 
 test('绕过：下拉换写法——只拿选项（.ant-select-item-option）、双引号、模板字符串静态部分、先存常量、大小写、waitForSelector / page.click，都拦', () => {
@@ -230,6 +237,40 @@ test('下拉 正例：断言下拉不在放行；fixtures.ts 的 shownSelectDrop
   assert.equal(checkSource('x/fixtures.ts', "export async function shownSelectDropdown(page) { return page.locator('.ant-select-dropdown'); }").length, 1);
   // 断言不在之后又拿来点：照样拦
   assert.equal(count("await page.locator('.ant-select-dropdown').click();"), 1);
+});
+
+test('点选项 crm-e2e#1 portal-kyc-ui 的原写法：拦下并给出行号；改成 chooseOption 放行', () => {
+  const src = "async function pick(page, label, name) {\n  const sel = page.getByRole('combobox', { name: label });\n  await sel.click();\n  await sel.fill(name);\n  await dropdownOption(await shownSelectDropdown(page), name).first().click();\n}";
+  const p = checkSource('portal-kyc-ui.spec.ts', src);
+  assert.equal(p.length, 1);
+  assert.match(p[0], /^portal-kyc-ui\.spec\.ts:5：下拉选项直接 \.click\(\)/);
+  assert.equal(count(src.replace('await dropdownOption(await shownSelectDropdown(page), name).first().click();', 'await chooseOption(dropdownOption(await shownSelectDropdown(page), name).first());')), 0);
+  // 点选择框本身（不经这两个函数）不管
+  assert.equal(count4("await page.getByRole('combobox', { name: '国籍' }).click();"), 0);
+});
+
+test('绕过：点选项换写法——getByTitle、nth / filter 链、括号、先存变量、别名套别名、返回选项的箭头函数、dblclick / tap / dispatchEvent、取成员不调用，都拦', () => {
+  assert.equal(count4("await (await shownSelectDropdown(page)).getByTitle('未读', { exact: true }).click();"), 1);
+  assert.equal(count4("await dropdownOption(d, '泰国').nth(0).filter({ visible: true }).click({ force: true });"), 1);
+  assert.equal(count4("await ((dropdownOption(d, '泰国'))).click();"), 1);
+  assert.equal(count4("const o = dropdownOption(d, '泰国');\nawait o.click();"), 1);
+  assert.equal(count4("const o = dropdownOption(d, '泰国');\nconst o2 = o.first();\nconst o3 = o2;\nawait o3.click();"), 1);
+  assert.equal(count4("const opt = async (t) => (await shownSelectDropdown(page)).getByTitle(t, { exact: true });\nawait (await opt('近 30 天')).click();"), 1);
+  assert.equal(count4("const d = await shownSelectDropdown(page);\nawait d.getByTitle('x', { exact: true }).click();"), 1);
+  assert.equal(count4("await dropdownOption(d, 'a').dblclick(); await dropdownOption(d, 'b').tap(); await dropdownOption(d, 'c').dispatchEvent('click');"), 3);
+  assert.equal(count4("const c = dropdownOption(d, 'a').click;"), 1);
+  assert.equal(count4("await dropdownOption(d, 'a')['click']();"), 1);
+});
+
+test('点选项 正例：chooseOption 包住放行；只断言选项不点放行；chooseOption 里点的是参数不报；没有按文件 / 函数名的放行', () => {
+  assert.equal(count4("const opt = dropdownOption(d, 'x');\nawait expect(opt).toHaveClass(/ant-select-item-option-disabled/);\nawait expect(opt).toHaveText('x');"), 0);
+  assert.equal(count4("const o = dropdownOption(d, '泰国');\nawait chooseOption(o);"), 0);
+  assert.equal(checkSource('e2e/support/fixtures.ts', "export async function chooseOption(option) { await option.click(); }\nexport function dropdownOption(d, t) { return d; }").length, 0);
+  // fixtures.ts 里照样拦；叫 chooseOption 的函数里直接点 dropdownOption(…) 也拦（不按名字放行）
+  assert.equal(checkSource('e2e/support/fixtures.ts', "export async function other(d) { await dropdownOption(d, 'x').click(); }").filter((p) => p.includes('chooseOption')).length, 1);
+  assert.equal(count4("async function chooseOption(d) { await dropdownOption(d, 'x').click(); }"), 1);
+  // 变量名撞车：同名变量不分作用域，宁可多报
+  assert.equal(count4("function a() { const o = dropdownOption(d, 'x'); }\nfunction b(o) { return o.click(); }"), 1);
 });
 
 test('仓库里现在的 e2e 全部通过', () => {
