@@ -7044,7 +7044,7 @@ test('crm-batch-b#1 crm restore 没配备份公钥（测试环境）：删表前
 /**
  * 清镜像专用的假 docker（node 写的，状态在 state.json）：images [{ id, tags, digests }]、containers [{ id, image }]；
  * 认 image ls -q / image inspect（按镜像号、标签、digest 找）/ ps -aq / container inspect / image rm（被容器用着、还挂着别的仓库的标签 → 像真 docker 一样拒绝）；
- * opts.failPs 让 docker ps 失败；每次调用记进 calls。
+ * opts.failPs 让 docker ps 失败、opts.failInspect 让 docker container inspect 失败；每次调用记进 calls。
  */
 function pruneDocker(state, opts = {}) {
   const bin = tmp('crm-prune-bin-');
@@ -7065,6 +7065,7 @@ if (a[0] === 'image' && a[1] === 'inspect' && a[2] === '-f') {
   process.exit(bad);
 }
 if (k === 'ps -aq --no-trunc') { if (${opts.failPs ? 'true' : 'false'}) process.exit(1); out(st.containers.map((c) => c.id + '\\n').join('')); process.exit(0); }
+if (a[0] === 'container' && a[1] === 'inspect' && ${opts.failInspect ? 'true' : 'false'}) process.exit(1);
 if (a[0] === 'container' && a[1] === 'inspect') { for (const id of a.slice(4)) { const c = st.containers.find((x) => x.id === id); if (!c) process.exit(1); out(c.image + '\\n'); } process.exit(0); }
 if (a[0] === 'image' && a[1] === 'rm') {
   const m = find(a[a.length - 1]); if (!m) process.exit(1);
@@ -7140,6 +7141,45 @@ test('crm-ops#1 清旧镜像：发布记录里没有上一版（只有一版 / �
   assert.equal(d.calls().split('\n').filter((l) => l.startsWith('image rm')).length, 0);
 });
 
+test('crm-ops#1 清旧镜像：读不到容器在用的镜像（docker container inspect 失败）→ 一个都不删（#356 审查 crm-review#92 🟢3）', () => {
+  const d = pruneDocker(pruneFixture(), { failInspect: true });
+  const r = prune(pruneHome([REL_PREV, REL_CUR]), d);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /读不到容器在用的镜像，这次不清理旧镜像/);
+  assert.equal(d.ids().length, 10);
+  assert.equal(d.calls().split('\n').filter((l) => l.startsWith('image rm')).length, 0);
+});
+
+test('crm-ops#1 crm prune-images --confirm 要经办人、记审计（#356 审查 crm-review#92 🟡2）：没 --operator / 不在名单 → 退出码 1、不删、不记审计；Amos → 删了、队列里有一条 prune-images 审计', () => {
+  for (const [args, why, fake] of [
+    [['prune-images', '--confirm'], /--operator 必填/, sys()],
+    [['prune-images', '--operator', 'Bob', '--confirm'], /--operator 和允许名单/, sys()],
+    [['prune-images', '--operator', 'Amos', '--confirm'], /登录名 bob 不在允许名单里/, sys({ luid: '1001', logs: { 70: accepted('bob', FP_BOB) } })],
+  ]) {
+    const home = pruneHome([REL_PREV, REL_CUR]);
+    const d = pruneDocker(pruneFixture());
+    const r = crm(args, fake, d, { CRM_HOME: home });
+    assert.equal(r.status, 1, `${args.join(' ')}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, why);
+    assert.equal(d.ids().length, 10, '一个都没删');
+    assert.equal(d.calls().split('\n').filter((l) => l.startsWith('image rm')).length, 0);
+    const files = readdirSync(home).filter((f) => f === '.ops-queue' || f.startsWith('.ops-pend.'));
+    const lines = files.flatMap((f) => readFileSync(join(home, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    assert.equal(lines.filter((x) => x.path === '/internal/ops/server-audit').length, 0, '没记服务器命令审计');
+  }
+  const home = pruneHome([REL_PREV, REL_CUR]);
+  const d = pruneDocker(pruneFixture());
+  const r = crm(['prune-images', '--operator', 'Amos', '--confirm'], sys(), d, { CRM_HOME: home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(d.ids(), [100, 102, 103, 203, 301, 302, 303, 304].map(pid).sort());
+  const audit = readFileSync(join(home, '.ops-queue'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.path === '/internal/ops/server-audit');
+  assert.equal(audit.length, 1, '队列里有一条服务器命令审计');
+  const body = audit[0].body;
+  assert.equal(body.command, 'prune-images');
+  assert.equal(body.operator, 'Amos');
+  assert.match(body.detail, /删掉 2 个、1 个删不掉；删之前剩余 \S+，删之后剩余 \S+/);
+});
+
 test('crm-ops#1 清旧镜像：读不到容器列表 → 不删；只列出（crm prune-images 不带 --confirm）→ 不删', () => {
   const home = pruneHome([REL_PREV, REL_CUR]);
   const d = pruneDocker(pruneFixture(), { failPs: true });
@@ -7165,7 +7205,7 @@ test('crm-ops#1 update：健康检查通过、记下这一版之后调 prune_old
   const d = fakeDocker('crm-crm-app-1\n', resolved(), { fail: 'image rm' });
   assert.equal(update(home, d).status, 0);
   const d2 = fakeDocker('crm-crm-app-1\n');
-  const r = asRoot(['prune-images', '--confirm'], { CRM_HOME: home, PATH: `${d2.bin}:${process.env.PATH}` }, 'return 1');
+  const r = asRoot(['prune-images'], { CRM_HOME: home, PATH: `${d2.bin}:${process.env.PATH}` }, 'return 1');
   assert.equal(r.status, 2);
-  assert.equal(d2.calls(), '', '不是 root：一次 docker 都没调');
+  assert.equal(d2.calls(), '', '不是 root（只列出也要 root）：一次 docker 都没调');
 });

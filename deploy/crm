@@ -27,9 +27,9 @@
 #                             本机改过的（和装的时候那一版不一样）不覆盖，要 --overwrite-local；执行人核对同 rollback；不带 --confirm 只打印计划。不会自动替换。
 #                             crm-compose-gate#5：镜像里的编排只认这版工具写死的 sha256（KNOWN_COMPOSE_TEST / _PROD），不等就拒、不显示内容；标签限量取（360 KB / 解压 256 KB）；
 #                             差别输出前把控制字符换成 \x..。编排改了以后先 crm tool-verify 换工具，再 update-compose
-#   crm prune-images [--confirm]
+#   crm prune-images [--operator <姓名> --confirm]
 #                             清本项目的旧镜像（crm-ops#1）：只看 .env 镜像变量的仓库，留下任何容器在用的、.env 标签指的、发布记录里最新一版和上一版，其余 docker image rm（不加 -f）；
-#                             不碰第三方和别的仓库的镜像、数据卷、备份；crm update 每次换完自动清一次，这个命令给健康检查不过时救急。root；不带 --confirm 只列出
+#                             不碰第三方和别的仓库的镜像、数据卷、备份；crm update 每次换完自动清一次，这个命令给健康检查不过时救急。不带 --confirm 只列出（root）；--confirm 要 --operator（执行人核对同 rollback），删完记服务器命令审计
 #   crm tool-verify <40 位提交号>
 #                             核实新版工具（crm-compose-gate#5）：向 GitHub 核实提交在受信分支上（生产只认 main，测试服 staging 或 main；compare 结果只认 behind / identical），
 #                             按这个提交下载 deploy/crm 和《项目地图》，sha256 等于项目地图里记的才打印 sudo install 命令。root；只读、不自动替换；离线或核不上就拒（退出码 1），只打印人工核对步骤
@@ -3085,7 +3085,7 @@ record_release() {
 
 # ---- 清理本项目的旧镜像（crm-ops#1）----
 # 测试服 2027-01 磁盘 40G 用到 39G：crm update 每次 staging 合并都拉一份新的 :staging，换下来的旧镜像（没了标签，只剩仓库 digest）从不清理。
-# 每次 update 换完、健康检查通过、记下这一版之后清一次；也可以手工 sudo crm prune-images [--confirm]（update 健康检查不过时救急）。
+# 每次 update 换完、健康检查通过、记下这一版之后清一次（不记审计）；也可以手工 sudo crm prune-images [--operator <姓名> --confirm]（update 健康检查不过时救急，真删记审计）。
 # 只看 .env 里本项目镜像变量（image_vars）所在的仓库，留下：
 #   ① 任何容器在用的（docker ps -a，不分项目、不分状态）；② .env 里的标签现在指的那个；③ 发布记录（.releases）里最新一版和上一版（crm rollback 默认回上一版）。
 # 这些仓库里其余的镜像逐个 docker image rm（不加 -f：被容器用着的、还挂着别的仓库标签的，docker 自己拒绝，照样跳过）。
@@ -3136,21 +3136,34 @@ prune_old_images() {
   if [ -z "$prev" ]; then say "提醒：本项目有 ${#del[@]} 个旧镜像，但发布记录里没有上一版（回滚要用），这次不删"; return 0; fi
   say "清理本项目旧镜像：${#del[@]} 个（留下在用的、最新一版和上一版；仓库 ${repos[*]}）；删之前 $CRM_HOME 所在磁盘剩余 $(disk_avail)"
   if [ "$dry" = 1 ]; then for c in "${del[@]}"; do say "  要删 ${c:0:19}"; done; say "确认就加 --confirm 再执行一次"; return 0; fi
+  PRUNE_BEFORE="$(disk_avail)"
   for c in "${del[@]}"; do
     if docker image rm "$c" >/dev/null 2>&1; then n=$((n + 1)); else bad=$((bad + 1)); fi
   done
   local more=""; [ "$bad" = 0 ] || more="，$bad 个删不掉（在用或还挂着别的标签，跳过）"
-  say "删掉 $n 个${more}；删之后剩余 $(disk_avail)"
+  PRUNE_RAN=1; PRUNE_N=$n; PRUNE_BAD=$bad; PRUNE_AFTER="$(disk_avail)"
+  say "删掉 $n 个${more}；删之后剩余 $PRUNE_AFTER"
   return 0
 }
 cmd_prune_images() {
-  local confirm=0
-  case "${1:-}" in "") ;; --confirm) confirm=1 ;; *) say "用法：sudo crm prune-images [--confirm]（不带 --confirm 只列出要删哪些）"; exit 2 ;; esac
+  local confirm=0 op=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --confirm) confirm=1; shift ;;
+      --operator) op="${2:-}"; shift 2 || true ;;
+      *) say "用法：sudo crm prune-images [--operator <姓名> --confirm]（不带 --confirm 只列出要删哪些）"; exit 2 ;;
+    esac
+  done
   pin_crm_home prune-images
-  is_root || { say "要用 root 运行（sudo crm prune-images）"; exit 2; }
+  # 真删要经办人（#356 审查 crm-review#92 🟡2）：执行人核对同 rollback，删完记服务器命令审计；只列出只要 root
+  if [ "$confirm" = 1 ]; then check_operator prune-images "$op"; else is_root || { say "要用 root 运行（sudo crm prune-images）"; exit 2; }; fi
   guard_paths
   deploy_lock || { say "部署锁被占（crm update / rollback / restore 正在执行），稍后再执行"; exit 1; }
+  PRUNE_RAN=0
   prune_old_images "$((1 - confirm))" 1
+  if [ "$confirm" = 1 ] && [ "$PRUNE_RAN" = 1 ]; then
+    server_audit prune-images "$op" "清理本项目旧镜像：删掉 $PRUNE_N 个、$PRUNE_BAD 个删不掉；删之前剩余 $PRUNE_BEFORE，删之后剩余 $PRUNE_AFTER"
+  fi
 }
 
 # ---- crm rollback（技术方案 13.2 回滚①）----
