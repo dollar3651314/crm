@@ -80,7 +80,10 @@ public class RestoreOrphanService implements RestoreOrphans {
   /** 导入加限制 / 撤限制前数这位客户的孤儿差异（加锁）：钉死 idx_recon_diff_customer（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
   static final String OPEN_ORPHAN_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type=? AND d.status<>?"
       + " FOR SHARE OF d";
-  /** 孤儿成交里客户多拿了钱（MT5 加了钱，crm 金额正）、还没处理完的条数（B7-5 ②：只有这种才加限制；加锁读、同 {@link #OPEN_ORPHAN_SQL}） */
+  /**
+   * 孤儿成交里客户多拿了钱（MT5 加了钱，crm 金额正）、还没处理完的条数（B7-5 ②：只有这种才加限制）。
+   * 锁后再数的互斥靠前面先锁客户行；这里为满足规则 15（锁过之后的读要加锁读，PlainReadFirstTest）保持加锁读（#355 审查 🟢2），同 {@link #OPEN_ORPHAN_SQL}
+   */
   static final String OPEN_GAIN_DEAL_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type=?"
       + " AND d.status<>? AND d.crm_amount>0 FOR SHARE OF d";
   static final String OPEN_ORPHANS_SQL = "SELECT COUNT(*) FROM recon_diff d FORCE INDEX (idx_recon_diff_customer) WHERE d.customer_id=? AND d.diff_type IN (?,?,?)"

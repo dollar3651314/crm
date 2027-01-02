@@ -437,6 +437,8 @@ class RestoreOrphanDealTest extends ApprovalTestSupport {
     assertThat(rowActions(deal, sa)).contains("clawback");
     adjust(sa, c, d, "SUBTRACT", "CLAWBACK", "30.00", "MAIN").andExpect(status().isOk());
     assertThat(diffStatus(d)).isEqualTo("WAITING_ADJUSTMENT");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '发起调账' AND actor_type = 'STAFF' AND actor_id = ? AND CAST(after_json AS CHAR) LIKE '%比对记下这条孤儿成交的也是本人%'",
+        sa.id())).as("#355 审查 🟢1：孤儿成交的单人说明按类型给话").isEqualTo(1);
   }
 
   @Test
